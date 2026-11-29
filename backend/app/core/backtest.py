@@ -833,9 +833,12 @@ def strong_checker(signals, local_min, scalp_min, short, global_min=None, short_
     long_cap, short_floor = ds_range or (None, None)
     long_ok = [(long_pred(sig(s)) if long_pred else should_long(sig(s), local_min, scalp_min, global_min, long_cap)) for s in signals]
     short_ok = [should_short(sig(s), *short, short_global_max, short_floor) if short is not None else False for s in signals]
-    if gate is not None:                                              # режим «Deep + Coin Index»: монета должна проходить и сейчас
-        long_ok = [ok and gate(sig(s)) for ok, s in zip(long_ok, signals)]
-        short_ok = [ok and gate(sig(s)) for ok, s in zip(short_ok, signals)]
+    if gate is not None:                                              # режимы с дополнительным условием: оно должно выполняться и сейчас
+        gl, gs = gate if isinstance(gate, tuple) else (gate, gate)
+        if gl is not None:
+            long_ok = [ok and gl(sig(s)) for ok, s in zip(long_ok, signals)]
+        if gs is not None:
+            short_ok = [ok and gs(sig(s)) for ok, s in zip(short_ok, signals)]
 
     def hold(d, t):
         k = bisect_right(rep_ts, t) - 1

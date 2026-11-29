@@ -81,7 +81,7 @@ def attach_liq(signals, liq_signals, max_age_h=3.0):
 
 def entries(signals, local_min, scalp_min, confirm=1, short=None, liq=None, cool=None, global_min=None, short_global_max=None, pending=None, state=None, ds_range=None, long_pred=None, gate=None):
     """ds_range — необязательный диапазон DS (Scalp): (верхняя граница для лонга, нижняя граница для шорта); None в элементе — без границы. Выше верхней границы лонг не открывается, ниже нижней — шорт.
-    gate — необязательный дополнительный фильтр для обеих сторон («И»): функция от отчёта {local, scalp, global, ts} -> bool (режим «Deep + Coin Index»: монета есть в блоке Top Coin с нужным значением).
+    gate — необязательный дополнительный фильтр («И») к условию входа: функция от отчёта {local, scalp, global, ts} -> bool для обеих сторон (режим «Deep + Coin Index») либо пара (для лонга, для шорта), элемент None — без фильтра (режим «Два источника»).
     long_pred — необязательное СВОЁ условие входа в лонг вместо порогов Deep (режим Coin Index): функция от отчёта {local, scalp, global, ts} -> bool; шорт в этом режиме задаёт вызывающий (short=None).
     global_min / short_global_max — необязательные пороги Deep Global для лонга (≥) и шорта (≤); None — метрика не участвует.
     pending — список, в который добавляются (ts, d, waiting): отчёты, где серия УЖЕ подтверждена, но вход ждёт фильтр; waiting = {"cool": …, "liq": …} с цифрами:
@@ -94,7 +94,8 @@ def entries(signals, local_min, scalp_min, confirm=1, short=None, liq=None, cool
     if short is not None:
         sides.append((-1, lambda s: should_short(s, *short, short_global_max, short_floor)))
     if gate is not None:
-        sides = [(d, (lambda s, f=f: f(s) and gate(s))) for d, f in sides]
+        gl, gs = gate if isinstance(gate, tuple) else (gate, gate)             # один фильтр на обе стороны или свой для лонга и для шорта (None — без фильтра)
+        sides = [(d, (lambda s, f=f, g=(gl if d == 1 else gs): f(s) and (g is None or g(s)))) for d, f in sides]
     st = {d: {"streak": 0, "ext": None, "prev": None, "dec": 0} for d, _ in sides}
     window = {1: deque(), -1: deque()}   # монотонная очередь для скользящего максимума
     past = {1: [], -1: []}               # отсортированные прошлые значения ликвидаций

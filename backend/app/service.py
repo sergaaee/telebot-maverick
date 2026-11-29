@@ -91,16 +91,89 @@ def _coin_index_entry(store, eff, source_id, symbol, sigs, warnings):
     return (lambda s: value.get(s["ts"], -math.inf) >= cmin), info
 
 
-def _deep_gate_counts(sigs, lm, sm, gm, sh, sgm, ds_range, gate):
-    """Режим «Deep + Coin Index»: в скольких отчётах выполняются пороги Deep (по одной из сторон) и в скольких из них монета ещё и проходит Coin Index — чтобы видеть, что именно отсекает фильтр монеты."""
+def _gate_counts(sigs, lm, sm, gm, sh, sgm, ds_range, gate):
+    """Режимы с дополнительным условием («Deep + Coin Index», «Два источника»): в скольких отчётах выполняются пороги Deep основного источника (по одной из сторон) и в скольких из них ещё и дополнительное условие
+    своей стороны — чтобы видеть, что именно отсекает фильтр. gate — одна функция на обе стороны или пара (лонг, шорт)."""
+    gl, gs = gate if isinstance(gate, tuple) else (gate, gate)
     cap, floor = ds_range or (None, None)
     deep = both = 0
     for s in sigs:
         sg = {"local": s[1], "scalp": s[2], "global": s[7] if len(s) > 7 else None, "ts": s[0]}
-        if should_long(sg, lm, sm, gm, cap) or (sh is not None and should_short(sg, *sh, sgm, floor)):
+        lo = should_long(sg, lm, sm, gm, cap)
+        sh_ok = sh is not None and should_short(sg, *sh, sgm, floor)
+        if lo or sh_ok:
             deep += 1
-            both += bool(gate(sg))
+            both += bool((lo and (gl is None or gl(sg))) or (sh_ok and (gs is None or gs(sg))))
     return deep, both
+
+
+def _dual_source_rows(store, eff, source_id, sigs_all, warnings):
+    """Режим «Два источника»: метрики основного источника (source) и второго (source2) берутся одновременно. Отчёты склеиваются в пары по времени: для каждого отчёта основного источника ищется ближайший
+    отчёт второго не дальше src2_pair_min минут (по любую сторону); время пары — БОЛЕЕ ПОЗДНЕЕ из двух (в этот момент оба отчёта уже известны, заглядывания вперёд нет). Отчёты без пары в расчёте не участвуют
+    (прерывают серию подтверждения). -> (строки основного источника с временем пары, {время пары: (Local, Scalp, Global) второго источника}, сводка для интерфейса)."""
+    sid2 = eff.get("source2")
+    if not sid2:
+        raise ParamError("Режим «Два источника»: выберите второй источник отчётов")
+    if sid2 == source_id:
+        raise ParamError("Режим «Два источника»: второй источник должен отличаться от основного")
+    try:
+        src2 = store.source(sid2)
+        raw2, _ = store.signals(sid2, None)
+    except KeyError as e:
+        raise ParamError(str(e.args[0]))
+    except FileNotFoundError as e:
+        raise ParamError(str(e))
+    side = eff["side"]
+    if side != "short" and all(eff.get(k) is None for k in ("src2_local_min", "src2_scalp_min", "src2_global_min")):
+        raise ParamError("Режим «Два источника»: задайте хотя бы один порог второго источника для лонга (Local / Scalp / Global ≥)")
+    if side != "long" and all(eff.get(k) is None for k in ("src2_short_local_max", "src2_short_scalp_max", "src2_short_global_max")):
+        raise ParamError("Режим «Два источника»: задайте хотя бы один порог второго источника для шорта (Local / Scalp / Global ≤) или выберите «Сторона: только лонг»")
+    tol = float(eff.get("src2_pair_min") or 15.0) * 60_000
+    ts2 = [r[0] for r in raw2]
+    rows, sec, last, unmatched = [], {}, None, 0
+    for r in sigs_all:
+        k = bisect_left(ts2, r[0])
+        best = None
+        for j in (k - 1, k):
+            if 0 <= j < len(ts2):
+                d = abs(ts2[j] - r[0])
+                if d <= tol and (best is None or d < best[0]):
+                    best = (d, j)
+        if best is None:
+            unmatched += 1
+            continue
+        s2 = raw2[best[1]]
+        t = max(r[0], s2[0])
+        if last is not None and t <= last:                           # два отчёта основного источника попали на один отчёт второго: время пары должно расти
+            unmatched += 1
+            continue
+        last = t
+        rows.append((t, *r[1:]))
+        sec[t] = (s2[1], s2[2], s2[7] if len(s2) > 7 else None)
+    label1 = store.source(source_id).label
+    info = {"source": label1, "source2": src2.label, "pair_min": tol / 60_000, "primary_reports": len(sigs_all), "second_reports": len(raw2), "pairs": len(rows), "unmatched": unmatched,
+            "primary_ok": None, "both_ok": None}
+    if not rows:
+        raise ParamError(f"Режим «Два источника»: ни одного отчёта «{label1}» не нашлось пары в «{src2.label}» в пределах {tol / 60_000:g} мин — проверьте источники или увеличьте окно пары")
+    if unmatched > len(sigs_all) * 0.2:
+        warnings.append(f"Режим «Два источника»: {unmatched} из {len(sigs_all)} отчётов «{label1}» остались без пары в «{src2.label}» (окно {tol / 60_000:g} мин) и в расчёте не участвуют — при другой частоте отчётов увеличьте окно пары")
+    return rows, sec, info
+
+
+def _src2_gates(eff, sec):
+    """Условия второго источника для лонга (пороги «не ниже») и шорта (пороги «не выше») -> (функция для лонга, функция для шорта); None — для стороны пороги не заданы. Нет значения метрики — условие не выполнено."""
+    def make(keys, ge):
+        checks = [(i, eff[k]) for i, k in enumerate(keys) if eff.get(k) is not None]
+        if not checks:
+            return None
+
+        def gate(s):
+            vals = sec.get(s["ts"])
+            if vals is None:
+                return False
+            return all(vals[i] is not None and ((vals[i] >= v) if ge else (vals[i] <= v)) for i, v in checks)
+        return gate
+    return (make(("src2_local_min", "src2_scalp_min", "src2_global_min"), True), make(("src2_short_local_max", "src2_short_scalp_max", "src2_short_global_max"), False))
 
 
 def _ds_range(eff, warnings):
@@ -387,7 +460,7 @@ def hold_stats(trades):
             "summary": {"all": stat(closed), "wins": stat([t for t in closed if t["pnl_usd"] > 0]), "losses": stat([t for t in closed if t["pnl_usd"] <= 0]), "by_reason": reasons, "corr": corr}}
 
 
-def _trade_out(n, t, rep, at=None):
+def _trade_out(n, t, rep, at=None, sec=None):
     r = rep.get(t["signal_ts"])
     out = {
         "n": n, "side": t["side"], "signal_ts": t["signal_ts"], "entry_ts": t["entry_ts"], "exit_ts": t["exit_ts"],
@@ -399,6 +472,9 @@ def _trade_out(n, t, rep, at=None):
         "local": r[1] if r else None, "scalp": r[2] if r else None, "global": r[7] if r and len(r) > 7 else None,
         "liq_long_k": r[3] if r and len(r) > 3 else None, "liq_short_k": r[4] if r and len(r) > 4 else None,
     }
+    if sec is not None:                                                # режим «Два источника»: метрики второго источника на момент сигнала
+        v = sec.get(t["signal_ts"])
+        out.update(local2=v[0] if v else None, scalp2=v[1] if v else None, global2=v[2] if v else None)
     for k in ("symbol", "coin", "top_value", "partial", "window_end", "leg", "group", "pyramid", "avg", "adds_n", "adds", "entry_first", "w_total", "funding_pct", "funding_usd", "limit", "sl_market"):
         if k in t:
             out[k] = t[k]
@@ -520,6 +596,9 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
     except KeyError as e:
         raise ParamError(str(e.args[0]))
     warnings = []
+    dual_info, sec = None, None
+    if eff.get("entry_mode") == "dual_source":                       # два источника отчётов одновременно: дальше работаем с парами (метрики основного источника, время пары)
+        sigs_all, sec, dual_info = _dual_source_rows(store, eff, source_id, sigs_all, warnings)
     # отчёты раньше первой свечи в кеше симулировать нельзя (вход «по open первой свечи» был бы ложным)
     early = sum(1 for s in sigs_all if s[0] < ts_all[0])
     if early:
@@ -551,6 +630,8 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         else:
             gate = coin_pred                                          # к порогам Deep (обе стороны, как в обычном режиме) добавляется условие по монете
             eff = {**eff, "top_enabled": False}
+    if dual_info is not None:
+        gate = _src2_gates(eff, sec)                                  # к порогам основного источника добавляются пороги второго (для лонга и шорта свои)
 
     extra, liq, cool = _filters(eff)
     if liq and not any(s[3] is not None for s in sigs):
@@ -618,8 +699,12 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         warnings.append(f"Выход шорта по DS ≥ {sx:g} не выше порога входа DS ≤ {eff['short_scalp_max']:g}: шорт, открытый при DS от {sx:g} до {eff['short_scalp_max']:g}, закроется уже на следующем отчёте")
     lm, sm, gm, sh, sgm = backtest.resolve_entry(long_min, scalp_min, glob_min, short, short_glob, eff["only"])
     pend = []
-    if gate is not None:
-        coin_info["deep_reports"], coin_info["deep_with_coin"] = _deep_gate_counts(sigs, lm, sm, gm, sh, sgm, ds_range, gate)
+    if gate is not None and dual_info is not None:
+        dual_info["primary_ok"], dual_info["both_ok"] = _gate_counts(sigs, lm, sm, gm, sh, sgm, ds_range, gate)
+        if dual_info["primary_ok"] and not dual_info["both_ok"]:
+            warnings.append(f"Режим «Два источника»: пороги основного источника «{dual_info['source']}» выполняются в {dual_info['primary_ok']} отчётах, но ни в одном из них второй источник «{dual_info['source2']}» не проходит свои пороги — входов не будет")
+    elif gate is not None:
+        coin_info["deep_reports"], coin_info["deep_with_coin"] = _gate_counts(sigs, lm, sm, gm, sh, sgm, ds_range, gate)
         if coin_info["deep_reports"] and not coin_info["deep_with_coin"] and coin_info["passing"]:
             warnings.append(f"Режим «Deep + Coin Index»: пороги Deep выполняются в {coin_info['deep_reports']} отчётах, но ни в одном из них монета {coin_info['coin']} не проходит Coin Index ≥ {coin_info['min']:g} — входов не будет")
     confirmed = entries(sigs, lm, sm, eff["confirm"], sh, liq, cool, gm, sgm, pending=pend, state=est, ds_range=ds_range, long_pred=long_pred, gate=gate)     # все подтверждённые сигналы (с пропущенными)
@@ -713,7 +798,7 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
     rep = {s[0]: s for s in sigs}
     hold_chk = backtest.strong_checker(sigs_all, lm, sm, sh, gm, sgm, ds_range, long_pred, gate) if (eff.get("sl_hold_strong") or eff.get("sl_market")) else None
     at = _metrics_at([s[0] for s in sigs_all], sigs_all, hold_chk)
-    out_trades = [_trade_out(i, t, rep, at) for i, t in enumerate(trades, 1)]
+    out_trades = [_trade_out(i, t, rep, at, sec) for i, t in enumerate(trades, 1)]
 
     span_ms = (candles[-1][0] - trades[0]["entry_ts"]) if trades else 0
     split_ts = sigs[len(sigs) // 2][0]
@@ -768,6 +853,7 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         "top": top,
         "trend": {"enabled": bool(allow), "blocked": trend_blocked, "confirmed": len(confirmed)},
         "coin_index": coin_info,
+        "dual": dual_info,
     })
 
 

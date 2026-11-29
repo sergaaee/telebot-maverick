@@ -6,8 +6,8 @@ export interface TpLevel {
   share: number;
 }
 export type Only = 'local' | 'scalp' | 'global' | null;
-/** режим входа: deep — по порогам Deep; coin_index — только лонг по монете из блока Top Coin отчёта; deep_coin — пороги Deep И монета из блока Top Coin (два последних — только бэктест) */
-export type EntryMode = 'deep' | 'coin_index' | 'deep_coin';
+/** режим входа: deep — по порогам Deep; coin_index — только лонг по монете из блока Top Coin отчёта; deep_coin — пороги Deep И монета из блока Top Coin; dual_source — пороги Deep двух источников отчётов одновременно (три последних — только бэктест) */
+export type EntryMode = 'deep' | 'coin_index' | 'deep_coin' | 'dual_source';
 
 /** Параметры, как их отдаёт и принимает бэкенд (fee/slip — доли, не проценты). */
 export interface Params {
@@ -87,6 +87,15 @@ export interface Params {
   entry_mode: EntryMode;
   /** режим coin_index: порог Coin Index (число справа от монеты в блоке Top Coin) */
   coin_index_min: number | null;
+  /** режим dual_source: второй источник отчётов и его пороги (лонг — не ниже, шорт — не выше; null — не проверять); окно склейки отчётов двух источников, мин */
+  source2: string | null;
+  src2_local_min: number | null;
+  src2_scalp_min: number | null;
+  src2_global_min: number | null;
+  src2_short_local_max: number | null;
+  src2_short_scalp_max: number | null;
+  src2_short_global_max: number | null;
+  src2_pair_min: number;
   /** верхняя граница DS (Scalp) для входа в лонг (диапазон «Scalp ≥ … ≤ эта граница»); null — без границы */
   long_scalp_max: number | null;
   /** нижняя граница DS (Scalp) для входа в шорт; null — без границы */
@@ -212,6 +221,10 @@ export interface Trade {
   local: number | null;
   scalp: number | null;
   global?: number | null;
+  /** режим «Два источника»: метрики второго источника на момент сигнала */
+  local2?: number | null;
+  scalp2?: number | null;
+  global2?: number | null;
   liq_long_k: number | null;
   liq_short_k: number | null;
   /** номер ноги позиции (1 — вход, 2+ — доборы), номер позиции и признак добора */
@@ -355,6 +368,8 @@ export interface BacktestResult {
   top: TopSection;
   trend: { enabled: boolean; blocked: number; confirmed: number };
   /** сводка режима Coin Index (null в обычном режиме): монета, порог, сколько отчётов с монетой и сколько проходят порог */
+  /** сводка режима «Два источника» (null в остальных): источники, сколько пар отчётов найдено и как фильтр второго источника режет входы основного */
+  dual: { source: string; source2: string; pair_min: number; primary_reports: number; second_reports: number; pairs: number; unmatched: number; primary_ok: number | null; both_ok: number | null } | null;
   coin_index: { mode: EntryMode; coin: string; min: number; reports: number; with_coin: number; passing: number; max: number | null; min_seen: number | null; deep_reports: number | null; deep_with_coin: number | null } | null;
 }
 

@@ -140,6 +140,9 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
   const liqSrc = p.liq_source ? sources.find((s) => s.id === p.liq_source) : src;
   const asset = assets.find((a) => a.symbol === p.symbol);
   const coin = p.entry_mode === 'coin_index';                      // режим Coin Index: пороги Deep и сторона не используются
+  const dual = p.entry_mode === 'dual_source';                     // режим «Два источника»: пороги Deep основного и второго источника одновременно
+  const srcLabel = sources.find((x) => x.id === p.source)?.label ?? p.source;
+  const src2Label = sources.find((x) => x.id === p.source2)?.label ?? null;
   const deepCoin = p.entry_mode === 'deep_coin';                   // режим «Deep + Coin Index»: обычные пороги Deep И условие по монете
   const downloading = (sym: string) => activeJobs.some((j) => j.symbol === sym);
   const [adding, setAdding] = useState(false);
@@ -170,8 +173,8 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
     setTimeout(() => setCfgMsg(null), 4000);
   };
   const toMonitor = async () => {
-    if (coin || deepCoin) {
-      setCfgMsg('Режимы входа с Coin Index пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
+    if (coin || deepCoin || dual) {
+      setCfgMsg('Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
       setTimeout(() => setCfgMsg(null), 9000);
       return;
     }
@@ -325,11 +328,25 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
             <option value="deep">Deep (Local / Scalp / Global)</option>
             <option value="coin_index">Coin Index монеты (только лонг)</option>
             <option value="deep_coin">Deep + Coin Index монеты</option>
+            <option value="dual_source">Два источника (Deep + Deep)</option>
           </select>
         </label>
         {(coin || deepCoin) && <Num label="Coin Index ≥" help="coin_index_min" value={p.coin_index_min} step={0.5} placeholder="например 10" onChange={(v) => set('coin_index_min', v)} />}
         {coin && <div className="src-info" data-testid="coin-mode-note">Монета — выбранный актив ({p.symbol.split('/')[0]}): входим в лонг в отчётах, где она есть в блоке Top Coin с Coin Index не ниже порога. Пороги Deep не используются.</div>}
         {deepCoin && <div className="src-info" data-testid="coin-mode-note">Вход — когда выполнены пороги Deep (как обычно, обе стороны) И выбранный актив ({p.symbol.split('/')[0]}) есть в блоке Top Coin этого же отчёта с Coin Index не ниже порога.</div>}
+        {dual && (
+          <>
+            <label className="field col">
+              <Label text="Второй источник" help="source2" />
+              <select className="wide" value={p.source2 ?? ''} onChange={(e) => set('source2', e.target.value || null)} data-testid="source2">
+                <option value="">— выберите —</option>
+                {sources.filter((x) => x.id !== p.source).map((x) => <option key={x.id} value={x.id} disabled={!x.exists}>{x.label}</option>)}
+              </select>
+            </label>
+            <Num label="Окно пары, мин" help="src2_pair_min" value={p.src2_pair_min} step={1} onChange={(v) => set('src2_pair_min', Math.max(1, v ?? 15))} />
+            <div className="src-info" data-testid="coin-mode-note">Метрики берутся из двух источников одновременно: пороги секций «Лонг» и «Шорт» — для основного ({srcLabel}), пороги второго{src2Label ? ` (${src2Label})` : ''} — в секции ниже. Сигнал — когда выполнены оба набора.</div>
+          </>
+        )}
         {!coin && (
           <label className="field">
             <Label text="Сторона" help="side" />
@@ -379,6 +396,15 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
         <Num label="Global ≤" help="short_global_max" value={p.short_global_max} placeholder="выкл" onChange={num('short_global_max')} />
         <Num label="Закрыть шорт при Scalp ≥" help="exit_short_ds" value={p.exit_short_ds} placeholder="выкл" onChange={(v) => set('exit_short_ds', v)} />
         <Num label="Закрыть шорт при Scalp ≤" help="exit_short_ds_min" value={p.exit_short_ds_min} placeholder="выкл" onChange={(v) => set('exit_short_ds_min', v)} />
+      </Section>}
+
+      {dual && <Section title={`Второй источник${src2Label ? `: ${src2Label}` : ''}`} help="groupSrc2">
+        <Num label="Лонг: Local ≥" help="src2_local_min" value={p.src2_local_min} placeholder="выкл" onChange={(v) => set('src2_local_min', v)} />
+        <Num label="Лонг: Scalp ≥" help="src2_scalp_min" value={p.src2_scalp_min} placeholder="выкл" onChange={(v) => set('src2_scalp_min', v)} />
+        <Num label="Лонг: Global ≥" help="src2_global_min" value={p.src2_global_min} placeholder="выкл" onChange={(v) => set('src2_global_min', v)} />
+        <Num label="Шорт: Local ≤" help="src2_short_local_max" value={p.src2_short_local_max} placeholder="выкл" onChange={(v) => set('src2_short_local_max', v)} />
+        <Num label="Шорт: Scalp ≤" help="src2_short_scalp_max" value={p.src2_short_scalp_max} placeholder="выкл" onChange={(v) => set('src2_short_scalp_max', v)} />
+        <Num label="Шорт: Global ≤" help="src2_short_global_max" value={p.src2_short_global_max} placeholder="выкл" onChange={(v) => set('src2_short_global_max', v)} />
       </Section>}
 
       <Section title="Выход и издержки" help="groupExit">
