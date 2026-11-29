@@ -931,6 +931,45 @@ def scenario(pg, base, state_url):
     check("«В мониторинг» и импорт конфига в режиме Deep + Coin Index отклоняются (только бэктест), конфиг не создан", imp3["status"] == 422 and "только в бэктесте" in imp3["detail"] and len(E2E_DB.list_configs(tid_)) == n_cfg, str(imp3))
     mode.select_option("deep"); pg.get_by_role("button", name="Запустить").click(); pg.wait_for_timeout(3000)
     check("возврат к «Deep»: поле порога и сводка Coin Index исчезли", field(pg, "Coin Index ≥").count() == 0 and pg.get_by_test_id("coin-index-chip").count() == 0 and pg.get_by_test_id("coin-mode-note").count() == 0)
+    # --- четвёртый режим: «Два источника» — пороги Deep Binance И Coinbase одновременно
+    dual_base = {"source": "binance", "entry_mode": "dual_source", "source2": "coinbase"}
+    d_all = cx({**dual_base, "src2_scalp_min": -10, "src2_short_scalp_max": 10})
+    d_long = cx({"source": "binance", "side": "long"})
+    d_mid = cx({**dual_base, "src2_scalp_min": 1.2, "side": "long"})
+    d_none = cx({**dual_base, "src2_scalp_min": 10, "side": "long"})
+    check("API: «Два источника» с порогами второго, которые проходят всегда, даёт сделки обычного Deep (обе стороны); сводка называет оба источника",
+          d_all["status"] == 200 and d_all["n"] == deep_n["n"] and d_all["shorts"] == deep_n["shorts"] and d_all["ci"] is None and deep_n["n"] > 0, f"{deep_n['n']} -> {d_all['n']}")
+    d_info = pg.evaluate("""(b) => fetch('/api/backtest', {method:'POST', headers:{'content-type':'application/json','x-maverick':'1'}, body: JSON.stringify(b)}).then(r => r.json()).then(j => ({dual: j.dual, t: j.trades.length ? [j.trades[0].scalp, j.trades[0].scalp2] : null}))""", {**dual_base, "src2_scalp_min": 1.2, "side": "long"})
+    check("API: порог DS второго источника 1.2 отсекает часть входов основного (вместе < основной подходит); в сделках есть метрики обоих источников",
+          0 < d_mid["n"] <= d_long["n"] and d_info["dual"]["both_ok"] < d_info["dual"]["primary_ok"] and d_info["dual"]["pairs"] > 0 and d_info["t"] and d_info["t"][1] is not None, str(d_info["dual"]))
+    check("API: порог второго источника, который не достигается (DS ≥ 10) — входов нет, предупреждение называет оба источника", d_none["n"] == 0 and any("Два источника" in w and "ни в одном из них" in w for w in d_none["warn"]), str(d_none["warn"]))
+    check("API: без второго источника — понятный отказ", cx({"source": "binance", "entry_mode": "dual_source", "src2_scalp_min": 1})["status"] == 422)
+    mode.select_option("dual_source")
+    check("режим «Два источника»: выбор второго источника с «?», окно пары, секция порогов второго источника; пороги основного (Local ≥, шорт) на месте",
+          pg.get_by_test_id("source2").is_visible() and field(pg, "Второй источник").first.locator(".help").count() == 1 and field(pg, "Окно пары").locator(".help").count() == 1
+          and pg.get_by_role("button", name="Второй источник").count() >= 1 and field(pg, "Лонг: Scalp ≥").count() == 1 and field(pg, "Шорт: Scalp ≤").count() == 1 and field(pg, "Local ≥").count() >= 1
+          and "Binance" in pg.get_by_test_id("coin-mode-note").inner_text(), dbg())
+    pg.get_by_test_id("source2").select_option("coinbase")
+    num(pg, "Лонг: Scalp ≥").fill("1.2"); num(pg, "Шорт: Scalp ≤").fill("10")
+    pg.get_by_role("button", name="Запустить").click(); pg.get_by_test_id("dual-chip").wait_for(timeout=30000); pg.wait_for_timeout(1500)
+    chip4 = pg.get_by_test_id("dual-chip").inner_text()
+    check("запуск в режиме «Два источника»: сводка над графиком с названиями источников, в таблице сделок колонки второго источника",
+          "Binance Maverick + Coinbase Maverick" in chip4 and "пар отчётов" in chip4 and pg.locator("table.trades tbody tr").count() > 0 and pg.locator("table.trades th", has_text="Scalp 2").count() == 1, chip4)
+    pg.wait_for_timeout(1500)
+    pg.reload(); pg.wait_for_selector("table.trades tbody tr", timeout=30000); pg.wait_for_timeout(800)
+    check("режим, второй источник и пороги запомнились на сервере", pg.get_by_test_id("entry-mode").input_value() == "dual_source" and pg.get_by_test_id("source2").input_value() == "coinbase" and num(pg, "Лонг: Scalp ≥").input_value() == "1.2")
+    with pg.expect_download() as dl9:
+        pg.get_by_role("button", name="Скачать конфиг").click()
+    cfg10 = _json.loads(Path(dl9.value.path()).read_text(encoding="utf-8"))
+    check("в скачанном конфиге режим, второй источник и пороги", cfg10["params"]["entry_mode"] == "dual_source" and cfg10["params"]["source2"] == "coinbase" and cfg10["params"]["src2_scalp_min"] == 1.2 and cfg10["params"]["src2_pair_min"] == 15)
+    pg.get_by_test_id("cfg-to-monitor").click(); pg.locator(".src-info", has_text="только в бэктесте").wait_for(timeout=10000)
+    imp4 = pg.evaluate("""(t) => fetch('/api/monitor/configs/import', {method:'POST', headers:{'content-type':'application/json','x-maverick':'1'}, body: JSON.stringify({text: t})}).then(async r => ({status: r.status, detail: (await r.json()).detail}))""", _json.dumps(cfg10))
+    check("«В мониторинг» и импорт конфига в режиме «Два источника» отклоняются (только бэктест)", imp4["status"] == 422 and "только в бэктесте" in imp4["detail"] and len(E2E_DB.list_configs(tid_)) == n_cfg, str(imp4))
+    pg.get_by_role("button", name="Загрузить…").click()
+    pg.get_by_label("Конфиг для загрузки").fill(_json.dumps(old_cfg))
+    pg.get_by_role("button", name="Применить и запустить").click(); pg.wait_for_timeout(3500)
+    check("старый конфиг без этих полей: режим «Deep», второго источника и его порогов нет, сводки нет", pg.get_by_test_id("entry-mode").input_value() == "deep" and pg.get_by_test_id("source2").count() == 0 and pg.get_by_test_id("dual-chip").count() == 0
+          and field(pg, "Лонг: Scalp ≥").count() == 0 and pg.locator("table.trades th", has_text="Scalp 2").count() == 0)
 
     # --- страница мониторинга: все стратегии пользователя, подробности по клику, управление, автомод и тестовая позиция $1
     pg.wait_for_timeout(1500)                                         # состояние интерфейса сохраняется с задержкой 600 мс
@@ -1410,7 +1449,7 @@ def main():
             scenario(pg, f"http://127.0.0.1:{fp}", f"http://127.0.0.1:{fp}/api/ui-state")
             expected = [e for e in errors if "status of 422" in e]      # браузер логирует отказ API: две намеренно неверные попытки добавить актив, запрос «только Global» без порогов и доля входа больше 100%
             other = [e for e in errors if e not in expected and "status of 401" not in e]      # 401 — проверки доступа без входа и неверный пароль (намеренно)
-            check("в консоли браузера нет неожиданных ошибок", not other and len(expected) == 14, f"ожидаемых 422: {len(expected)}\n" + "\n".join(other)[:3000])
+            check("в консоли браузера нет неожиданных ошибок", not other and len(expected) == 16, f"ожидаемых 422: {len(expected)}\n" + "\n".join(other)[:3000])
             b.close()
     finally:
         for pr in procs:                      # npx запускает node дочерним процессом — гасим всю группу, иначе он остаётся висеть
