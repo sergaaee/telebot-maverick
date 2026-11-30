@@ -253,7 +253,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
 
       {tf ? (
         <TradfiPanel p={p} onChange={onChange} instruments={tradfi?.instruments ?? []} instrument={tfInstrument} onSwitch={(symbol) => onSwitch({ symbol })}
-          result={result} status={tradfiStatus} modeSelect={modeSelect} setWeekend={setWeekend} />
+          result={result} status={tradfiStatus} modeSelect={modeSelect} setWeekend={setWeekend} onApplyPreset={onImportConfig} />
       ) : (
         <>
       <Section title="Данные">

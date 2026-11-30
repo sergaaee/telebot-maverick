@@ -70,7 +70,7 @@ npm run dev                       # http://localhost:5173, /api проксиру
 | Стратегия (умолчания) | `SIDE`, `ONLY`, `LOCAL_MIN`, `SCALP_MIN`, `SHORT_LOCAL_MAX`, `SHORT_SCALP_MAX`, `GLOBAL_MIN`, `SHORT_GLOBAL_MAX` (необязательные пороги Deep Global), `CONFIRM`, `TP_PCT` или `TP_LEVELS`, `BE_AFTER_TP1`, `SL_PCT`, `DEPOSIT`, `TRADE_PCT`, `LEVERAGE`, `COMPOUND`, `FEE`, `SLIPPAGE` |
 | Тренд (умолчания) | `TREND_ENABLED`, `TREND_EMAS` (5,10,20,50,100,200), `TREND_TF` |
 | Режимы входа Coin Index и «Два источника» (только бэктест) | `ENTRY_MODE` (`deep` / `coin_index` / `deep_coin` / `dual_source`), `COIN_INDEX_MIN`, `SOURCE2`, `SRC2_LOCAL_MIN`, `SRC2_SCALP_MIN`, `SRC2_GLOBAL_MIN`, `SRC2_SHORT_LOCAL_MAX`, `SRC2_SHORT_SCALP_MAX`, `SRC2_SHORT_GLOBAL_MAX`, `SRC2_PAIR_MIN` |
-| Режим TradFi (только бэктест) | `TRADFI_DB` (путь к `marketdata.db`; нет файла — режим выключен), `OXARCHIVE_API_KEY`, `TRADFI_SYNC`, `TRADFI_SYNC_INSTRUMENTS`, `TRADFI_L4`, `TRADFI_REPAIR_DAYS` |
+| Режим TradFi (только бэктест) | `TRADFI_DB` (путь к `marketdata.db`; нет файла — режим выключен), `TRADFI_PRESETS` (папка наборов tradfi_smart), `OXARCHIVE_API_KEY`, `TRADFI_SYNC`, `TRADFI_SYNC_INSTRUMENTS`, `TRADFI_L4`, `TRADFI_REPAIR_DAYS` |
 | Топ-коины (умолчания) | `TOP_ENABLED`, `TOP_SIDES`, `TOP_TP_PCT` или `TOP_TP_LEVELS`, `TOP_BE_AFTER_TP1`, `TOP_SL_PCT`, `TOP_SIZE_USD`, `TOP_FEE`, `TOP_SLIPPAGE`, `TOP_DAYS`, `TOP_MIN_VALUE` |
 | Пирамидинг и паузы (умолчания) | `PYRAMID_ENABLED`, `PYRAMID_MAX`, `PYRAMID_PCT`, `PYRAMID_GAP_H`, `PYRAMID_MOVE_PCT`, `PYRAMID_MOVE_DIR`, `WEEKEND_NO_ENTRY`, `WEEKEND_CLOSE`, `WEEKDAYS_ONLY` (прежняя общая галочка), `EXIT_LONG_DS`, `EXIT_SHORT_DS`, `FRIDAY_CLOSE_BEFORE_MIN`, `PYRAMID_LEVERAGE`, `LIQUIDATION_SIM`, `MAINT_MARGIN_PCT`, `PYRAMID_AVG`, `SIGNAL_GAP_H`, `SL_HOLD_STRONG` |
 | Фильтры (умолчания) | `COOL_METRIC`, `COOL_DROP`, `COOL_DECLINES`, `LIQ_HOURS`, `LIQ_FRAC`, `LIQ_PCT`, `COOLDOWN_H` |
@@ -197,7 +197,10 @@ rsync -av --progress marketdata.db сервер:/путь/к/telebot-maverick/da
 **отчёты подряд** и лимиты позиций, закрытие по обратному сигналу, **выход лонга и шорта отдельно**, **фильтр тренда лонга и шорта отдельно**, размер и издержки (депозит, доля, плечо до максимума инструмента, сложный процент,
 комиссия за сторону), период. Настройки запоминаются отдельно для каждого инструмента; при переключении «Вход по» обычные режимы остаются с теми настройками, что были.
 
-**Наборы tradfi_smart** (`presets/<инструмент>/*.json`) загружаются как есть кнопкой «⬆ Загрузить…» (инструмент остаётся текущим), а «⬇ Набор tradfi_smart» выгружает текущие настройки в том же формате. Ключи те же
+**Наборы tradfi_smart** (`presets/<инструмент>/*.json`) можно не загружать по одному: скопируйте папку `presets` на сервер (`TRADFI_PRESETS`, по умолчанию `../data/presets`, в Docker — том `data`, см. DEPLOY.md), и в панели
+«Наборы tradfi_smart» появится список наборов **текущего инструмента** (свежие первыми, у каждого — итог, сохранённый в наборе). «Применить набор» загружает настройки и сразу запускает расчёт; набор, которому нужен недоступный
+в базе стакан (например, L4), отключён. Новые файлы подхватываются без перезапуска. Отдельный файл по-прежнему можно загрузить кнопкой «⬆ Загрузить…» (инструмент остаётся текущим), а «⬇ Набор tradfi_smart» выгружает текущие настройки в том же формате (положите файл
+в `presets/<инструмент>/` tradfi_smart). Ключи те же
 (`streakUp` / `streakDown` / `streakMode` — «Отчёты подряд»), поэтому наборы переносятся 1:1.
 
 ### Чем это отличается от дашборда tradfi_smart

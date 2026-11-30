@@ -224,7 +224,20 @@ def scenario(pg, base, db_path, errors):
     check("плечо выше максимума инструмента блокирует запуск", pg.get_by_role("button", name="Исправьте настройки").is_disabled())
     field(pg, "Плечо").locator("input").fill("5")
 
-    # --- набор tradfi_smart: загрузка (комиссия делится пополам) и выгрузка
+    # --- библиотека наборов на сервере: список текущего инструмента, итог из набора, применение одним нажатием
+    sel = pg.locator("[data-testid=tf-preset-select]")
+    opts = sel.locator("option").all_inner_texts()
+    check("в списке наборов — наборы текущего инструмента с сохранённой доходностью, набор для недоступного стакана L4 отключён", any("тестовый набор" in o and "+13%" in o or "тестовый набор" in o and "+12" in o for o in opts)
+          and sel.locator("option", has_text="набор на L4").get_attribute("disabled") is not None, str(opts))
+    sel.select_option(label=[o for o in opts if o.startswith("тестовый набор")][0])
+    check("под списком — итог, сохранённый в наборе", "доходность +12.5%" in pg.locator("[data-testid=tf-preset-info]").inner_text() and "сделок 7" in pg.locator("[data-testid=tf-preset-info]").inner_text(), pg.locator("[data-testid=tf-preset-info]").inner_text())
+    pg.locator("[data-testid=tf-preset-apply]").click()
+    pg.wait_for_timeout(4000)
+    check("«Применить» загрузил набор с сервера: комиссия за сторону 0.009, депозит 5000, серия 2, инструмент прежний", field(pg, "Комиссия за сторону").locator("input").input_value() == "0.009" and field(pg, "Депозит").first.locator("input").input_value() == "5000"
+          and pg.locator("[data-testid=tf-streak-up]").input_value() == "2" and pg.locator("[data-testid=tf-instrument]").input_value() == "tradfi:gold")
+    check("после применения расчёт запущен, а в наборе записано «применён»", pg.locator("table.trades tbody tr").count() > 0 and pg.locator("[data-testid=tf-presets]", has_text="применён набор «тестовый набор»").count() == 1)
+
+    # --- набор tradfi_smart из файла: загрузка (комиссия делится пополам) и выгрузка
     pg.get_by_role("button", name="⬆ Загрузить…").click()
     pg.get_by_label("Конфиг для загрузки").fill(json.dumps(PRESET, ensure_ascii=False))
     pg.get_by_role("button", name="Применить и запустить").click()
@@ -293,6 +306,9 @@ def main():
     procs = []
     try:
         make_regular(tmp)
+        (tmp / "presets" / "gold").mkdir(parents=True)                      # библиотека наборов tradfi_smart на сервере
+        (tmp / "presets" / "gold" / "тестовый набор.json").write_text(json.dumps({**PRESET, "results": {"total": {"totalReturn": 12.5, "trades": 7, "sharpe": 1.1, "maxDrawdown": -3.2, "winRate": 57.1}}}, ensure_ascii=False), encoding="utf-8")
+        (tmp / "presets" / "gold" / "набор на L4.json").write_text(json.dumps({**PRESET, "settings": {**PRESET["settings"], "source": "l4"}}, ensure_ascii=False), encoding="utf-8")
         db_path = tmp / "marketdata.db"
         make_tradfi_db(db_path)
         if not (ROOT / "frontend" / "dist" / "index.html").exists():
@@ -300,7 +316,7 @@ def main():
         bp, fp = free_port(), free_port()
         env = dict(os.environ, SOURCES="binance", SOURCE_DEFAULT="binance", SOURCE_BINANCE_LABEL="Binance Maverick", SOURCE_BINANCE_FILE=str(tmp / "history_bn.csv"),
                    CACHE_DIR=str(tmp / "cache"), LIQ_SOURCE="", HISTORY_FILE="", SYMBOLS="BTC/USDT:USDT", SYMBOL_DEFAULT="BTC/USDT:USDT", STATE_FILE=str(tmp / "ui_state.json"),
-                   ASSETS_FILE=str(tmp / "assets.json"), DB_FILE=str(tmp / "e2e.db"), AUTH_ENABLED="false", TRADFI_DB=str(db_path),
+                   ASSETS_FILE=str(tmp / "assets.json"), DB_FILE=str(tmp / "e2e.db"), AUTH_ENABLED="false", TRADFI_DB=str(db_path), TRADFI_PRESETS=str(tmp / "presets"),
                    LOCAL_MIN="1.85", SCALP_MIN="1.25", CONFIRM="2", TP_PCT="6", SL_PCT="2", SIDE="both", ONLY="", COOL_DROP="", COOL_DECLINES="", LIQ_HOURS="", COOLDOWN_H="0",
                    FEE="0.0005", SLIPPAGE="0", ORDER_SIZE="0.1", TOP_ENABLED="false", HISTORY_SYNC="false", CANDLES_SYNC="false",
                    VITE_PROXY_TARGET=f"http://127.0.0.1:{bp}", VITE_PORT=str(fp))

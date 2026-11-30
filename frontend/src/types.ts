@@ -468,6 +468,19 @@ export interface TradfiResult {
   now: TradfiNow | null;
 }
 
+/** Набор из папки presets/<инструмент> на сервере (то, что сохранил tradfi_smart) и итог, который в нём записан. */
+export interface TradfiPresetItem {
+  file: string;
+  name: string;
+  saved_at: string;
+  source: TradfiBookSource | null;
+  description: string[];
+  results: { totalReturn: number | null; finalEquity: number | null; trades: number | null; winRate: number | null; sharpe: number | null; profitFactor: number | string | null; maxDrawdown: number | null; liquidations: number | null } | null;
+  from: string | null;
+  to: string | null;
+}
+export interface TradfiPresetList { dir: string; exists: boolean; presets: TradfiPresetItem[] }
+
 export interface TradfiNow {
   latest: { at: number; ratios: (number | null)[]; ok: boolean[] } | null;
   preview: {
