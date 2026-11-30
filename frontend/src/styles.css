@@ -263,4 +263,5 @@ a.ghost { text-decoration: none; display: inline-flex; align-items: center; }
 .tf-del { color: var(--muted); } .tf-del:hover { color: var(--neg); }
 .tf-rule-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11px; }
 .tf-trend { display: flex; flex-direction: column; gap: 6px; }
+.tf-subs { display: flex; flex-direction: column; gap: 6px; } .tf-sub { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 5px 6px; background: #0e131a; display: flex; flex-direction: column; gap: 3px; } .tf-sub.paused { border-left-color: var(--muted); opacity: .8; } .tf-sub-actions { flex-wrap: wrap; }
 .tf-presets { display: flex; flex-direction: column; gap: 4px; } .tf-presets .add-asset-row select { min-width: 0; flex: 1; }

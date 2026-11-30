@@ -5,6 +5,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,8 +17,10 @@ from .db import Database, DbError
 from .core import backtest
 from .data import UI_TIMEFRAMES, DataStore
 from .tradfi import presets as tradfi_presets
+from .tradfi.notify import Refused as SignalRefused, TradfiNotifier
 from .tradfi.schema import symbol_of
 from .tradfi.sync import TradfiSync
+from .tradfi.telegram import Telegram, TelegramError
 from .candle_sync import CandleSync
 from .history_sync import HistorySync
 from .jobs import JobManager
@@ -54,7 +57,8 @@ class AssetIn(BaseModel):
     symbol: str = Field(min_length=1, max_length=40, description="актив: ETH, ETHUSDT, ETH/USDT или ETH/USDT:USDT")
 
 
-def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None" = None, runner=None, top_runner=None, sync: "HistorySync | None" = None, candle_sync: "CandleSync | None" = None, tradfi_sync: "TradfiSync | None" = None) -> FastAPI:
+def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None" = None, runner=None, top_runner=None, sync: "HistorySync | None" = None, candle_sync: "CandleSync | None" = None, tradfi_sync: "TradfiSync | None" = None,
+               tradfi_notifier: "TradfiNotifier | None" = None) -> FastAPI:
     """markets, runner и top_runner подменяются в тестах (без обращения к бирже)."""
     s = settings or load_settings()
     store = DataStore(s)
@@ -113,6 +117,10 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         tradfi_sync = TradfiSync(s.tradfi_db, lambda: s.oxarchive_key, s.tradfi_sync_instruments, enabled=s.tradfi_sync, l4=s.tradfi_l4, repair_days=s.tradfi_repair_days,
                                  disabled_reason="выключено (TRADFI_SYNC=false или не задан OXARCHIVE_API_KEY)")
 
+    db = Database(s.db_file)
+    if tradfi_notifier is None:
+        tradfi_notifier = TradfiNotifier(db, store.tradfi, s.defaults, Telegram(lambda: s.signalbot_token or "", base=s.telegram_api), lock_path=str(Path(s.db_file).parent / "tradfi_signals.lock"), max_subs=s.tradfi_signals_max)
+
     @asynccontextmanager
     async def lifespan(_app):
         info = tradfi_info()                # причина, по которой режим TradFi выключен, видна в журнале сервера (docker compose logs backend)
@@ -126,6 +134,11 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
             wd.start()
         candle_sync.start()                # свечи: при запуске и затем каждые CANDLES_SYNC_MIN минут
         tradfi_sync.start()                # режим TradFi: свечи, стакан и L4 из 0xArchive дописываются в marketdata.db раз в минуту
+        if s.tradfi_signals:
+            if not tradfi_notifier.start():            # сигналы TradFi в Telegram: поток читает ту же базу и пишет в чаты пользователей
+                logging.getLogger("tradfi").warning("сигналы TradFi в Telegram выключены: %s", tradfi_notifier.off)
+        else:
+            tradfi_notifier.off = "выключено (TRADFI_SIGNALS=false)"
         sync.start()                       # подгрузка при запуске сервера и затем каждые HISTORY_SYNC_MIN минут (по умолчанию каждую минуту) или по расписанию HISTORY_SYNC_AT
         yield
         if wd:
@@ -133,8 +146,8 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         sync.stop()
         candle_sync.stop()
         tradfi_sync.stop()
+        tradfi_notifier.stop()
 
-    db = Database(s.db_file)
     limiter = LoginLimiter()
     app = FastAPI(title="telebot-maverick backtest viewer", lifespan=lifespan, dependencies=[Depends(make_dependency(db, s))])
     app.add_middleware(CORSMiddleware, allow_origins=s.cors_origins, allow_methods=["*"], allow_headers=["*"])
@@ -205,6 +218,59 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         if not tradfi_sync.enabled:
             raise HTTPException(409, tradfi_sync.disabled_reason or "Обновление базы TradFi выключено")
         return {"started": tradfi_sync.trigger(), **tradfi_sync.snapshot()}
+
+    # ---------------- сигналы TradFi в Telegram ----------------
+    class SignalSubIn(BaseModel):
+        name: str = Field(min_length=1, max_length=60, description="имя конфига в сообщениях")
+        params: dict = Field(description="настройки бэктеста режима TradFi (то же тело, что у /api/backtest)")
+
+    class SignalPauseIn(BaseModel):
+        paused: bool
+
+    def signal_call(action, *args):
+        try:
+            return action(*args)
+        except SignalRefused as e:
+            raise HTTPException(e.status, str(e)) from None
+        except TelegramError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/tradfi/signals")
+    def tradfi_signals(request: Request):
+        """Какие конфиги TradFi отслеживаются, что с отправкой в Telegram и итоги по каждому."""
+        return tradfi_notifier.status(request.state.user)
+
+    @app.post("/api/tradfi/signals")
+    def tradfi_signals_add(body: SignalSubIn, request: Request):
+        """Включает сигналы по настройкам бэктеста: присылаются только входы после включения. Сразу приходит сообщение о том, что именно включено."""
+        sub_id = signal_call(tradfi_notifier.subscribe, request.state.user, body.name, body.params)
+        return {"id": sub_id, **tradfi_notifier.status(request.state.user)}
+
+    @app.put("/api/tradfi/signals/{sub_id}")
+    def tradfi_signals_pause(sub_id: int, body: SignalPauseIn, request: Request):
+        """Пауза: новые входы не присылаются, а итоги по открытым позициям продолжают приходить."""
+        if not db.pause_tradfi_sub(request.state.user["id"], sub_id, body.paused):
+            raise HTTPException(404, "Такого конфига в списке нет")
+        return tradfi_notifier.status(request.state.user)
+
+    @app.delete("/api/tradfi/signals/{sub_id}")
+    def tradfi_signals_remove(sub_id: int, request: Request):
+        """Выключает сигналы по конфигу; открытые позиции по нему больше не отслеживаются."""
+        if not db.remove_tradfi_sub(request.state.user["id"], sub_id):
+            raise HTTPException(404, "Такого конфига в списке нет")
+        return tradfi_notifier.status(request.state.user)
+
+    @app.post("/api/tradfi/signals/test")
+    def tradfi_signals_test(request: Request):
+        """Проверка связи: присылает в Telegram короткое сообщение."""
+        signal_call(tradfi_notifier.test, request.state.user)
+        return tradfi_notifier.status(request.state.user)
+
+    @app.post("/api/tradfi/signals/{sub_id}/example")
+    def tradfi_signals_example(sub_id: int, request: Request):
+        """Присылает последний вход конфига и его итог, чтобы увидеть, как выглядят сообщения."""
+        sent = signal_call(tradfi_notifier.example, request.state.user, sub_id)
+        return {"sent": sent, **tradfi_notifier.status(request.state.user)}
 
     # ---------------- вход, выход, профиль ----------------
     def public_user(u):

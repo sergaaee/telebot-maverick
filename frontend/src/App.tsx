@@ -440,6 +440,15 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
     }
   };
 
+  /** Набор tradfi_smart из библиотеки -> параметры бэктеста для сигналов в Telegram, без применения к странице. Инструмент — выбранный, плечо не выше максимума инструмента. */
+  const watchPresetParams = (text: string, symbol: string): { params: Params; name: string | null } => {
+    if (!config) throw new Error('Интерфейс ещё загружается');
+    const { params: imp, preset } = parseConfig(text, config.defaults);
+    if (imp.entry_mode !== 'tradfi') throw new Error('Это не набор режима TradFi');
+    const max = config.tradfi?.instruments.find((i) => i.symbol === symbol)?.max_leverage;
+    return { params: { ...imp, symbol, leverage: max != null ? Math.min(imp.leverage, max) : imp.leverage }, name: preset?.name ?? null };
+  };
+
   /** Загрузка сохранённого прогона: параметры применяются так же, как импортированный конфиг (в том числе совместимость со старыми ключами). */
   const onLoadRun = (r: SavedRun) => {
     const err = onImportConfig(JSON.stringify({ format: CONFIG_FORMAT, version: 1, tf: r.tf, params: r.params }));
@@ -693,6 +702,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
             onSwitch={switchTo}
             onReset={resetParams}
             onImportConfig={onImportConfig}
+            onWatchPreset={watchPresetParams}
             tfMode={tfMode}
             tradfi={config.tradfi}
             tradfiStatus={tradfiStatus}

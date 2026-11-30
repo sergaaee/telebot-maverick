@@ -131,6 +131,10 @@ class Settings:
     tradfi_sync_instruments: list = field(default_factory=list)   # какие инструменты обновлять (пусто — все из базы)
     tradfi_l4: bool = True                    # дописывать L4 (полный стакан) вживую
     tradfi_repair_days: float = 30.0          # за сколько последних суток докачиваются пропуски минутной истории стакана
+    tradfi_signals: bool = True               # сигналы по отмеченным конфигам TradFi в Telegram (нужен SIGNALBOT_TOKEN; пользователь привязывает Telegram командой /link бота)
+    tradfi_signals_max: int = 10              # сколько конфигов TradFi может отслеживать один пользователь
+    signalbot_token: "str | None" = None      # токен бота: им уходят сигналы TradFi (тот же, что у бота сигналов и сторожа)
+    telegram_api: str = "https://api.telegram.org"   # адрес Bot API (свой локальный сервер Telegram или заглушка в проверках)
     defaults: dict = field(default_factory=dict)
 
 
@@ -199,6 +203,8 @@ def load_settings() -> Settings:
         oxarchive_key=_opt("OXARCHIVE_API_KEY"), tradfi_sync=_bool("TRADFI_SYNC", bool(_opt("OXARCHIVE_API_KEY"))),
         tradfi_sync_instruments=[x.strip().lower() for x in (_opt("TRADFI_SYNC_INSTRUMENTS") or "xyz100,sp500,silver,cl,gold").split(",") if x.strip()],
         tradfi_l4=_bool("TRADFI_L4", True), tradfi_repair_days=_num("TRADFI_REPAIR_DAYS", 30.0),
+        tradfi_signals=_bool("TRADFI_SIGNALS", True), tradfi_signals_max=max(1, _num("TRADFI_SIGNALS_MAX", 10, int)), signalbot_token=_opt("SIGNALBOT_TOKEN"),
+        telegram_api=_opt("TELEGRAM_API_URL") or "https://api.telegram.org",
         cors_origins=[o.strip() for o in (_opt("CORS_ORIGINS") or "").split(",") if o.strip()],
         defaults=defaults,
     )

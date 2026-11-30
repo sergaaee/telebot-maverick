@@ -94,6 +94,9 @@ rsync -av marketdata.db root@сервер:$VOL/ && chown 10001:10001 $VOL/market
 - Ключ `OXARCHIVE_API_KEY` (автообновление базы) — там же, в корневом `.env`.
 - **Проверка:** `docker compose logs backend | grep -i tradfi` — «режим TradFi включён: база …» или причина, по которой он выключен (нет файла, нет прав, не та база); `docker compose exec backend ls -la /app/data/marketdata.db`.
   Эта же причина видна в `GET /api/config` (поле `tradfi.reason`), а в списке «Вход по» пункт TradFi неактивен.
+- **Сигналы в Telegram по конфигам TradFi.** Работают в контейнере `backend` (`SIGNALBOT_TOKEN` берётся из того же `.env`; Telegram пользователь привязывает командой `/link` боту, как обычно).
+  Отдельной настройки не нужно; `TRADFI_SIGNALS=false` отключает. В журнале: `docker compose logs backend | grep -i "сигналы TradFi"` — «выключены: …» с причиной или ошибки отправки. Очередь неотправленных сообщений и открытые
+  позиции хранятся в базе `data/maverick.db` (том `data`), поэтому пересборка контейнера их не теряет. После обновления образа пересоберите его (`docker compose up -d --build`): добавлена библиотека Pillow для картинки сигнала.
 - После обновления кода — `docker compose up -d --build`: интерфейс собирается внутри образа `web`, backend — внутри образа `app`; без пересборки нового режима не будет.
 
 ## 5. HTTPS

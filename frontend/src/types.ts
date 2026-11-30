@@ -481,6 +481,35 @@ export interface TradfiPresetItem {
 }
 export interface TradfiPresetList { dir: string; exists: boolean; presets: TradfiPresetItem[] }
 
+/** Сигналы TradFi в Telegram: что отслеживается и как идёт отправка. */
+export interface TradfiSignalSub {
+  id: number;
+  name: string;
+  instrument: string;
+  coin: string;
+  paused: boolean;
+  closed: number;
+  wins: number;
+  pnl: number;
+  open: number;
+  queued: number;
+  /** почему сигналов не будет (расчёт невозможен) */
+  problem: string | null;
+  /** последняя ошибка отправки по этому конфигу */
+  error: string | null;
+  created: number;
+}
+export interface TradfiSignals {
+  enabled: boolean;
+  /** почему отправка не работает на сервере (нет SIGNALBOT_TOKEN, выключено, другой сервер уже шлёт) */
+  problem: string | null;
+  bot: string | null;
+  telegram: boolean;
+  max: number;
+  errors: string[];
+  subs: TradfiSignalSub[];
+}
+
 export interface TradfiNow {
   latest: { at: number; ratios: (number | null)[]; ok: boolean[] } | null;
   preview: {
