@@ -76,8 +76,9 @@ def run_tradfi(store, eff, now_ms=None):
     """Бэктест режима TradFi. eff — эффективные параметры (effective_params). Возвращает тот же словарь, что run_backtest."""
     from ..service import _clean, _extra_stats, hold_stats, time_stats, SPLIT_REASONS
     t = store.tradfi
-    if not t.available():
-        raise FileNotFoundError(f"Нет базы режима TradFi: {t.path}. Скопируйте marketdata.db (download/to_sqlite.py в tradfi_smart) и укажите путь в TRADFI_DB")
+    why = t.problem()
+    if why:
+        raise FileNotFoundError(f"Нет базы режима TradFi: {why}. Скопируйте marketdata.db (download/to_sqlite.py в tradfi_smart) и укажите путь в TRADFI_DB")
     symbol = eff.get("symbol")
     instrument = instrument_of(symbol)
     if not instrument:

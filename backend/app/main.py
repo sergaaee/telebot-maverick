@@ -1,5 +1,6 @@
 """FastAPI-бэкенд интерактивного просмотра бэктеста. Запуск: python cli.py serve (из папки backend/)."""
 import json
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
@@ -113,6 +114,11 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
 
     @asynccontextmanager
     async def lifespan(_app):
+        info = tradfi_info()                # причина, по которой режим TradFi выключен, видна в журнале сервера (docker compose logs backend)
+        if not info["available"]:
+            logging.getLogger("tradfi").warning("режим TradFi выключен: %s", info["reason"])
+        else:
+            logging.getLogger("tradfi").warning("режим TradFi включён: база %s, инструменты: %s", s.tradfi_db, ", ".join(i["id"] for i in info["instruments"]))
         wd = None
         if os.getenv("SIGNALBOT_TOKEN", "").strip() and os.getenv("WATCHDOG", "on").strip().lower() not in ("off", "0", "false"):
             wd = Watchdog(db, watchdog.telegram_notify(os.getenv("SIGNALBOT_TOKEN").strip()))        # сторож бота: пишет в Telegram, если бот молчит
@@ -150,13 +156,17 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
                 "data": store.info(), "tradfi": tradfi_info()}
 
     def tradfi_info():
-        """Режим «TradFi»: включён, только если есть база marketdata.db (TRADFI_DB); инструменты и данные стакана — оттуда."""
+        """Режим «TradFi»: включён, только если база marketdata.db (TRADFI_DB) открывается и в ней есть инструменты со свечами и стаканом; иначе — причина (reason)."""
         t = store.tradfi
-        if not t.available():
-            return {"available": False, "instruments": [], "reason": "Нет базы TradFi: скопируйте marketdata.db на сервер и укажите путь в TRADFI_DB (backend/.env)"}
+        why = t.problem()
+        if why:
+            return {"available": False, "instruments": [], "reason": f"База TradFi не подключена: {why}. Путь задаёт TRADFI_DB; в Docker это путь внутри контейнера (том data = /app/data), см. DEPLOY.md"}
+        ready = [i for i in t.instruments() if i["ready"]]
+        if not ready:
+            return {"available": False, "instruments": [], "reason": f"В базе {t.path} нет ни одного инструмента со свечами и стаканом (нужны минутные свечи и стакан 30m / 30m_avg / l4_30m_avg)"}
         return {"available": True, "reason": None, "instruments": [
             {**i, "symbol": symbol_of(i["id"]), "label": i["id"].upper(), "default_source": t.default_source(i["id"]),
-             "timeframes": [x for x in UI_TIMEFRAMES]} for i in t.instruments() if i["ready"]]}
+             "timeframes": [x for x in UI_TIMEFRAMES]} for i in ready]}
 
     @app.get("/api/tradfi/instruments")
     def tradfi_instruments():
@@ -166,8 +176,9 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
     def tradfi_status(instrument: str = Query(..., description="например gold")):
         """Версия данных инструмента и до какого момента дошли свечи и стакан: по версии страница понимает, что пора пересчитать."""
         t = store.tradfi
-        if not t.available():
-            raise HTTPException(404, "Нет базы TradFi")
+        why = t.problem()
+        if why:
+            raise HTTPException(404, f"База TradFi не подключена: {why}")
         try:
             t.info(instrument)
         except KeyError as e:
