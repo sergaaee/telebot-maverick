@@ -226,7 +226,8 @@ export interface TradfiStatus {
   candles_until: number | null;
   book_until: Partial<Record<TradfiBookSource, number>>;
   now: number;
-  sync?: { enabled: boolean; running: boolean; last_ok: number | null; last_error: string | null; message: string | null } | null;
+  /** фоновое обновление базы на сервере (свечи, стакан, L4 из 0xArchive) */
+  sync?: { enabled: boolean; reason: string | null; running: boolean; last_tick: number | null; credits: string | null; last_error: string | null; catching_up?: boolean; repairing?: boolean; gaps_left?: number | null; l4: boolean } | null;
 }
 
 export interface AppConfig {

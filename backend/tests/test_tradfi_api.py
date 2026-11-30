@@ -287,3 +287,21 @@ def test_the_new_field_does_not_change_result_cache_keys_of_other_modes():
 def test_montecarlo_works_on_tradfi_trades(client):
     r = client.post("/api/montecarlo", json={**params(), "runs": 100, "seed": 1})
     assert r.status_code == 200 and r.json()["runs"] == 100
+
+
+def test_sync_settings_come_from_env(tmp_path, monkeypatch):
+    c = make_client(tmp_path, monkeypatch)
+    s = c.app.state.settings
+    assert s.tradfi_sync is False and s.oxarchive_key is None and s.tradfi_sync_instruments == ["xyz100", "sp500", "silver", "cl", "gold"] and s.tradfi_l4 is True
+    st = c.get("/api/tradfi/status", params={"instrument": "gold"}).json()
+    assert st["sync"]["enabled"] is False and "TRADFI_SYNC" in st["sync"]["reason"] and st["sync"]["last_error"] is None
+    assert c.post("/api/tradfi/sync/run").status_code == 409
+    monkeypatch.setenv("OXARCHIVE_API_KEY", "k")                                  # есть ключ — обновление включается само
+    from app.config import load_settings
+    s2 = load_settings()
+    assert s2.tradfi_sync is True and s2.oxarchive_key == "k"
+    monkeypatch.setenv("TRADFI_SYNC", "false")
+    monkeypatch.setenv("TRADFI_SYNC_INSTRUMENTS", "Gold, sp500")
+    monkeypatch.setenv("TRADFI_L4", "false")
+    s3 = load_settings()
+    assert s3.tradfi_sync is False and s3.tradfi_sync_instruments == ["gold", "sp500"] and s3.tradfi_l4 is False
