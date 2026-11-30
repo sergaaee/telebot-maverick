@@ -1,4 +1,4 @@
-import type { TradfiPresetList, TradfiStatus, ExchangeAccount, ExchangeInfo, ExchangeName, ExchangeOverrides, AddAssetResult, AppConfig, BacktestResult, CandlesResponse, Job, LatestSource, MonitorEntry, MonitorResponse, MonteCarlo, Params, Portfolio, PortfolioPrefs, RunSummary, SavedRun, SyncStatus, TfMode, UiState, WalkForward } from './types';
+import type { TradfiPresetList, TradfiSignals, TradfiStatus, ExchangeAccount, ExchangeInfo, ExchangeName, ExchangeOverrides, AddAssetResult, AppConfig, BacktestResult, CandlesResponse, Job, LatestSource, MonitorEntry, MonitorResponse, MonteCarlo, Params, Portfolio, PortfolioPrefs, RunSummary, SavedRun, SyncStatus, TfMode, UiState, WalkForward } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
 
@@ -54,6 +54,15 @@ export const getTradfiPreset = (instrument: string, file: string) => request<Rec
 
 /** Режим TradFi: версия данных инструмента и до какого момента дошли свечи и стакан. */
 export const getTradfiStatus = (instrument: string) => request<TradfiStatus>(`/api/tradfi/status?instrument=${encodeURIComponent(instrument)}`);
+
+/** Сигналы TradFi в Telegram: список отслеживаемых конфигов, включение по настройкам бэктеста, пауза, удаление, пример и проверка связи. */
+const json = (method: string, body?: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+export const getTradfiSignals = () => request<TradfiSignals>('/api/tradfi/signals');
+export const addTradfiSignal = (name: string, params: Params) => request<TradfiSignals & { id: number }>('/api/tradfi/signals', json('POST', { name, params }));
+export const pauseTradfiSignal = (id: number, paused: boolean) => request<TradfiSignals>(`/api/tradfi/signals/${id}`, json('PUT', { paused }));
+export const removeTradfiSignal = (id: number) => request<TradfiSignals>(`/api/tradfi/signals/${id}`, { method: 'DELETE' });
+export const exampleTradfiSignal = (id: number) => request<TradfiSignals & { sent: number }>(`/api/tradfi/signals/${id}/example`, { method: 'POST' });
+export const testTradfiSignals = () => request<TradfiSignals>('/api/tradfi/signals/test', { method: 'POST' });
 
 export const runBacktest = (p: Params) =>
   request<BacktestResult>('/api/backtest', {

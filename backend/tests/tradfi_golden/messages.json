@@ -1,0 +1,2966 @@
+[
+ {
+  "fn": "entry",
+  "name": "plain",
+  "args": [
+   {
+    "side": "long",
+    "time": 1767600000,
+    "entry_end": 1767600060,
+    "entry": 4021.55,
+    "margin": 100.0,
+    "size": 1000.0,
+    "leverage": 10,
+    "share": 10,
+    "deposit": 1000,
+    "compound": false,
+    "takes": [
+     {
+      "pct": 1.0,
+      "share": 1.0,
+      "price": 4061.77,
+      "pnl": 9.82
+     }
+    ],
+    "stop": {
+     "pct": 1.0,
+     "price": 3981.33,
+     "set": 1.0,
+     "liquidation": false,
+     "pnl": -10.18
+    },
+    "liquidation": {
+     "pct": 9.5,
+     "price": 3639.5
+    },
+    "liquidation_pct": 9.5,
+    "breakeven": false,
+    "reverse": false,
+    "fee": 0.1,
+    "weekend_close": false,
+    "closes_at": null,
+    "rules": [
+     "1,5 % > 2"
+    ],
+    "values": [
+     {
+      "depth": "1.5",
+      "value": 2.4361
+     },
+     {
+      "depth": "3",
+      "value": 1.88
+     }
+    ],
+    "streak": {
+     "length": 1,
+     "need": 1,
+     "once": false
+    },
+    "open": {
+     "long": 0,
+     "short": 0
+    },
+    "limits": {
+     "long": 1,
+     "short": 1
+    },
+    "fills": [],
+    "closed": false,
+    "source": "average"
+   },
+   "xyz:GOLD",
+   "золото"
+  ],
+  "kwargs": {
+   "current": null,
+   "example": false
+  },
+  "expected": "🟢 <b>ЛОНГ · xyz:GOLD</b>\nнабор «золото»\n\n📍 <b>Вход:</b> <code>4021.6</code>  (05.01 08:00)\n🎯 <b>Тейк:</b> <code>4061.8</code>  1 % → <b>+9,82 $</b>\n🛑 <b>Стоп:</b> <code>3981.3</code>  1 % → <b>−10,18 $</b>\n\n💼 Маржа 100,00 $ · плечо 10x · объём 1 000 $\nЛиквидация: <code>3639.5</code> (9,5 %)\n\n📊 Стакан bids/asks: 1.5 %: 2.44 · 3 %: 1.88\nУсловие: 1,5 % &gt; 2\nОткрыто по расчёту: лонг 0, шорт 0"
+ },
+ {
+  "fn": "entry",
+  "name": "current",
+  "args": [
+   {
+    "side": "long",
+    "time": 1767600000,
+    "entry_end": 1767600060,
+    "entry": 4021.55,
+    "margin": 100.0,
+    "size": 1000.0,
+    "leverage": 10,
+    "share": 10,
+    "deposit": 1000,
+    "compound": false,
+    "takes": [
+     {
+      "pct": 1.0,
+      "share": 1.0,
+      "price": 4061.77,
+      "pnl": 9.82
+     }
+    ],
+    "stop": {
+     "pct": 1.0,
+     "price": 3981.33,
+     "set": 1.0,
+     "liquidation": false,
+     "pnl": -10.18
+    },
+    "liquidation": {
+     "pct": 9.5,
+     "price": 3639.5
+    },
+    "liquidation_pct": 9.5,
+    "breakeven": false,
+    "reverse": false,
+    "fee": 0.1,
+    "weekend_close": false,
+    "closes_at": null,
+    "rules": [
+     "1,5 % > 2"
+    ],
+    "values": [
+     {
+      "depth": "1.5",
+      "value": 2.4361
+     },
+     {
+      "depth": "3",
+      "value": 1.88
+     }
+    ],
+    "streak": {
+     "length": 1,
+     "need": 1,
+     "once": false
+    },
+    "open": {
+     "long": 0,
+     "short": 0
+    },
+    "limits": {
+     "long": 1,
+     "short": 1
+    },
+    "fills": [],
+    "closed": false,
+    "source": "average"
+   },
+   "xyz:GOLD",
+   "золото"
+  ],
+  "kwargs": {
+   "current": 4060.0,
+   "example": false
+  },
+  "expected": "🟢 <b>ЛОНГ · xyz:GOLD</b>\nнабор «золото»\n\n📍 <b>Вход:</b> <code>4021.6</code>  (05.01 08:00)\n🎯 <b>Тейк:</b> <code>4061.8</code>  1 % → <b>+9,82 $</b>\n🛑 <b>Стоп:</b> <code>3981.3</code>  1 % → <b>−10,18 $</b>\n\n💼 Маржа 100,00 $ · плечо 10x · объём 1 000 $\nЛиквидация: <code>3639.5</code> (9,5 %)\n\n📊 Стакан bids/asks: 1.5 %: 2.44 · 3 %: 1.88\nУсловие: 1,5 % &gt; 2\nОткрыто по расчёту: лонг 0, шорт 0\nСейчас <code>4060.0</code> (+0,96 % от входа)"
+ },
+ {
+  "fn": "entry",
+  "name": "example",
+  "args": [
+   {
+    "side": "short",
+    "time": 1767600000,
+    "entry_end": 1767600060,
+    "entry": 4021.55,
+    "margin": 100.0,
+    "size": 1000.0,
+    "leverage": 10,
+    "share": 10,
+    "deposit": 1000,
+    "compound": false,
+    "takes": [
+     {
+      "pct": 1.0,
+      "share": 1.0,
+      "price": 4061.77,
+      "pnl": 9.82
+     }
+    ],
+    "stop": {
+     "pct": 1.0,
+     "price": 3981.33,
+     "set": 1.0,
+     "liquidation": false,
+     "pnl": -10.18
+    },
+    "liquidation": {
+     "pct": 9.5,
+     "price": 3639.5
+    },
+    "liquidation_pct": 9.5,
+    "breakeven": false,
+    "reverse": false,
+    "fee": 0.1,
+    "weekend_close": false,
+    "closes_at": null,
+    "rules": [
+     "1,5 % > 2"
+    ],
+    "values": [
+     {
+      "depth": "1.5",
+      "value": 2.4361
+     },
+     {
+      "depth": "3",
+      "value": 1.88
+     }
+    ],
+    "streak": {
+     "length": 1,
+     "need": 1,
+     "once": false
+    },
+    "open": {
+     "long": 0,
+     "short": 0
+    },
+    "limits": {
+     "long": 1,
+     "short": 1
+    },
+    "fills": [],
+    "closed": false,
+    "source": "average"
+   },
+   "xyz:GOLD",
+   "золото"
+  ],
+  "kwargs": {
+   "current": null,
+   "example": true
+  },
+  "expected": "🧪 <b>ПРИМЕР</b>: прошлый сигнал, не открывать\n\n🔴 <b>ШОРТ · xyz:GOLD</b>\nнабор «золото»\n\n📍 <b>Вход:</b> <code>4021.6</code>  (05.01 08:00)\n🎯 <b>Тейк:</b> <code>4061.8</code>  1 % → <b>+9,82 $</b>\n🛑 <b>Стоп:</b> <code>3981.3</code>  1 % → <b>−10,18 $</b>\n\n💼 Маржа 100,00 $ · плечо 10x · объём 1 000 $\nЛиквидация: <code>3639.5</code> (9,5 %)\n\n📊 Стакан bids/asks: 1.5 %: 2.44 · 3 %: 1.88\nУсловие: 1,5 % &gt; 2\nОткрыто по расчёту: лонг 0, шорт 0"
+ },
+ {
+  "fn": "entry",
+  "name": "multi",
+  "args": [
+   {
+    "side": "long",
+    "time": 1767600000,
+    "entry_end": 1767600060,
+    "entry": 4021.55,
+    "margin": 100.0,
+    "size": 1000.0,
+    "leverage": 10,
+    "share": 10,
+    "deposit": 1000,
+    "compound": false,
+    "takes": [
+     {
+      "pct": 0.5,
+      "share": 0.5,
+      "price": 4041.66,
+      "pnl": 4.81
+     },
+     {
+      "pct": 1.5,
+      "share": 0.5,
+      "price": 4081.88,
+      "pnl": 14.2
+     }
+    ],
+    "stop": {
+     "pct": 1.0,
+     "price": 3981.33,
+     "set": 1.0,
+     "liquidation": false,
+     "pnl": -10.18
+    },
+    "liquidation": {
+     "pct": 9.5,
+     "price": 3639.5
+    },
+    "liquidation_pct": 9.5,
+    "breakeven": true,
+    "reverse": true,
+    "fee": 0.1,
+    "weekend_close": true,
+    "closes_at": 1768000000,
+    "rules": [
+     "1,5 % > 2"
+    ],
+    "values": [
+     {
+      "depth": "1.5",
+      "value": 2.4361
+     },
+     {
+      "depth": "3",
+      "value": 1.88
+     }
+    ],
+    "streak": {
+     "length": 2,
+     "need": 2,
+     "once": true
+    },
+    "open": {
+     "long": 2,
+     "short": 1
+    },
+    "limits": {
+     "long": 1,
+     "short": 1
+    },
+    "fills": [],
+    "closed": false,
+    "source": "l4"
+   },
+   "xyz:GOLD",
+   "<золото & серебро>"
+  ],
+  "kwargs": {
+   "current": 3900.0,
+   "example": false
+  },
+  "expected": "🟢 <b>ЛОНГ · xyz:GOLD</b>\nнабор «&lt;золото &amp; серебро&gt;»\n\n📍 <b>Вход:</b> <code>4021.6</code>  (05.01 08:00)\n🎯 <b>Тейк 1:</b> <code>4041.7</code>  0,5 % · 50 % позиции → <b>+4,81 $</b>\n🎯 <b>Тейк 2:</b> <code>4081.9</code>  1,5 % · 50 % позиции → <b>+14,20 $</b>\n🛑 <b>Стоп:</b> <code>3981.3</code>  1 % → <b>−10,18 $</b>\n↪️ После тейка 1 стоп переносится в безубыток <code>4021.6</code>\n🔁 Закроется и по обратному сигналу\n🗓 Перед выходными закроется: 09.01 23:06\n\n💼 Маржа 100,00 $ · плечо 10x · объём 1 000 $\nЛиквидация: <code>3639.5</code> (9,5 %)\n\n📊 Стакан L4 bids/asks: 1.5 %: 2.44 · 3 %: 1.88\nУсловие: 1,5 % &gt; 2 · 2-я стрелка подряд\nОткрыто по расчёту: лонг 2, шорт 1\nСейчас <code>3900.0</code> (−3,02 % от входа)"
+ },
+ {
+  "fn": "entry",
+  "name": "liquidation",
+  "args": [
+   {
+    "side": "short",
+    "time": 1767600000,
+    "entry_end": 1767600060,
+    "entry": 4021.55,
+    "margin": 100.0,
+    "size": 1000.0,
+    "leverage": 10,
+    "share": 10,
+    "deposit": 1000,
+    "compound": false,
+    "takes": [
+     {
+      "pct": 1.0,
+      "share": 1.0,
+      "price": 4061.77,
+      "pnl": 9.82
+     }
+    ],
+    "stop": {
+     "pct": 9.5,
+     "price": 4403.6,
+     "set": 12.0,
+     "liquidation": true,
+     "pnl": -100.0
+    },
+    "liquidation": {
+     "pct": 9.5,
+     "price": 3639.5
+    },
+    "liquidation_pct": 9.5,
+    "breakeven": false,
+    "reverse": false,
+    "fee": 0.1,
+    "weekend_close": false,
+    "closes_at": null,
+    "rules": [
+     "1,5 % > 2",
+     "3 % > 1,5"
+    ],
+    "values": [
+     {
+      "depth": "1.5",
+      "value": 2.4361
+     },
+     {
+      "depth": "3",
+      "value": 1.88
+     }
+    ],
+    "streak": {
+     "length": 1,
+     "need": 1,
+     "once": false
+    },
+    "open": {
+     "long": 0,
+     "short": 0
+    },
+    "limits": {
+     "long": 1,
+     "short": 1
+    },
+    "fills": [],
+    "closed": false,
+    "source": "average"
+   },
+   "xyz:SP500",
+   "шорт 5"
+  ],
+  "kwargs": {
+   "current": null,
+   "example": false
+  },
+  "expected": "🔴 <b>ШОРТ · xyz:SP500</b>\nнабор «шорт 5»\n\n📍 <b>Вход:</b> <code>4021.6</code>  (05.01 08:00)\n🎯 <b>Тейк:</b> <code>4061.8</code>  1 % → <b>+9,82 $</b>\n💥 <b>Ликвидация:</b> <code>4403.6</code>  9,5 % → <b>−100,00 $</b> (стоп 12 % дальше неё и не успеет)\n\n💼 Маржа 100,00 $ · плечо 10x · объём 1 000 $\n\n📊 Стакан bids/asks: 1.5 %: 2.44 · 3 %: 1.88\nУсловие: 1,5 % &gt; 2 или 3 % &gt; 1,5\nОткрыто по расчёту: лонг 0, шорт 0"
+ },
+ {
+  "fn": "result",
+  "name": "take_single",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": 1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 1.0
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": false,
+     "reverse": false,
+     "weekend_close": false,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "take",
+      "take": 1,
+      "share": 1.0,
+      "price": 4061.77,
+      "pnl": 9.82,
+      "time": 1767603600
+     }
+    ],
+    "all": [
+     {
+      "reason": "take",
+      "take": 1,
+      "share": 1.0,
+      "price": 4061.77,
+      "pnl": 9.82,
+      "time": 1767603600
+     }
+    ],
+    "closed": true,
+    "ambiguous": false
+   },
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 7,
+    "wins": 4,
+    "pnl": -123.456
+   }
+  ],
+  "kwargs": {
+   "example": false
+  },
+  "expected": "✅ <b>ТЕЙК · ЛОНГ xyz:GOLD</b>\nнабор «золото»\n\n✅ Тейк: <code>4061.8</code> (+1 %) → <b>+9,82 $</b>  05.01 09:00\n\n<b>Итог сделки: +9,82 $</b> (+9,82 % к марже 100,00 $)\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 1 ч 0 мин\n📈 По сигналам набора: 7 сделок, в плюс 4, итого <b>−123,46 $</b>"
+ },
+ {
+  "fn": "result",
+  "name": "take_part",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": 1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 0.5
+      },
+      {
+       "pct": 1.0,
+       "share": 0.5
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": true,
+     "reverse": false,
+     "weekend_close": false,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "take",
+      "take": 1,
+      "share": 0.5,
+      "price": 4041.66,
+      "pnl": 4.81,
+      "time": 1767603600
+     }
+    ],
+    "all": [
+     {
+      "reason": "take",
+      "take": 1,
+      "share": 0.5,
+      "price": 4041.66,
+      "pnl": 4.81,
+      "time": 1767603600
+     }
+    ],
+    "closed": false,
+    "ambiguous": false
+   },
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 0,
+    "wins": 0,
+    "pnl": 0
+   }
+  ],
+  "kwargs": {
+   "example": false
+  },
+  "expected": "✅ <b>ТЕЙК 1 ИЗ 2 · ЛОНГ xyz:GOLD</b>\nнабор «золото»\n\n✅ Тейк 1 из 2: <code>4041.7</code> (+0,5 %, 50 % позиции) → <b>+4,81 $</b>  05.01 09:00\n\nОстаток 50 % позиции открыт, стоп перенесён в безубыток <code>4021.6</code>.\nУже зафиксировано: <b>+4,81 $</b>\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 1 ч 0 мин"
+ },
+ {
+  "fn": "result",
+  "name": "take_two",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": 1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 0.5
+      },
+      {
+       "pct": 1.0,
+       "share": 0.5
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": false,
+     "reverse": false,
+     "weekend_close": false,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "take",
+      "take": 2,
+      "share": 0.5,
+      "price": 4081.88,
+      "pnl": 14.2,
+      "time": 1767690000
+     }
+    ],
+    "all": [
+     {
+      "reason": "take",
+      "take": 1,
+      "share": 0.5,
+      "price": 4041.66,
+      "pnl": 4.81,
+      "time": 1767603600
+     },
+     {
+      "reason": "take",
+      "take": 2,
+      "share": 0.5,
+      "price": 4081.88,
+      "pnl": 14.2,
+      "time": 1767690000
+     }
+    ],
+    "closed": true,
+    "ambiguous": false
+   },
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 7,
+    "wins": 4,
+    "pnl": -123.456
+   }
+  ],
+  "kwargs": {
+   "example": false
+  },
+  "expected": "✅ <b>ТЕЙК 2 ИЗ 2 · ЛОНГ xyz:GOLD</b>\nнабор «золото»\n\n✅ Тейк 2 из 2: <code>4081.9</code> (+1,5 %, 50 % позиции) → <b>+14,20 $</b>  06.01 09:00\n\n<b>Итог сделки: +19,01 $</b> (+19,01 % к марже 100,00 $)\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 1 дн 1 ч\n📈 По сигналам набора: 7 сделок, в плюс 4, итого <b>−123,46 $</b>"
+ },
+ {
+  "fn": "result",
+  "name": "stop_short",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": -1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 1.0
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": false,
+     "reverse": false,
+     "weekend_close": false,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "stop",
+      "take": null,
+      "share": 1.0,
+      "price": 4061.77,
+      "pnl": -10.18,
+      "time": 1767744000
+     }
+    ],
+    "all": [
+     {
+      "reason": "stop",
+      "take": null,
+      "share": 1.0,
+      "price": 4061.77,
+      "pnl": -10.18,
+      "time": 1767744000
+     }
+    ],
+    "closed": true,
+    "ambiguous": true
+   },
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 1,
+    "wins": 0,
+    "pnl": -10.18
+   }
+  ],
+  "kwargs": {
+   "example": false
+  },
+  "expected": "🛑 <b>СТОП-ЛОСС · ШОРТ xyz:GOLD</b>\nнабор «золото»\n\n🛑 Стоп-лосс: <code>4061.8</code> (−1 %) → <b>−10,18 $</b>  07.01 00:00\n\n<b>Итог сделки: −10,18 $</b> (−10,18 % к марже 100,00 $)\n⚠️ В одной минуте задеты и тейк, и стоп: засчитан худший исход, как в бэктесте.\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 1 дн 16 ч\n📈 По сигналам набора: 1 сделка, в плюс 0, итого <b>−10,18 $</b>"
+ },
+ {
+  "fn": "result",
+  "name": "liquidation",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": -1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 1.0
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": false,
+     "reverse": false,
+     "weekend_close": false,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "liquidation",
+      "take": null,
+      "share": 1.0,
+      "price": 4403.6,
+      "pnl": -100.0,
+      "time": 1767600059
+     }
+    ],
+    "all": [
+     {
+      "reason": "liquidation",
+      "take": null,
+      "share": 1.0,
+      "price": 4403.6,
+      "pnl": -100.0,
+      "time": 1767600059
+     }
+    ],
+    "closed": true,
+    "ambiguous": false
+   },
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 7,
+    "wins": 4,
+    "pnl": -123.456
+   }
+  ],
+  "kwargs": {
+   "example": false
+  },
+  "expected": "💥 <b>ЛИКВИДАЦИЯ · ШОРТ xyz:GOLD</b>\nнабор «золото»\n\n💥 Ликвидация: <code>4403.6</code> (−9,5 %) → <b>−100,00 $</b>  05.01 08:00\n\n<b>Итог сделки: −100,00 $</b> (−100 % к марже 100,00 $)\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 0 мин\n📈 По сигналам набора: 7 сделок, в плюс 4, итого <b>−123,46 $</b>"
+ },
+ {
+  "fn": "result",
+  "name": "breakeven",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": 1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 0.5
+      },
+      {
+       "pct": 1.0,
+       "share": 0.5
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": true,
+     "reverse": false,
+     "weekend_close": false,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "breakeven",
+      "take": null,
+      "share": 0.5,
+      "price": 4021.55,
+      "pnl": -0.2,
+      "time": 1767605000
+     }
+    ],
+    "all": [
+     {
+      "reason": "take",
+      "take": 1,
+      "share": 0.5,
+      "price": 4041.66,
+      "pnl": 4.81,
+      "time": 1767603600
+     },
+     {
+      "reason": "breakeven",
+      "take": null,
+      "share": 0.5,
+      "price": 4021.55,
+      "pnl": -0.2,
+      "time": 1767605000
+     }
+    ],
+    "closed": true,
+    "ambiguous": false
+   },
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 7,
+    "wins": 4,
+    "pnl": -123.456
+   }
+  ],
+  "kwargs": {
+   "example": false
+  },
+  "expected": "⚖️ <b>БЕЗУБЫТОК · ЛОНГ xyz:GOLD</b>\nнабор «золото»\n\n⚖️ Безубыток: <code>4021.6</code> (0 %, 50 % позиции) → <b>−0,20 $</b>  05.01 09:23\n\n<b>Итог сделки: +4,61 $</b> (+4,61 % к марже 100,00 $)\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 1 ч 23 мин\n📈 По сигналам набора: 7 сделок, в плюс 4, итого <b>−123,46 $</b>"
+ },
+ {
+  "fn": "result",
+  "name": "reverse",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": 1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 1.0
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": false,
+     "reverse": true,
+     "weekend_close": false,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "reverse",
+      "take": null,
+      "share": 1.0,
+      "price": 4010.0,
+      "pnl": -3.0,
+      "time": 1767640000
+     }
+    ],
+    "all": [
+     {
+      "reason": "reverse",
+      "take": null,
+      "share": 1.0,
+      "price": 4010.0,
+      "pnl": -3.0,
+      "time": 1767640000
+     }
+    ],
+    "closed": true,
+    "ambiguous": false
+   },
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 7,
+    "wins": 4,
+    "pnl": -123.456
+   }
+  ],
+  "kwargs": {
+   "example": false
+  },
+  "expected": "🔁 <b>ЗАКРЫТО ПО РАЗВОРОТУ · ЛОНГ xyz:GOLD</b>\nнабор «золото»\n\n🔁 Разворот: <code>4010.0</code> (−0,29 %) → <b>−3,00 $</b>  05.01 19:06\nПришёл обратный сигнал.\n\n<b>Итог сделки: −3,00 $</b> (−3 % к марже 100,00 $)\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 11 ч 6 мин\n📈 По сигналам набора: 7 сделок, в плюс 4, итого <b>−123,46 $</b>"
+ },
+ {
+  "fn": "result",
+  "name": "weekend",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": 1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 1.0
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": false,
+     "reverse": false,
+     "weekend_close": true,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "weekend",
+      "take": null,
+      "share": 1.0,
+      "price": 4030.0,
+      "pnl": 1.5,
+      "time": 1767900000
+     }
+    ],
+    "all": [
+     {
+      "reason": "weekend",
+      "take": null,
+      "share": 1.0,
+      "price": 4030.0,
+      "pnl": 1.5,
+      "time": 1767900000
+     }
+    ],
+    "closed": true,
+    "ambiguous": false
+   },
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 7,
+    "wins": 4,
+    "pnl": -123.456
+   }
+  ],
+  "kwargs": {
+   "example": false
+  },
+  "expected": "🗓 <b>ЗАКРЫТО ПЕРЕД ВЫХОДНЫМИ · ЛОНГ xyz:GOLD</b>\nнабор «золото»\n\n🗓 Выход перед выходными: <code>4030.0</code> (+0,21 %) → <b>+1,50 $</b>  08.01 19:20\nВ пятницу кончился after-hours традиционных рынков.\n\n<b>Итог сделки: +1,50 $</b> (+1,5 % к марже 100,00 $)\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 3 дн 11 ч\n📈 По сигналам набора: 7 сделок, в плюс 4, итого <b>−123,46 $</b>"
+ },
+ {
+  "fn": "result",
+  "name": "example",
+  "args": [
+   {
+    "position": {
+     "id": "p",
+     "instrument": "gold",
+     "preset": "x",
+     "source": "average",
+     "side": 1,
+     "time": 1767600000,
+     "entry_end": 1767600060,
+     "entry": 4021.55,
+     "takes": [
+      {
+       "pct": 1.0,
+       "share": 1.0
+      }
+     ],
+     "stop_pct": 1.0,
+     "liquidation_pct": 9.5,
+     "breakeven": false,
+     "reverse": false,
+     "weekend_close": false,
+     "fee": 0.1,
+     "margin": 100.0,
+     "size": 1000.0,
+     "sent": 0,
+     "checked": 0
+    },
+    "fills": [
+     {
+      "reason": "stop",
+      "take": null,
+      "share": 1.0,
+      "price": 3981.33,
+      "pnl": -10.18,
+      "time": 1767608000
+     }
+    ],
+    "all": [
+     {
+      "reason": "stop",
+      "take": null,
+      "share": 1.0,
+      "price": 3981.33,
+      "pnl": -10.18,
+      "time": 1767608000
+     }
+    ],
+    "closed": true,
+    "ambiguous": false
+   },
+   "xyz:GOLD",
+   "золото",
+   {}
+  ],
+  "kwargs": {
+   "example": true
+  },
+  "expected": "🧪 <b>ПРИМЕР</b>: итог прошлого сигнала\n\n🛑 <b>СТОП-ЛОСС · ЛОНГ xyz:GOLD</b>\nнабор «золото»\n\n🛑 Стоп-лосс: <code>3981.3</code> (−1 %) → <b>−10,18 $</b>  05.01 10:13\n\n<b>Итог сделки: −10,18 $</b> (−10,18 % к марже 100,00 $)\n\nВход <code>4021.6</code> · 05.01 08:00 · в позиции 2 ч 13 мин"
+ },
+ {
+  "fn": "summary",
+  "name": "many",
+  "args": [
+   [
+    {
+     "position": {
+      "id": "p0",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767600000,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4061.77,
+       "pnl": 9.82,
+       "time": 1767603600
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4061.77,
+       "pnl": 9.82,
+       "time": 1767603600
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p1",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767601800,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4062.77,
+       "pnl": 9.72,
+       "time": 1767605400
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4062.77,
+       "pnl": 9.72,
+       "time": 1767605400
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p2",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767603600,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4063.77,
+       "pnl": 9.620000000000001,
+       "time": 1767607200
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4063.77,
+       "pnl": 9.620000000000001,
+       "time": 1767607200
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p3",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767605400,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4064.77,
+       "pnl": 9.52,
+       "time": 1767609000
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4064.77,
+       "pnl": 9.52,
+       "time": 1767609000
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p4",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767607200,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4065.77,
+       "pnl": 9.42,
+       "time": 1767610800
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4065.77,
+       "pnl": 9.42,
+       "time": 1767610800
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p5",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767609000,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4066.77,
+       "pnl": 9.32,
+       "time": 1767612600
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4066.77,
+       "pnl": 9.32,
+       "time": 1767612600
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p6",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767610800,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4067.77,
+       "pnl": 9.22,
+       "time": 1767614400
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4067.77,
+       "pnl": 9.22,
+       "time": 1767614400
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p7",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767612600,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4068.77,
+       "pnl": 9.120000000000001,
+       "time": 1767616200
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4068.77,
+       "pnl": 9.120000000000001,
+       "time": 1767616200
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p8",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767614400,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4069.77,
+       "pnl": 9.02,
+       "time": 1767618000
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4069.77,
+       "pnl": 9.02,
+       "time": 1767618000
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p9",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767616200,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4070.77,
+       "pnl": 8.92,
+       "time": 1767619800
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4070.77,
+       "pnl": 8.92,
+       "time": 1767619800
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p10",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767618000,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4071.77,
+       "pnl": 8.82,
+       "time": 1767621600
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4071.77,
+       "pnl": 8.82,
+       "time": 1767621600
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p11",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767619800,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4072.77,
+       "pnl": 8.72,
+       "time": 1767623400
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4072.77,
+       "pnl": 8.72,
+       "time": 1767623400
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p12",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767621600,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4073.77,
+       "pnl": 8.620000000000001,
+       "time": 1767625200
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4073.77,
+       "pnl": 8.620000000000001,
+       "time": 1767625200
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p13",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767623400,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4074.77,
+       "pnl": 8.52,
+       "time": 1767627000
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4074.77,
+       "pnl": 8.52,
+       "time": 1767627000
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p14",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767625200,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4075.77,
+       "pnl": 8.42,
+       "time": 1767628800
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4075.77,
+       "pnl": 8.42,
+       "time": 1767628800
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p15",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767627000,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4076.77,
+       "pnl": 8.32,
+       "time": 1767630600
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4076.77,
+       "pnl": 8.32,
+       "time": 1767630600
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p16",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767628800,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4077.77,
+       "pnl": 8.22,
+       "time": 1767632400
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4077.77,
+       "pnl": 8.22,
+       "time": 1767632400
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p17",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767630600,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4078.77,
+       "pnl": 8.120000000000001,
+       "time": 1767634200
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4078.77,
+       "pnl": 8.120000000000001,
+       "time": 1767634200
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p18",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767632400,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4079.77,
+       "pnl": 8.02,
+       "time": 1767636000
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4079.77,
+       "pnl": 8.02,
+       "time": 1767636000
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p19",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767634200,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4080.77,
+       "pnl": 7.92,
+       "time": 1767637800
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4080.77,
+       "pnl": 7.92,
+       "time": 1767637800
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p20",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767636000,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4081.77,
+       "pnl": 7.82,
+       "time": 1767639600
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4081.77,
+       "pnl": 7.82,
+       "time": 1767639600
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p21",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767637800,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4082.77,
+       "pnl": 7.720000000000001,
+       "time": 1767641400
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4082.77,
+       "pnl": 7.720000000000001,
+       "time": 1767641400
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p22",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767639600,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4083.77,
+       "pnl": 7.62,
+       "time": 1767643200
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4083.77,
+       "pnl": 7.62,
+       "time": 1767643200
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p23",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767641400,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4084.77,
+       "pnl": 7.52,
+       "time": 1767645000
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4084.77,
+       "pnl": 7.52,
+       "time": 1767645000
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p24",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767643200,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4085.77,
+       "pnl": 7.42,
+       "time": 1767646800
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4085.77,
+       "pnl": 7.42,
+       "time": 1767646800
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p25",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767645000,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4086.77,
+       "pnl": 7.32,
+       "time": 1767648600
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4086.77,
+       "pnl": 7.32,
+       "time": 1767648600
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p26",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767646800,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4087.77,
+       "pnl": 7.220000000000001,
+       "time": 1767650400
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4087.77,
+       "pnl": 7.220000000000001,
+       "time": 1767650400
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p27",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767648600,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4088.77,
+       "pnl": 7.12,
+       "time": 1767652200
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4088.77,
+       "pnl": 7.12,
+       "time": 1767652200
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p28",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767650400,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4089.77,
+       "pnl": 7.02,
+       "time": 1767654000
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4089.77,
+       "pnl": 7.02,
+       "time": 1767654000
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p29",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767652200,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4090.77,
+       "pnl": 6.92,
+       "time": 1767655800
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4090.77,
+       "pnl": 6.92,
+       "time": 1767655800
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    }
+   ],
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 7,
+    "wins": 4,
+    "pnl": -123.456
+   }
+  ],
+  "kwargs": {},
+  "expected": "📋 <b>Итоги · xyz:GOLD</b>\nнабор «золото»\n\nЗакрыто позиций: 20, в плюс 20 · <b>+166,40 $</b>\nЧастично закрыто (остаток открыт): 10\n\n✅ шорт 05.01 08:00 · тейк <code>4061.8</code> · +9,82 $ (часть)\n✅ лонг 05.01 08:30 · тейк <code>4062.8</code> · +9,72 $\n✅ шорт 05.01 09:00 · тейк <code>4063.8</code> · +9,62 $\n✅ лонг 05.01 09:30 · тейк <code>4064.8</code> · +9,52 $ (часть)\n✅ шорт 05.01 10:00 · тейк <code>4065.8</code> · +9,42 $\n✅ лонг 05.01 10:30 · тейк <code>4066.8</code> · +9,32 $\n✅ шорт 05.01 11:00 · тейк <code>4067.8</code> · +9,22 $ (часть)\n✅ лонг 05.01 11:30 · тейк <code>4068.8</code> · +9,12 $\n✅ шорт 05.01 12:00 · тейк <code>4069.8</code> · +9,02 $\n✅ лонг 05.01 12:30 · тейк <code>4070.8</code> · +8,92 $ (часть)\n✅ шорт 05.01 13:00 · тейк <code>4071.8</code> · +8,82 $\n✅ лонг 05.01 13:30 · тейк <code>4072.8</code> · +8,72 $\n✅ шорт 05.01 14:00 · тейк <code>4073.8</code> · +8,62 $ (часть)\n✅ лонг 05.01 14:30 · тейк <code>4074.8</code> · +8,52 $\n✅ шорт 05.01 15:00 · тейк <code>4075.8</code> · +8,42 $\n✅ лонг 05.01 15:30 · тейк <code>4076.8</code> · +8,32 $ (часть)\n✅ шорт 05.01 16:00 · тейк <code>4077.8</code> · +8,22 $\n✅ лонг 05.01 16:30 · тейк <code>4078.8</code> · +8,12 $\n✅ шорт 05.01 17:00 · тейк <code>4079.8</code> · +8,02 $ (часть)\n✅ лонг 05.01 17:30 · тейк <code>4080.8</code> · +7,92 $\n✅ шорт 05.01 18:00 · тейк <code>4081.8</code> · +7,82 $\n✅ лонг 05.01 18:30 · тейк <code>4082.8</code> · +7,72 $ (часть)\n✅ шорт 05.01 19:00 · тейк <code>4083.8</code> · +7,62 $\n✅ лонг 05.01 19:30 · тейк <code>4084.8</code> · +7,52 $\n✅ шорт 05.01 20:00 · тейк <code>4085.8</code> · +7,42 $ (часть)\n…и ещё 5\n\n📈 По сигналам набора: 7 сделок, в плюс 4, итого <b>−123,46 $</b>"
+ },
+ {
+  "fn": "summary",
+  "name": "four",
+  "args": [
+   [
+    {
+     "position": {
+      "id": "p0",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767600000,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4061.77,
+       "pnl": 9.82,
+       "time": 1767603600
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4061.77,
+       "pnl": 9.82,
+       "time": 1767603600
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p1",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767601800,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4062.77,
+       "pnl": 9.72,
+       "time": 1767605400
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4062.77,
+       "pnl": 9.72,
+       "time": 1767605400
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p2",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": -1,
+      "time": 1767603600,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4063.77,
+       "pnl": 9.620000000000001,
+       "time": 1767607200
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4063.77,
+       "pnl": 9.620000000000001,
+       "time": 1767607200
+      }
+     ],
+     "closed": true,
+     "ambiguous": false
+    },
+    {
+     "position": {
+      "id": "p3",
+      "instrument": "gold",
+      "preset": "x",
+      "source": "average",
+      "side": 1,
+      "time": 1767605400,
+      "entry_end": 1767600060,
+      "entry": 4021.55,
+      "takes": [
+       {
+        "pct": 1.0,
+        "share": 1.0
+       }
+      ],
+      "stop_pct": 1.0,
+      "liquidation_pct": 9.5,
+      "breakeven": false,
+      "reverse": false,
+      "weekend_close": false,
+      "fee": 0.1,
+      "margin": 100.0,
+      "size": 1000.0,
+      "sent": 0,
+      "checked": 0
+     },
+     "fills": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4064.77,
+       "pnl": 9.52,
+       "time": 1767609000
+      }
+     ],
+     "all": [
+      {
+       "reason": "take",
+       "take": 1,
+       "share": 1.0,
+       "price": 4064.77,
+       "pnl": 9.52,
+       "time": 1767609000
+      }
+     ],
+     "closed": false,
+     "ambiguous": false
+    }
+   ],
+   "xyz:GOLD",
+   "золото",
+   {
+    "closed": 0
+   }
+  ],
+  "kwargs": {},
+  "expected": "📋 <b>Итоги · xyz:GOLD</b>\nнабор «золото»\n\nЗакрыто позиций: 2, в плюс 2 · <b>+19,34 $</b>\nЧастично закрыто (остаток открыт): 2\n\n✅ шорт 05.01 08:00 · тейк <code>4061.8</code> · +9,82 $ (часть)\n✅ лонг 05.01 08:30 · тейк <code>4062.8</code> · +9,72 $\n✅ шорт 05.01 09:00 · тейк <code>4063.8</code> · +9,62 $\n✅ лонг 05.01 09:30 · тейк <code>4064.8</code> · +9,52 $ (часть)"
+ },
+ {
+  "fn": "welcome",
+  "name": "full",
+  "args": [
+   {
+    "problem": null,
+    "source": "average",
+    "summary": {
+     "sides": [
+      {
+       "side": "long",
+       "rules": [
+        "1,5 % > 2",
+        "3 % > 1,8"
+       ],
+       "need": 1,
+       "exit": {
+        "takes": [
+         {
+          "pct": 1.0,
+          "share": 1.0
+         }
+        ],
+        "stop": 1.0,
+        "breakeven": false
+       },
+       "trend": "цена выше EMA 20, 50 на 1ч, 4ч",
+       "limit": 1
+      },
+      {
+       "side": "short",
+       "rules": [
+        "5 % ≤ 0,9"
+       ],
+       "need": 3,
+       "exit": {
+        "takes": [
+         {
+          "pct": 0.5,
+          "share": 0.4
+         },
+         {
+          "pct": 2.0,
+          "share": 0.6
+         }
+        ],
+        "stop": 1.5,
+        "breakeven": true
+       },
+       "trend": null,
+       "limit": null
+      }
+     ],
+     "once": false,
+     "reverse": true,
+     "weekend": {
+      "noEntry": true,
+      "close": true
+     },
+     "share": 10,
+     "deposit": 1000,
+     "leverage": 10,
+     "compound": true,
+     "fee": 0.1,
+     "open": {
+      "long": 1,
+      "short": 0
+     }
+    }
+   },
+   "xyz:GOLD",
+   "золото"
+  ],
+  "kwargs": {},
+  "expected": "🔔 <b>Сигналы включены</b>\nxyz:GOLD · набор «золото»\n\n🟢 <b>Лонг</b>\nВход: 1,5 % &gt; 2 или 3 % &gt; 1,8; на каждой стрелке\n🎯 1 %   🛑 1 %\nФильтр: цена выше EMA 20, 50 на 1ч, 4ч\nПозиций сразу: не больше 1\n\n🔴 <b>Шорт</b>\nВход: 5 % ≤ 0,9; с 3-й стрелки подряд и на каждой следующей\n🎯 0,5 % (40 %), 2 % (60 %)   🛑 1,5 %   ↪️ безубыток после тейка 1\nПозиций сразу: без лимита\n\n💼 На сделку 10 % от текущего депозита 1 000 $ · плечо 10x\n🔁 Закрытие по обратному сигналу: да\n🗓 В выходные позиции не открываются\n🗓 Перед выходными (конец after-hours в пятницу) позиции закрываются\nСейчас по расчёту открыто: лонг 1, шорт 0. По ним сообщений не будет, только по новым входам.\n\nСообщение приходит, только когда сам бэктест открывает сделку. Расчёт по минутным свечам: проскальзывание и funding не учтены."
+ },
+ {
+  "fn": "welcome",
+  "name": "once_l4",
+  "args": [
+   {
+    "problem": null,
+    "source": "l4",
+    "summary": {
+     "sides": [
+      {
+       "side": "long",
+       "rules": [
+        "1,5 % > 2",
+        "3 % > 1,8"
+       ],
+       "need": 2,
+       "exit": {
+        "takes": [
+         {
+          "pct": 1.0,
+          "share": 1.0
+         }
+        ],
+        "stop": 1.0,
+        "breakeven": false
+       },
+       "trend": "цена выше EMA 20, 50 на 1ч, 4ч",
+       "limit": 1
+      }
+     ],
+     "once": true,
+     "reverse": false,
+     "weekend": {
+      "noEntry": false,
+      "close": false
+     },
+     "share": 10,
+     "deposit": 1000,
+     "leverage": 10,
+     "compound": false,
+     "fee": 0.1,
+     "open": {
+      "long": 0,
+      "short": 0
+     }
+    }
+   },
+   "xyz:GOLD",
+   "золото"
+  ],
+  "kwargs": {},
+  "expected": "🔔 <b>Сигналы включены</b>\nxyz:GOLD · набор «золото»\nСтакан: L4 (все заявки)\n\n🟢 <b>Лонг</b>\nВход: 1,5 % &gt; 2 или 3 % &gt; 1,8; один раз за серию, на 2-й стрелке подряд\n🎯 1 %   🛑 1 %\nФильтр: цена выше EMA 20, 50 на 1ч, 4ч\nПозиций сразу: не больше 1\n\n💼 На сделку 10 % от начального депозита 1 000 $ · плечо 10x\n🔁 Закрытие по обратному сигналу: нет\n\nСообщение приходит, только когда сам бэктест открывает сделку. Расчёт по минутным свечам: проскальзывание и funding не учтены."
+ },
+ {
+  "fn": "welcome",
+  "name": "problem",
+  "args": [
+   {
+    "problem": "нет свечей <?>",
+    "source": "average"
+   },
+   "xyz:GOLD",
+   "золото"
+  ],
+  "kwargs": {},
+  "expected": "🔔 <b>Сигналы включены</b>\nxyz:GOLD · набор «золото»\n\n⚠️ Сигналов не будет: нет свечей &lt;?&gt;."
+ },
+ {
+  "fn": "welcome",
+  "name": "bad_streak",
+  "args": [
+   {
+    "problem": null,
+    "source": "average",
+    "summary": {
+     "sides": [
+      {
+       "side": "long",
+       "rules": [
+        "1,5 % > 2",
+        "3 % > 1,8"
+       ],
+       "need": null,
+       "exit": {
+        "takes": [
+         {
+          "pct": 1.0,
+          "share": 1.0
+         }
+        ],
+        "stop": 1.0,
+        "breakeven": false
+       },
+       "trend": "цена выше EMA 20, 50 на 1ч, 4ч",
+       "limit": 1
+      }
+     ],
+     "once": false,
+     "reverse": true,
+     "weekend": {
+      "noEntry": true,
+      "close": true
+     },
+     "share": 10,
+     "deposit": 1000,
+     "leverage": 10,
+     "compound": true,
+     "fee": 0.1,
+     "open": {
+      "long": 1,
+      "short": 0
+     }
+    }
+   },
+   "xyz:GOLD",
+   "золото"
+  ],
+  "kwargs": {},
+  "expected": "🔔 <b>Сигналы включены</b>\nxyz:GOLD · набор «золото»\n\n🟢 <b>Лонг</b>\nВход: 1,5 % &gt; 2 или 3 % &gt; 1,8; число стрелок подряд заполнено неверно, входов не будет\n🎯 1 %   🛑 1 %\nФильтр: цена выше EMA 20, 50 на 1ч, 4ч\nПозиций сразу: не больше 1\n\n💼 На сделку 10 % от текущего депозита 1 000 $ · плечо 10x\n🔁 Закрытие по обратному сигналу: да\n🗓 В выходные позиции не открываются\n🗓 Перед выходными (конец after-hours в пятницу) позиции закрываются\nСейчас по расчёту открыто: лонг 1, шорт 0. По ним сообщений не будет, только по новым входам.\n\nСообщение приходит, только когда сам бэктест открывает сделку. Расчёт по минутным свечам: проскальзывание и funding не учтены."
+ },
+ {
+  "fn": "hello",
+  "name": "hello",
+  "args": [],
+  "kwargs": {},
+  "expected": "✅ <b>Бот подключён к дашборду</b>\nСюда будут приходить входы по отмеченным наборам (с картинкой, тейками и стопом) и итоги по ним."
+ }
+]

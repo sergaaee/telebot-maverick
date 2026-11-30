@@ -29,6 +29,8 @@ interface Props {
   onReset: () => void;
   /** применить конфиг (JSON-текст): возвращает текст ошибки или null */
   onImportConfig: (text: string) => string | null;
+  /** набор tradfi_smart (JSON-текст) -> параметры бэктеста без применения к странице (для «Следить за набором»); при ошибке бросает исключение */
+  onWatchPreset: (text: string, symbol: string) => { params: Params; name: string | null };
   tfMode: TfMode;
   /** режим TradFi: что есть в базе, состояние данных, последний результат и смена режима входа (меняет и актив: TradFi — свои инструменты) */
   tradfi?: TradfiConfig;
@@ -93,7 +95,7 @@ function TpEditor({ tps, be, onChange }: { tps: TpLevel[]; be: boolean; onChange
   );
 }
 
-export default function ParamsPanel({ params: p, sources, assets, activeJobs, onAddAsset, onRemoveAsset, loading, elapsed = 0, onChange, onRun, onSwitch, onReset, onImportConfig, tfMode, tradfi, tradfiStatus = null, result = null, onMode }: Props) {
+export default function ParamsPanel({ params: p, sources, assets, activeJobs, onAddAsset, onRemoveAsset, loading, elapsed = 0, onChange, onRun, onSwitch, onReset, onImportConfig, onWatchPreset, tfMode, tradfi, tradfiStatus = null, result = null, onMode }: Props) {
   const set = <K extends keyof Params>(k: K, v: Params[K]) => onChange({ ...p, [k]: v });
   // две опции выходных; прежнее поле weekdays_only держим равным «обе включены» (так его понимает старый код и сторонние читатели конфига)
   const setWeekend = (patch: Partial<Pick<Params, 'weekend_no_entry' | 'weekend_close'>>) => {
@@ -172,7 +174,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
   };
   const toMonitor = async () => {
     if (coin || deepCoin || dual || tf) {
-      setCfgMsg(tf ? 'Режим «TradFi» работает только в бэктесте: сигналов в Telegram, мониторинга и автоторговли для него нет.' : 'Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
+      setCfgMsg(tf ? 'Режим «TradFi» работает только в бэктесте: в мониторинг и автоторговлю его добавить нельзя (сигналы в Telegram включаются в разделе «Сигналы в Telegram»).' : 'Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
       setTimeout(() => setCfgMsg(null), 9000);
       return;
     }
@@ -253,7 +255,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
 
       {tf ? (
         <TradfiPanel p={p} onChange={onChange} instruments={tradfi?.instruments ?? []} instrument={tfInstrument} onSwitch={(symbol) => onSwitch({ symbol })}
-          result={result} status={tradfiStatus} modeSelect={modeSelect} setWeekend={setWeekend} onApplyPreset={onImportConfig} />
+          result={result} status={tradfiStatus} modeSelect={modeSelect} setWeekend={setWeekend} onApplyPreset={onImportConfig} onWatchPreset={onWatchPreset} />
       ) : (
         <>
       <Section title="Данные">

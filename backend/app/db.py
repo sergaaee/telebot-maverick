@@ -132,6 +132,17 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tradfi_subs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    instrument TEXT NOT NULL,
+    params TEXT NOT NULL,
+    state TEXT NOT NULL,
+    paused INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL,
+    UNIQUE (user_id, name)
+);
 CREATE INDEX IF NOT EXISTS idx_autolog_user ON auto_log(user_id, id);
 CREATE INDEX IF NOT EXISTS idx_runs_user ON saved_runs(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
@@ -776,6 +787,65 @@ class Database:
 
     def unique_config_name(self, user_id, base):
         names = {c["name"].lower() for c in self.list_configs(user_id)}
+        if base.lower() not in names:
+            return base
+        i = 2
+        while f"{base} {i}".lower() in names:
+            i += 1
+        return f"{base} {i}"
+
+    # ---------------- сигналы TradFi в Telegram ----------------
+    # Подписка — копия настроек бэктеста режима TradFi (params) на момент включения, поэтому правки в интерфейсе её не меняют. state ведёт и читает только уведомитель
+    # (app/tradfi/notify.py): с каких пор слать входы, открытые позиции, неотправленные сообщения, итоги по подписке.
+    @staticmethod
+    def _sub(row):
+        if row is None:
+            return None
+        return {"id": row["id"], "user_id": row["user_id"], "name": row["name"], "instrument": row["instrument"], "params": json.loads(row["params"]),
+                "state": json.loads(row["state"]), "paused": bool(row["paused"]), "created": row["created"]}
+
+    def tradfi_subs(self, user_id):
+        with self.conn() as c:
+            return [self._sub(r) for r in c.execute("SELECT * FROM tradfi_subs WHERE user_id=? ORDER BY id", (user_id,))]
+
+    def tradfi_subs_all(self):
+        """Все подписки всех пользователей вместе с чатом Telegram владельца (для уведомителя): [(подписка, telegram_id | None, пользователь выключен)]."""
+        with self.conn() as c:
+            rows = c.execute("SELECT s.*, u.telegram_id AS chat, u.disabled AS off FROM tradfi_subs s JOIN users u ON u.id = s.user_id ORDER BY s.id").fetchall()
+        return [(self._sub(r), r["chat"], bool(r["off"])) for r in rows]
+
+    def tradfi_sub(self, user_id, sub_id):
+        with self.conn() as c:
+            return self._sub(c.execute("SELECT * FROM tradfi_subs WHERE id=? AND user_id=?", (sub_id, user_id)).fetchone())
+
+    def add_tradfi_sub(self, user_id, name, instrument, params, state, limit=None):
+        name = (name or "").strip()
+        if not name or len(name) > 60:
+            raise DbError("Имя конфига: от 1 до 60 символов")
+        with self.conn() as c:
+            if limit is not None and c.execute("SELECT COUNT(*) FROM tradfi_subs WHERE user_id=?", (user_id,)).fetchone()[0] >= limit:
+                raise DbError(f"Лимит сигналов TradFi: {limit} конфигов на пользователя. Удалите ненужные (лимит задаёт TRADFI_SIGNALS_MAX)")
+            try:
+                cur = c.execute("INSERT INTO tradfi_subs(user_id, name, instrument, params, state, paused, created) VALUES (?,?,?,?,?,0,?)",
+                                (user_id, name, instrument, json.dumps(params, ensure_ascii=False), json.dumps(state, ensure_ascii=False), time.time()))
+            except sqlite3.IntegrityError:
+                raise DbError("Конфиг с таким именем уже отслеживается: выберите другое имя или удалите прежний") from None
+            return cur.lastrowid
+
+    def save_tradfi_state(self, sub_id, state):
+        with self.conn() as c:
+            c.execute("UPDATE tradfi_subs SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), sub_id))
+
+    def pause_tradfi_sub(self, user_id, sub_id, paused):
+        with self.conn() as c:
+            return c.execute("UPDATE tradfi_subs SET paused=? WHERE id=? AND user_id=?", (int(bool(paused)), sub_id, user_id)).rowcount > 0
+
+    def remove_tradfi_sub(self, user_id, sub_id):
+        with self.conn() as c:
+            return c.execute("DELETE FROM tradfi_subs WHERE id=? AND user_id=?", (sub_id, user_id)).rowcount > 0
+
+    def unique_tradfi_name(self, user_id, base):
+        names = {x["name"].lower() for x in self.tradfi_subs(user_id)}
         if base.lower() not in names:
             return base
         i = 2

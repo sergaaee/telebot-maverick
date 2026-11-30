@@ -136,6 +136,50 @@ PRESET = {
 }
 
 
+class FakeTelegram:
+    """Заглушка Bot API на локальном порту: запоминает отправленное (метод, чат, текст, есть ли картинка) и отвечает «ok»."""
+
+    def __init__(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.parse import parse_qs
+        self.sent = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                method = self.path.rsplit("/", 1)[-1]
+                if method == "sendMessage":
+                    form = parse_qs(body.decode("utf-8"))
+                    outer.sent.append({"method": method, "chat": form["chat_id"][0], "text": form["text"][0], "photo": False})
+                elif method == "sendPhoto":
+                    text = body.decode("utf-8", "replace")
+                    outer.sent.append({"method": method, "chat": text.split('name="chat_id"')[1].split("\r\n")[2], "text": text, "photo": b"\x89PNG" in body})
+                answer = b'{"ok": true, "result": {"username": "e2e_bot", "message_id": 1}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args):
+                pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def wait(self, text, timeout=25):
+        """Ждёт сообщения, в тексте которого есть text; возвращает его (или None)."""
+        end = time.time() + timeout
+        while time.time() < end:
+            for m in self.sent:
+                if text in m["text"]:
+                    return m
+            time.sleep(0.3)
+        return None
+
+
 def field(pg, label):
     return pg.locator("aside.params label.field", has_text=label)
 
@@ -300,6 +344,62 @@ def scenario(pg, base, db_path, errors):
     check("в консоли нет неожиданных ошибок", not errs, "\n".join(errs)[:2000])
 
 
+def signals_scenario(pg, fake, errors):
+    """Сигналы в Telegram: проверка связи, включение по настройкам страницы и по набору из библиотеки, пример, пауза, список после перезагрузки, удаление."""
+    pg.locator("[data-testid=tf-instrument]").select_option("tradfi:gold")
+    pg.wait_for_timeout(3500)
+    pg.locator("aside.params button.group-title", has_text="Сигналы в Telegram").click()
+    pg.wait_for_selector("[data-testid=tf-signals]", timeout=15000)
+    pg.wait_for_timeout(1000)
+    check("Telegram привязан и отправка работает: предупреждений нет", pg.locator("[data-testid=tf-signals-off]").count() == 0 and pg.locator("[data-testid=tf-signals-unlinked]").count() == 0)
+    check("пока ничего не отслеживается", "пока ничего не отслеживается" in pg.locator("[data-testid=tf-signals]").inner_text())
+    pg.locator("[data-testid=tf-signals-test]").click()
+    check("проверка связи: в чат пришло сообщение", fake.wait("Сигналы TradFi подключены") is not None and fake.sent[-1]["chat"] == "4242")
+    name = pg.locator("[data-testid=tf-signals-name]")
+    check("имя по умолчанию содержит инструмент", "GOLD" in name.input_value(), name.input_value())
+    name.fill("золото e2e")
+    pg.locator("[data-testid=tf-signals-watch]").click()
+    pg.wait_for_selector("[data-testid=tf-sub-1]", timeout=20000)
+    welcome = fake.wait("Сигналы включены")
+    check("включение: в Telegram пришло, что именно включено", welcome is not None and "конфиг «золото e2e»" in welcome["text"] and "Лонг" in welcome["text"] and "Шорт" in welcome["text"])
+    check("в списке видны имя и «сделок ещё нет»", "золото e2e" in pg.locator("[data-testid=tf-sub-1]").inner_text() and "сделок по сигналам ещё нет" in pg.locator("[data-testid=tf-sub-stats-1]").inner_text())
+    pg.locator("[data-testid=tf-signals-name]").fill("золото e2e")
+    pg.locator("[data-testid=tf-signals-watch]").click()
+    pg.wait_for_selector("[data-testid=tf-signals-error]", timeout=15000)
+    check("то же имя второй раз: понятная ошибка, список не задвоился", "уже отслеживается" in pg.locator("[data-testid=tf-signals-error]").inner_text() and pg.locator("[data-testid^=tf-sub-stats-]").count() == 1)
+    pg.locator("[data-testid=tf-sub-example-1]").click()
+    sample = fake.wait("ПРИМЕР")
+    check("пример: пришёл вход с картинкой", sample is not None and sample["method"] == "sendPhoto" and sample["photo"], str(sample and sample["text"][:200]))
+    check("пример: пришёл и итог", fake.wait("итог прошлого сигнала") is not None)
+    pg.locator("[data-testid=tf-sub-pause-1]").click()
+    pg.wait_for_selector("[data-testid=tf-sub-pause-1]:has-text('Снять с паузы')", timeout=15000)
+    check("пауза включена", "на паузе" in pg.locator("[data-testid=tf-sub-1]").inner_text())
+    pg.reload()
+    pg.wait_for_selector("[data-testid=tf-instrument]", timeout=30000)
+    pg.locator("aside.params button.group-title", has_text="Сигналы в Telegram").click()
+    pg.wait_for_selector("[data-testid=tf-sub-1]", timeout=20000)
+    check("после перезагрузки подписка и пауза на месте", "на паузе" in pg.locator("[data-testid=tf-sub-1]").inner_text())
+    pg.locator("[data-testid=tf-sub-pause-1]").click()
+    pg.wait_for_selector("[data-testid=tf-sub-pause-1]:has-text('Пауза')", timeout=15000)
+
+    # набор из библиотеки включается без применения к странице
+    deposit_before = field(pg, "Депозит").first.locator("input").input_value()
+    pg.locator("[data-testid=tf-preset-select]").select_option(index=1)
+    pg.locator("[data-testid=tf-preset-watch]").click()
+    preset_welcome = fake.wait("конфиг «тестовый набор»")
+    check("набор из библиотеки: пришло приветствие с его настройками (плечо 10×, депозит 5 000 $)", preset_welcome is not None and "плечо 10x" in preset_welcome["text"] and "5 000 $" in preset_welcome["text"], str(preset_welcome and preset_welcome["text"][:300]))
+    pg.wait_for_selector("[data-testid=tf-sub-2]", timeout=15000)
+    check("страница и её настройки набором не изменились", field(pg, "Депозит").first.locator("input").input_value() == deposit_before)
+
+    # удаление
+    pg.locator("[data-testid=tf-sub-delete-1]").click()
+    pg.locator("[data-testid=tf-sub-remove-1]").click()
+    pg.wait_for_selector("[data-testid=tf-sub-1]", state="detached", timeout=15000)
+    check("удаление: конфиг исчез из списка, второй остался", pg.locator("[data-testid=tf-sub-2]").count() == 1)
+    errs = [e for e in errors if "status of 422" not in e and "status of 409" not in e]
+    check("в консоли после сигналов нет неожиданных ошибок", not errs, "\n".join(errs)[:2000])
+
+
 def main():
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="maverick-tradfi-e2e-"))
@@ -314,7 +414,12 @@ def main():
         if not (ROOT / "frontend" / "dist" / "index.html").exists():
             sys.exit("Сначала соберите фронтенд: (cd frontend && npm ci && npm run build)")
         bp, fp = free_port(), free_port()
-        env = dict(os.environ, SOURCES="binance", SOURCE_DEFAULT="binance", SOURCE_BINANCE_LABEL="Binance Maverick", SOURCE_BINANCE_FILE=str(tmp / "history_bn.csv"),
+        fake = FakeTelegram()
+        from app.db import Database
+        users = Database(tmp / "e2e.db")                                   # пользователь без входа (AUTH_ENABLED=false) уже привязал Telegram: сигналам есть куда приходить
+        users.add_user("local", "local-e2e-password")
+        users.link_telegram("local", 4242)
+        env = dict(os.environ, SIGNALBOT_TOKEN="123:E2E", TELEGRAM_API_URL=f"http://127.0.0.1:{fake.port}", TRADFI_SIGNALS="true", WATCHDOG="off", SOURCES="binance", SOURCE_DEFAULT="binance", SOURCE_BINANCE_LABEL="Binance Maverick", SOURCE_BINANCE_FILE=str(tmp / "history_bn.csv"),
                    CACHE_DIR=str(tmp / "cache"), LIQ_SOURCE="", HISTORY_FILE="", SYMBOLS="BTC/USDT:USDT", SYMBOL_DEFAULT="BTC/USDT:USDT", STATE_FILE=str(tmp / "ui_state.json"),
                    ASSETS_FILE=str(tmp / "assets.json"), DB_FILE=str(tmp / "e2e.db"), AUTH_ENABLED="false", TRADFI_DB=str(db_path), TRADFI_PRESETS=str(tmp / "presets"),
                    LOCAL_MIN="1.85", SCALP_MIN="1.25", CONFIRM="2", TP_PCT="6", SL_PCT="2", SIDE="both", ONLY="", COOL_DROP="", COOL_DECLINES="", LIQ_HOURS="", COOLDOWN_H="0",
@@ -332,6 +437,7 @@ def main():
             pg.on("console", lambda m: errors.append(f"после «{STEP[0]}»: {m.type}: {m.text}") if m.type in ("error", "warning") else None)
             pg.on("pageerror", lambda e: errors.append(f"после «{STEP[0]}»: pageerror: {e}"))
             scenario(pg, f"http://127.0.0.1:{fp}", db_path, errors)
+            signals_scenario(pg, fake, errors)
             b.close()
         # режим выключен, если базы нет
         os.rename(db_path, tmp / "gone.db")

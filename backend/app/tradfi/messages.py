@@ -1,0 +1,228 @@
+"""Тексты сообщений в Telegram (разметка HTML) — порт dashboard/messages.py из tradfi_smart, тексты те же (сверены на эталоне). Время — UTC.
+Цены — в <code>: в Telegram они копируются нажатием."""
+import math
+from datetime import datetime, timezone
+from html import escape
+
+SIDES = {1: ("🟢", "ЛОНГ", "лонг"), -1: ("🔴", "ШОРТ", "шорт")}
+REASONS = {"take": ("✅", "Тейк"), "stop": ("🛑", "Стоп-лосс"), "breakeven": ("⚖️", "Безубыток"),
+           "liquidation": ("💥", "Ликвидация"), "reverse": ("🔁", "Разворот"), "weekend": ("🗓", "Выход перед выходными")}
+# заголовок сообщения, когда позицию закрыл не уровень, и пояснение под исполнениями
+CLOSED_BY = {"reverse": ("ЗАКРЫТО ПО РАЗВОРОТУ", "Пришёл обратный сигнал."),
+             "weekend": ("ЗАКРЫТО ПЕРЕД ВЫХОДНЫМИ", "В пятницу кончился after-hours традиционных рынков.")}
+DETAILED = 3  # больше позиций с новостями за один проход — одна сводка вместо отдельных сообщений
+LISTED = 25  # строк в сводке
+
+
+def price(value):
+    """Пять значащих цифр, как цены на Hyperliquid; целая часть не округляется."""
+    digits = max(0, 4 - math.floor(math.log10(abs(value)))) if value else 2
+    return f"{value:.{digits}f}"
+
+
+def number(value, digits=2, signed=False):
+    """По-русски: пробел между тысячами, запятая, лишние нули дробной части убраны."""
+    text = f"{abs(value):,.{digits}f}".replace(",", " ")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".").replace(".", ",")
+    sign = "−" if value < 0 and text != "0" else "+" if signed and value > 0 and text != "0" else ""
+    return sign + text
+
+
+def money(value, signed=False):
+    """Как на дашборде: копейки только у сумм меньше тысячи."""
+    if abs(value) >= 1000:
+        return f"{number(value, 0, signed)} $"
+    text = f"{abs(value):.2f}".replace(".", ",")
+    sign = "−" if value < 0 and text != "0,00" else "+" if signed and value > 0 and text != "0,00" else ""
+    return f"{sign}{text} $"
+
+
+def percent(value, signed=False):
+    return f"{number(value, 2, signed)} %"
+
+
+def when(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%d.%m %H:%M") + " UTC"
+
+
+def lasted(seconds):
+    minutes = max(0, int(seconds // 60))
+    days, hours, minutes = minutes // 1440, minutes % 1440 // 60, minutes % 60
+    if days:
+        return f"{days} дн {hours} ч"
+    return f"{hours} ч {minutes} мин" if hours else f"{minutes} мин"
+
+
+def plural(n, one, few, many):
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    return few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
+
+
+def title(preset):
+    return f"конфиг «{escape(preset)}»"
+
+
+# ---------- вход ----------
+def entry(signal, coin, preset, current=None, example=False):
+    """Подпись к картинке сигнала: вход, тейки, стоп и откуда сигнал (укладывается в 1024 знака)."""
+    side = 1 if signal["side"] == "long" else -1
+    dot, upper, _ = SIDES[side]
+    takes, stop = signal["takes"], signal["stop"]
+    lines = ["🧪 <b>ПРИМЕР</b>: прошлый сигнал, не открывать", ""] if example else []
+    lines += [f"{dot} <b>{upper} · {escape(coin)}</b>", title(preset), "",
+              f"📍 <b>Вход:</b> <code>{price(signal['entry'])}</code>  ({when(signal['time'])})"]
+    for i, take in enumerate(takes):
+        name = "Тейк" if len(takes) == 1 else f"Тейк {i + 1}"
+        part = "" if len(takes) == 1 else f" · {percent(take['share'] * 100)} позиции"
+        lines.append(f"🎯 <b>{name}:</b> <code>{price(take['price'])}</code>  {percent(take['pct'])}{part} → "
+                     f"<b>{money(take['pnl'], True)}</b>")
+    if stop["liquidation"]:
+        lines.append(f"💥 <b>Ликвидация:</b> <code>{price(stop['price'])}</code>  {percent(stop['pct'])} → "
+                     f"<b>{money(stop['pnl'], True)}</b> (стоп {percent(stop['set'])} дальше неё и не успеет)")
+    else:
+        lines.append(f"🛑 <b>Стоп:</b> <code>{price(stop['price'])}</code>  {percent(stop['pct'])} → "
+                     f"<b>{money(stop['pnl'], True)}</b>")
+    if signal["breakeven"]:
+        lines.append(f"↪️ После тейка 1 стоп переносится в безубыток <code>{price(signal['entry'])}</code>")
+    if signal["reverse"]:
+        lines.append("🔁 Закроется и по обратному сигналу")
+    if signal["weekend_close"]:
+        lines.append(f"🗓 Перед выходными закроется: {when(signal['closes_at'])}")
+    lines += ["", f"💼 Маржа {money(signal['margin'])} · плечо {number(signal['leverage'])}x · объём {money(signal['size'])}"]
+    if not stop["liquidation"]:
+        lines.append(f"Ликвидация: <code>{price(signal['liquidation']['price'])}</code> ({percent(signal['liquidation']['pct'])})")
+    # отношения пишутся с точкой, как в подсказке свечи на дашборде и в условиях
+    values = " · ".join(f"{v['depth']} %: {v['value']:.2f}" for v in signal["values"] if v["value"] is not None)
+    streak = signal["streak"]
+    book = "Стакан L4" if signal.get("source") == "l4" else "Стакан"
+    lines += ["", f"📊 {book} bids/asks: {values}",
+              f"Условие: {escape(' или '.join(signal['rules']))}"
+              + (f" · {streak['length']}-я стрелка подряд" if streak["need"] > 1 or streak["length"] > 1 else ""),
+              f"Открыто по расчёту: лонг {signal['open']['long']}, шорт {signal['open']['short']}"]
+    if current and abs(current / signal["entry"] - 1) >= 0.0005:
+        lines.append(f"Сейчас <code>{price(current)}</code> ({percent((current / signal['entry'] - 1) * 100, True)} от входа)")
+    return "\n".join(lines)
+
+
+# ---------- итоги ----------
+def totals(stats):
+    n = stats.get("closed", 0)
+    if not n:
+        return ""
+    return (f"📈 По сигналам конфига: {n} {plural(n, 'сделка', 'сделки', 'сделок')}, "
+            f"в плюс {stats['wins']}, итого <b>{money(stats['pnl'], True)}</b>")
+
+
+def fill_name(fill, count):
+    name = REASONS[fill["reason"]][1]
+    return f"{name} {fill['take']} из {count}" if fill["reason"] == "take" and count > 1 else name
+
+
+def result(item, coin, preset, stats, example=False):
+    """item: position (то, что было в сигнале), fills (новые), all (все), closed, ambiguous."""
+    position, fills = item["position"], item["fills"]
+    side, entry_price = position["side"], position["entry"]
+    count, last = len(position["takes"]), fills[-1]
+    lines = ["🧪 <b>ПРИМЕР</b>: итог прошлого сигнала", ""] if example else []
+    closed_by = CLOSED_BY.get(last["reason"])
+    head = closed_by[0] if closed_by else fill_name(last, count).upper()
+    lines += [f"{REASONS[last['reason']][0]} <b>{head} · {SIDES[side][1]} {escape(coin)}</b>", title(preset), ""]
+    for fill in fills:
+        move = side * (fill["price"] / entry_price - 1) * 100
+        share = "" if fill["share"] > 0.999 else f", {percent(fill['share'] * 100)} позиции"
+        lines.append(f"{REASONS[fill['reason']][0]} {fill_name(fill, count)}: <code>{price(fill['price'])}</code> "
+                     f"({percent(move, True)}{share}) → <b>{money(fill['pnl'], True)}</b>  {when(fill['time'])}")
+    if closed_by:
+        lines.append(closed_by[1])
+    realized = sum(fill["pnl"] for fill in item["all"])
+    if item["closed"]:
+        lines += ["", f"<b>Итог сделки: {money(realized, True)}</b> "
+                      f"({percent(realized / position['margin'] * 100, True)} к марже {money(position['margin'])})"]
+    else:
+        left = 1 - sum(fill["share"] for fill in item["all"])
+        moved = position["breakeven"] and any(fill.get("take") == 1 for fill in item["all"])
+        lines += ["", f"Остаток {percent(left * 100)} позиции открыт"
+                      + (f", стоп перенесён в безубыток <code>{price(entry_price)}</code>" if moved else "") + ".",
+                  f"Уже зафиксировано: <b>{money(realized, True)}</b>"]
+    if item["ambiguous"]:
+        lines.append("⚠️ В одной минуте задеты и тейк, и стоп: засчитан худший исход, как в бэктесте.")
+    lines += ["", f"Вход <code>{price(entry_price)}</code> · {when(position['time'])} · "
+                  f"в позиции {lasted(last['time'] - position['time'])}"]
+    if totals(stats):
+        lines.append(totals(stats))
+    return "\n".join(lines)
+
+
+def summary(items, coin, preset, stats):
+    """Много позиций с новостями сразу — одним сообщением."""
+    closed = [item for item in items if item["closed"]]
+    total = sum(sum(f["pnl"] for f in item["all"]) for item in closed)
+    wins = sum(sum(f["pnl"] for f in item["all"]) > 0 for item in closed)
+    lines = [f"📋 <b>Итоги · {escape(coin)}</b>", title(preset), ""]
+    if closed:
+        lines.append(f"Закрыто позиций: {len(closed)}, в плюс {wins} · <b>{money(total, True)}</b>")
+    if len(items) > len(closed):
+        lines.append(f"Частично закрыто (остаток открыт): {len(items) - len(closed)}")
+    lines.append("")
+    for item in items[:LISTED]:
+        position, last = item["position"], item["fills"][-1]
+        value = sum(f["pnl"] for f in (item["all"] if item["closed"] else item["fills"]))
+        lines.append(f"{REASONS[last['reason']][0]} {SIDES[position['side']][2]} {when(position['time'])} · "
+                     f"{fill_name(last, len(position['takes'])).lower()} <code>{price(last['price'])}</code> · "
+                     f"{money(value, True)}{'' if item['closed'] else ' (часть)'}")
+    if len(items) > LISTED:
+        lines.append(f"…и ещё {len(items) - LISTED}")
+    if totals(stats):
+        lines += ["", totals(stats)]
+    return "\n".join(lines)
+
+
+# ---------- служебные ----------
+def welcome(own, coin, preset):
+    """Что именно включено: чтобы параметры входа и выхода были видны до первого сигнала."""
+    lines = ["🔔 <b>Сигналы включены</b>", f"{escape(coin)} · {title(preset)}"]
+    if own.get("problem"):
+        return "\n".join([*lines, "", f"⚠️ Сигналов не будет: {escape(own['problem'])}."])
+    about = own["summary"]
+    if own.get("source") == "l4":
+        lines.append("Стакан: L4 (все заявки)")
+    for side in about["sides"]:
+        sign = 1 if side["side"] == "long" else -1
+        need = side["need"]
+        if need is None:
+            streak = "число стрелок подряд заполнено неверно, входов не будет"
+        elif about["once"]:
+            streak = f"один раз за серию, на {need}-й стрелке подряд"
+        else:
+            streak = "на каждой стрелке" if need == 1 else f"с {need}-й стрелки подряд и на каждой следующей"
+        takes = side["exit"]["takes"]
+        take = ", ".join(percent(t["pct"]) + (f" ({percent(t['share'] * 100)})" if len(takes) > 1 else "") for t in takes)
+        lines += ["", f"{SIDES[sign][0]} <b>{SIDES[sign][1].capitalize()}</b>",
+                  f"Вход: {escape(' или '.join(side['rules']))}; {streak}",
+                  f"🎯 {take}   🛑 {percent(side['exit']['stop'])}"
+                  + ("   ↪️ безубыток после тейка 1" if side["exit"]["breakeven"] else "")]
+        if side["trend"]:
+            lines.append(f"Фильтр: {escape(side['trend'])}")
+        lines.append("Позиций сразу: " + ("без лимита" if side["limit"] is None else f"не больше {side['limit']}"))
+    now = about["open"]
+    lines += ["", f"💼 На сделку {percent(about['share'])} от {'текущего' if about['compound'] else 'начального'} депозита "
+                  f"{money(about['deposit'])} · плечо {number(about['leverage'])}x",
+              f"🔁 Закрытие по обратному сигналу: {'да' if about['reverse'] else 'нет'}"]
+    if about["weekend"]["noEntry"]:
+        lines.append("🗓 В выходные позиции не открываются")
+    if about["weekend"]["close"]:
+        lines.append("🗓 Перед выходными (конец after-hours в пятницу) позиции закрываются")
+    if now["long"] or now["short"]:
+        lines.append(f"Сейчас по расчёту открыто: лонг {now['long']}, шорт {now['short']}. По ним сообщений не будет, "
+                     "только по новым входам.")
+    lines += ["", "Сообщение приходит, только когда сам бэктест открывает сделку. Расчёт по минутным свечам: "
+                  "проскальзывание и funding не учтены."]
+    return "\n".join(lines)
+
+
+def hello():
+    return ("✅ <b>Сигналы TradFi подключены</b>\nСюда будут приходить входы по отмеченным конфигам режима TradFi (с картинкой, "
+            "тейками и стопом) и итоги по ним.")
+

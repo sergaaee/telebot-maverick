@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getTradfiPreset, getTradfiPresets } from '../api';
 import type { TradfiInstrument, TradfiPresetItem, TradfiPresetList } from '../types';
+import Help from './Help';
 import { Label } from './fields';
+import { HELP } from '../helpTexts';
+import type { SignalsApi } from './TradfiSignals';
 
 const pct = (v: number | null | undefined, d = 1) => (v == null ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(d)}%`);
 
@@ -13,7 +16,12 @@ export function savedLine(r: TradfiPresetItem['results']): string {
 }
 
 /** Наборы tradfi_smart с сервера: список для текущего инструмента и применение выбранного одним нажатием. */
-export default function TradfiPresets({ instrument, onApply }: { instrument: TradfiInstrument; onApply: (text: string) => string | null }) {
+export default function TradfiPresets({ instrument, onApply, onWatch, signals }: {
+  instrument: TradfiInstrument; onApply: (text: string) => string | null;
+  /** настройки набора в виде параметров бэктеста — без применения к странице (для «Следить за набором»); текст ошибки приходит исключением */
+  onWatch: (text: string) => { params: import('../types').Params; name: string | null };
+  signals: SignalsApi;
+}) {
   const [list, setList] = useState<TradfiPresetList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState('');
@@ -42,6 +50,16 @@ export default function TradfiPresets({ instrument, onApply }: { instrument: Tra
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+  const watch = async () => {
+    if (!current) return;
+    setError(null);
+    try {
+      const { params, name } = onWatch(JSON.stringify(await getTradfiPreset(instrument.id, current.file)));
+      await signals.watch(name || current.name, params);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
   return (
     <div data-testid="tf-presets" className="tf-presets">
       <div className="field col">
@@ -63,6 +81,8 @@ export default function TradfiPresets({ instrument, onApply }: { instrument: Tra
           <div className="src-info" data-testid="tf-preset-info">сохранено в наборе: {savedLine(current.results)}{current.saved_at ? ` · ${current.saved_at.slice(0, 10)}` : ''}</div>
           <div className="add-asset-row">
             <button type="button" className="ghost" onClick={() => void apply()} data-testid="tf-preset-apply">Применить набор</button>
+            <button type="button" className="ghost" onClick={() => void watch()} disabled={!!signals.busy || (!!signals.data && !signals.data.enabled)} data-testid="tf-preset-watch">🔔 Следить за набором</button>
+            <Help text={HELP.tradfi_signals_watch_preset} />
           </div>
         </>
       )}

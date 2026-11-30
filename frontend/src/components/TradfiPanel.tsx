@@ -6,6 +6,7 @@ import type { BacktestResult, Params, TradfiBookSource, TradfiCondition, TradfiE
 import Help from './Help';
 import { Label, Num, Section, Txt } from './fields';
 import TradfiPresets from './TradfiPresets';
+import TradfiSignalsSection, { useTradfiSignals } from './TradfiSignals';
 
 interface Props {
   p: Params;
@@ -22,6 +23,8 @@ interface Props {
   setWeekend: (patch: Partial<Pick<Params, 'weekend_no_entry' | 'weekend_close'>>) => void;
   /** применить набор tradfi_smart (JSON-текст): возвращает текст ошибки или null */
   onApplyPreset: (text: string) => string | null;
+  /** набор tradfi_smart (JSON-текст) -> параметры бэктеста без применения к странице; при ошибке бросает исключение с понятным текстом */
+  onWatchPreset: (text: string, symbol: string) => { params: Params; name: string | null };
 }
 
 const TAKE_FIELDS = ['take', 'take2', 'take3'] as const;
@@ -163,7 +166,8 @@ function TrendEditor({ side, tr, onChange }: { side: 'long' | 'short'; tr: Tradf
   );
 }
 
-export default function TradfiPanel({ p, onChange, instruments, instrument, onSwitch, result, status, modeSelect, setWeekend, onApplyPreset }: Props) {
+export default function TradfiPanel({ p, onChange, instruments, instrument, onSwitch, result, status, modeSelect, setWeekend, onApplyPreset, onWatchPreset }: Props) {
+  const signals = useTradfiSignals();
   const t = p.tradfi ?? defaultTradfi();
   const setT = (patch: Partial<TradfiParams>) => onChange({ ...p, tradfi: { ...t, ...patch } });
   const setExit = (side: 'long' | 'short', e: TradfiExit) => setT({ exits: { ...t.exits, [side]: e } });
@@ -204,7 +208,7 @@ export default function TradfiPanel({ p, onChange, instruments, instrument, onSw
 
       {instrument && (
         <Section title="Наборы tradfi_smart" help="tradfi_library">
-          <TradfiPresets instrument={instrument} onApply={onApplyPreset} />
+          <TradfiPresets instrument={instrument} onApply={onApplyPreset} onWatch={(text) => onWatchPreset(text, instrument.symbol)} signals={signals} />
         </Section>
       )}
 
@@ -274,6 +278,12 @@ export default function TradfiPanel({ p, onChange, instruments, instrument, onSw
         <Num label="Комиссия за сторону" help="tradfi_fee" value={+(p.fee * 100).toFixed(4)} step={0.005} suffix="%" onChange={(v) => onChange({ ...p, fee: (v ?? 0) / 100 })} />
         <div className="src-info" data-testid="tf-liq">ликвидация при ходе против позиции: лонг {liqL.toFixed(2)} %, шорт {liqS.toFixed(2)} %</div>
       </Section>
+
+      {instrument && (
+        <Section title="Сигналы в Telegram" help="tradfi_signals_tg" open={false}>
+          <TradfiSignalsSection p={p} instrument={instrument} api={signals} />
+        </Section>
+      )}
     </>
   );
 }
