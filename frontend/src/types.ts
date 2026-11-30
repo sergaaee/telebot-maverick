@@ -6,13 +6,46 @@ export interface TpLevel {
   share: number;
 }
 export type Only = 'local' | 'scalp' | 'global' | null;
-/** режим входа: deep — по порогам Deep; coin_index — только лонг по монете из блока Top Coin отчёта; deep_coin — пороги Deep И монета из блока Top Coin; dual_source — пороги Deep двух источников отчётов одновременно (три последних — только бэктест) */
-export type EntryMode = 'deep' | 'coin_index' | 'deep_coin' | 'dual_source';
+/** режим входа: deep — по порогам Deep; coin_index — только лонг по монете из блока Top Coin отчёта; deep_coin — пороги Deep И монета из блока Top Coin; dual_source — пороги Deep двух источников отчётов одновременно; tradfi — перекос стакана на инструментах TradFi (четыре последних — только бэктест) */
+export type EntryMode = 'deep' | 'coin_index' | 'deep_coin' | 'dual_source' | 'tradfi';
+
+// ---------- режим «TradFi»: настройки в виде наборов tradfi_smart (числа — строками, как в файлах наборов) ----------
+export type TradfiBookSource = 'snapshot' | 'average' | 'l4';
+export type TradfiOp = '>' | '>=' | '<' | '<=';
+export interface TradfiCondition { depth: string; op: TradfiOp; value: string }
+export interface TradfiSignal { color: 'up' | 'down'; on: boolean; conditions: TradfiCondition[] }
+export interface TradfiExit {
+  takeCount: string;
+  take: string;
+  take2: string;
+  take3: string;
+  stop: string;
+  breakeven: boolean;
+  shares: Record<'1' | '2' | '3', string[]>;
+}
+export interface TradfiTrendSide { direction: 'above' | 'below'; periods: number[]; frames: string[] }
+export interface TradfiParams {
+  /** стакан для сигналов; null — по умолчанию для инструмента */
+  source: TradfiBookSource | null;
+  incomplete: boolean;
+  signals: TradfiSignal[];
+  /** «Отчёты подряд» (в наборах tradfi_smart — «стрелки подряд»): сколько отчётов со стрелкой подряд нужно для входа */
+  streakUp: string;
+  streakDown: string;
+  streakMode: 'each' | 'once';
+  maxLong: string;
+  maxShort: string;
+  reverse: boolean;
+  exits: { long: TradfiExit; short: TradfiExit };
+  trend: { long: TradfiTrendSide; short: TradfiTrendSide };
+}
 
 /** Параметры, как их отдаёт и принимает бэкенд (fee/slip — доли, не проценты). */
 export interface Params {
-  /** актив (символ ccxt), по которому берутся свечи */
+  /** актив (символ ccxt), по которому берутся свечи; в режиме TradFi — «tradfi:<инструмент>» */
   symbol: string;
+  /** только режим TradFi: сигналы по стакану, серии, лимиты позиций, выходы и тренд отдельно для лонга и шорта */
+  tradfi?: TradfiParams | null;
   /** источник метрик (id из SOURCES) и источник ликвидаций (null = из самого источника) */
   source: string;
   liq_source: string | null;
@@ -163,8 +196,42 @@ export interface DataInfo {
   assets: AssetInfo[];
 }
 
+/** Инструмент режима TradFi из базы marketdata.db. */
+export interface TradfiInstrument {
+  id: string;
+  symbol: string;
+  label: string;
+  coin: string;
+  max_leverage: number;
+  depths: string[];
+  sources: TradfiBookSource[];
+  default_source: TradfiBookSource | null;
+  timeframes: number[];
+  /** первая и последняя минутная свеча, секунды Unix */
+  first_ts: number | null;
+  last_ts: number | null;
+}
+
+export interface TradfiConfig {
+  available: boolean;
+  /** почему режим выключен (нет базы) */
+  reason: string | null;
+  instruments: TradfiInstrument[];
+}
+
+/** Состояние данных инструмента: по version страница понимает, что пришли новые свечи или стакан. */
+export interface TradfiStatus {
+  instrument: string;
+  version: string;
+  candles_until: number | null;
+  book_until: Partial<Record<TradfiBookSource, number>>;
+  now: number;
+  sync?: { enabled: boolean; running: boolean; last_ok: number | null; last_error: string | null; message: string | null } | null;
+}
+
 export interface AppConfig {
   defaults: Params;
+  tradfi?: TradfiConfig;
   exchange: string;
   symbols: string[];
   user_symbols: string[];
@@ -227,6 +294,10 @@ export interface Trade {
   global2?: number | null;
   liq_long_k: number | null;
   liq_short_k: number | null;
+  /** режим TradFi: какие правила сработали, значения на нужных глубинах, серия отчётов подряд и отношения на всех глубинах */
+  tradfi?: { rules: string[]; numbers: number[]; values: { depth: string; value: number | null }[]; ratios: Record<string, number | null>; streak: { length: number | null; need: number | null } };
+  /** режим TradFi: в одной минуте были и стоп, и тейк — порядок неизвестен, засчитан худший исход */
+  ambiguous?: boolean;
   /** номер ноги позиции (1 — вход, 2+ — доборы), номер позиции и признак добора */
   leg?: number;
   group?: number;
@@ -258,7 +329,7 @@ export interface Signal {
 export interface PendingSignal {
   ts: number;
   side: 'long' | 'short';
-  waiting: ('cool' | 'liq' | 'trend')[];
+  waiting: ('cool' | 'liq' | 'trend' | 'streak')[];
   lines: string[];
   /** первый отчёт непрерывного ожидания (на графике отмечается только он и самый свежий) */
   run_start?: boolean;
@@ -370,7 +441,28 @@ export interface BacktestResult {
   /** сводка режима Coin Index (null в обычном режиме): монета, порог, сколько отчётов с монетой и сколько проходят порог */
   /** сводка режима «Два источника» (null в остальных): источники, сколько пар отчётов найдено и как фильтр второго источника режет входы основного */
   dual: { source: string; source2: string; pair_min: number; primary_reports: number; second_reports: number; pairs: number; unmatched: number; primary_ok: number | null; both_ok: number | null } | null;
+  /** режим TradFi: сводка расчёта (правила, стрелки, данные) и «Всего» в цифрах дашборда tradfi_smart */
+  tradfi?: TradfiResult | null;
   coin_index: { mode: EntryMode; coin: string; min: number; reports: number; with_coin: number; passing: number; max: number | null; min_seen: number | null; deep_reports: number | null; deep_with_coin: number | null } | null;
+}
+
+export interface TradfiResult {
+  instrument: string;
+  coin: string;
+  max_leverage: number;
+  depths: string[];
+  source: TradfiBookSource;
+  rules: { number: number; color: 'up' | 'down'; state: string | null; matches: number; text: string }[];
+  required: { up: number | null; down: number | null };
+  once: boolean;
+  arrows: { up: number; down: number; entries: { up: number; down: number }; blocked: { up: number; down: number }; unknown: number };
+  book: { snapshots: number; in_range: number; first_ts: number; last_ts: number };
+  missing: number;
+  ambiguous: number;
+  total: { trades: number; finalEquity: number; totalReturn: number; maxDrawdown: number; sharpe: number | null; profitFactor: number | null; winRate: number | null };
+  liquidation: { long: number; short: number };
+  data: { version: string; status: TradfiStatus };
+  fee_pct: number;
 }
 
 export interface TopSkipped {
@@ -419,6 +511,11 @@ export interface Profile {
 export interface UiState {
   version?: number;
   last?: { source?: string; symbol?: string };
+  /** последние выбранные связки в обычных режимах и в режиме TradFi: по ним переключается «Вход по» */
+  last_regular?: { source?: string; symbol?: string };
+  last_tradfi?: { source?: string; symbol?: string };
+  /** пересчитывать страницу автоматически, когда в базу пришли новые свечи и стакан (режим TradFi) */
+  tradfi_auto?: boolean;
   profiles?: Record<string, Profile>;
 }
 

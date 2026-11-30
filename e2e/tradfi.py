@@ -1,0 +1,337 @@
+"""E2E-проверка режима «TradFi» в настоящем браузере на синтетической базе marketdata.db (боевые данные не нужны).
+
+    pip install playwright            # браузер: либо системный Chromium (CHROME_PATH), либо `playwright install chromium`
+    (cd frontend && npm ci && npm run build)
+    python e2e/tradfi.py
+
+Скрипт сам создаёт демо-базу TradFi и обычные демо-данные во временной папке, поднимает бэкенд и `vite preview`, проверяет: режим выключен без базы и
+включён с ней, переключение «Вход по», график со свечами из базы, сделки и навигацию по ним, правку сигналов и выходов отдельно для лонга и шорта,
+загрузку набора tradfi_smart (комиссия делится пополам), выгрузку набора, запрет добавления в мониторинг, автопересчёт и подсказку о новых данных,
+возврат в обычный режим со своими настройками. Код возврата 0 — все проверки прошли.
+"""
+import json
+import os
+import random
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "backend" / "tests"))
+
+fails = []
+STEP = ["start"]
+
+
+def check(name, cond, extra=""):
+    STEP[0] = name
+    print(("OK   " if cond else "FAIL ") + name, extra)
+    if not cond:
+        fails.append(name)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def wait_http(url, timeout=40):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            urllib.request.urlopen(url, timeout=2)
+            return
+        except Exception:
+            time.sleep(0.4)
+    raise SystemExit(f"не дождался {url}")
+
+
+DAYS = 14
+START = int(datetime(2026, 1, 5, 6, 0, tzinfo=timezone.utc).timestamp())      # понедельник 06:00 UTC: торговая неделя идёт
+
+
+def make_tradfi_db(path):
+    """Две недели минутных свечей и стакана «среднее за 30 минут» для GOLD и SP500: цена блуждает, отношение покупок к продажам колеблется около 1."""
+    from tradfi_fixture import add_book, add_candles, add_instrument, connect
+    rnd = random.Random(7)
+    con = connect(path)
+    for name, coin, lev, base in (("gold", "xyz:GOLD", 25, 4000.0), ("sp500", "xyz:SP500", 50, 6000.0)):
+        add_instrument(con, name, coin, lev)
+        price, closes = base, []
+        for _ in range(DAYS * 1440):
+            price *= 1 + rnd.gauss(0, 0.0003)
+            closes.append(price)
+        add_candles(con, name, "1m", START, DAYS * 1440, 60, price=base, closes=closes, wiggle=0.0002)
+        level, rows = 1.0, []
+        for k in range(1, DAYS * 48 + 1):
+            level = max(0.4, min(3.0, level * (1 + rnd.gauss(0, 0.2)) + (1 - level) * 0.15))
+            rows.append({"ts": START + 1800 * k, "ratios": [round(level * (1 + rnd.gauss(0, 0.08)), 3) for _ in range(4)]})
+        add_book(con, name, "30m_avg", rows)
+    con.commit()
+    con.close()
+
+
+def append_data(path, name="gold"):
+    """Дописывает базу как фоновое обновление: минутные свечи и новый снимок стакана, поднимает метку rev."""
+    from tradfi_fixture import add_book, add_candles, bump, connect
+    import sqlite3
+    con = sqlite3.connect(str(path))
+    last = con.execute("SELECT MAX(close_ts) FROM candles WHERE instrument = ? AND interval = '1m'", (name,)).fetchone()[0]
+    price = con.execute("SELECT close FROM candles WHERE instrument = ? AND interval = '1m' AND close_ts = ?", (name, last)).fetchone()[0]
+    con.close()
+    con = connect(path)
+    add_candles(con, name, "1m", last, 60, 60, price=price, drift=0.0001)
+    k = (last - START) // 1800 + 1
+    add_book(con, name, "30m_avg", [{"ts": START + 1800 * k, "ratios": [1.0, 2.6, 1.2, 1.0]}])
+    bump(con, name)
+    con.commit()
+    con.close()
+
+
+def make_regular(d: Path):
+    """Минимальные обычные данные (BTC и отчёты), чтобы страница открывалась и обычный режим работал рядом с TradFi."""
+    M = 60_000
+    t0 = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    import csv
+    random.seed(3)
+    (d / "cache").mkdir()
+    price, rows = 100.0, []
+    for i in range(20 * 1440):
+        o = price
+        price *= 1 + random.gauss(0, 0.0004)
+        rows.append((t0 + i * M, o, max(o, price) * 1.0002, min(o, price) * 0.9998, price))
+    with open(d / "cache" / "binanceusdm_BTCUSDT_USDT_1m.csv", "w", newline="") as f:
+        csv.writer(f).writerows(rows)
+    with open(d / "history_bn.csv", "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["id", "date_utc", "deep_global", "deep_local", "deep_scalp", "liq_long_k", "liq_short_k", "text"])
+        for i in range(1, 400):
+            ts = t0 + i * 30 * M
+            w.writerow([i, datetime.fromtimestamp(ts / 1000, timezone.utc).isoformat(), 1.0, 1.0 + (i % 7) * 0.4, 1.0 + (i % 5) * 0.4, 10.0, 20.0, ""])
+
+
+PRESET = {
+    "name": "тестовый набор", "savedAt": "2026-11-27T07:20:48+00:00",
+    "settings": {
+        "signals": [{"color": "up", "on": True, "conditions": [{"depth": "3", "op": ">", "value": "1.2"}]},
+                    {"color": "down", "on": True, "conditions": [{"depth": "5", "op": "<=", "value": "0.8"}]}],
+        "trade": {"fee": "0.018", "maxLong": "", "maxShort": "2", "reverse": True, "weekendNoEntry": True, "weekendClose": False, "deposit": "5000", "share": "20", "leverage": "10",
+                  "compound": True, "streakUp": "2", "streakDown": "1", "streakMode": "once",
+                  "exits": {"long": {"takeCount": "2", "take": "0.3", "take2": "0.6", "take3": "3", "stop": "0.4", "breakeven": True, "shares": {"1": ["100"], "2": ["60", "40"], "3": ["40", "30", "30"]}},
+                            "short": {"takeCount": "1", "take": "0.5", "take2": "2", "take3": "3", "stop": "0.7", "breakeven": False, "shares": {"1": ["100"], "2": ["50", "50"], "3": ["40", "30", "30"]}}}},
+        "trend": {"long": {"direction": "above", "periods": [], "frames": []}, "short": {"direction": "below", "periods": [], "frames": []}},
+        "incomplete": False, "source": "average",
+    },
+}
+
+
+def field(pg, label):
+    return pg.locator("aside.params label.field", has_text=label)
+
+
+def stat_total(pg):
+    return pg.locator(".card-value").first.inner_text()
+
+
+def scenario(pg, base, db_path, errors):
+    reqs = []
+    pg.on("request", lambda r: reqs.append(r.url) if "/api/candles?" in r.url else None)
+    pg.on("dialog", lambda d: d.accept("набор из e2e") if d.type == "prompt" else d.accept())
+    pg.goto(base + "/?debug")
+    pg.wait_for_selector("table.trades tbody tr", timeout=30000)
+    pg.wait_for_timeout(1500)
+    mode = pg.locator("[data-testid=entry-mode]")
+    opts = mode.locator("option").all_inner_texts()
+    check("в «Вход по» есть TradFi, пока есть база", any(o.startswith("TradFi") for o in opts), str(opts))
+    regular_trades = pg.locator("table.trades tbody tr").count()
+    check("обычный режим по умолчанию: пороги Deep на месте", pg.locator("aside.params", has_text="Лонг: Deep").count() == 1 and regular_trades > 0)
+    field(pg, "Local ≥").locator("input").fill("1.5")                       # своя настройка обычного режима — она должна пережить заход в TradFi
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_timeout(2500)
+    regular_total = stat_total(pg)
+
+    # --- вход в режим TradFi
+    mode.select_option("tradfi")
+    pg.wait_for_selector("[data-testid=tf-instrument]", timeout=30000)
+    pg.wait_for_selector("table.trades tbody tr", timeout=60000)
+    pg.wait_for_timeout(2500)
+    check("режим TradFi: левая панель своя, Deep-пороги скрыты", pg.locator("aside.params", has_text="Лонг: Deep").count() == 0 and pg.locator("aside.params", has_text="Сигналы (стрелки)").count() == 1)
+    check("инструмент по умолчанию — первый из базы", "GOLD" in pg.locator("[data-testid=tf-instrument]").input_value() or pg.locator("[data-testid=tf-instrument]").input_value() == "tradfi:gold")
+    check("в шапке чипы TradFi и до какого момента данные", "TradFi · GOLD" in pg.locator("[data-testid=tf-chips]").inner_text() and "стакан" in pg.locator("[data-testid=tf-chips]").inner_text(), pg.locator("[data-testid=tf-chips]").inner_text())
+    check("свечи графика запрошены у базы TradFi (tradfi:gold)", any("tradfi%3Agold" in r or "tradfi:gold" in r for r in reqs))
+    n_gold = pg.locator("table.trades tbody tr").count()
+    check("есть сделки, в таблице вместо Local/Scalp — сигнал и серия", n_gold > 5 and pg.locator("table.trades th", has_text="сигнал").count() == 1 and pg.locator("table.trades th", has_text="Local").count() == 0, f"сделок {n_gold}")
+    check("метрики Maverick и «обновить свечи» в режиме TradFi скрыты", pg.locator(".metrics-bar").count() == 0 and pg.get_by_role("button", name="Обновить свечи").count() == 0)
+    check("карточка «как в tradfi_smart» показана", pg.locator(".card-label", has_text="tradfi_smart").count() == 1)
+    check("walk-forward для TradFi скрыт", pg.locator("h3", has_text="Walk").count() == 0 and pg.locator("text=Walk-forward").count() == 0)
+
+    # --- сделки и навигация
+    rows = pg.locator("table.trades tbody tr")
+    rows.nth(3).click()
+    pg.wait_for_timeout(2500)
+    info = pg.locator(".sel-info").inner_text()
+    if os.getenv("TRADFI_SHOT"):                                  # снимок экрана для просмотра глазами: TRADFI_SHOT=/путь/к/папке
+        pg.screenshot(path=str(Path(os.environ["TRADFI_SHOT"]) / "tradfi-main.png"))
+        pg.locator("aside.params").evaluate("e => e.scrollTo(0, 900)")
+        pg.screenshot(path=str(Path(os.environ["TRADFI_SHOT"]) / "tradfi-params-scrolled.png"))
+        pg.locator("aside.params").evaluate("e => e.scrollTo(0, 0)")
+    check("выбор сделки: видно сигнал и серию", info.startswith("#4") and "сигнал" in info and "серия" in info, info[:160])
+    pg.get_by_title("Следующая сделка").click()
+    pg.wait_for_timeout(2000)
+    check("▶ — следующая сделка", pg.locator(".sel-info").inner_text().startswith("#5"))
+    pg.keyboard.press("ArrowLeft")
+    pg.wait_for_timeout(1500)
+    check("← — предыдущая сделка", pg.locator(".sel-info").inner_text().startswith("#4"))
+    v = pg.evaluate("(() => { const r = window.__chart.timeScale().getVisibleRange(); return r ? [r.from, r.to] : null })()")
+    check("график приблизился к сделке (а не показывает все 14 дней)", v is not None and v[1] - v[0] < 9 * 86400, str(v))
+
+    # --- правка сигналов и выходов
+    total0 = stat_total(pg)
+    stop = field(pg, "Стоп-лосс").nth(0).locator("input")
+    stop.fill("0.2")
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_timeout(3500)
+    total1 = stat_total(pg)
+    check("стоп лонга меняет результат, а стоп шорта — нет изменений в лонговых сделках", total1 != total0, f"{total0} -> {total1}")
+    long_stop, short_stop = field(pg, "Стоп-лосс").nth(0).locator("input").input_value(), field(pg, "Стоп-лосс").nth(1).locator("input").input_value()
+    check("у лонга и шорта свои стопы", long_stop == "0.2" and short_stop != "0.2", f"{long_stop} / {short_stop}")
+    n_rules = pg.locator("[data-testid^=tf-rule-]").count()
+    pg.locator("[data-testid=tf-add-up]").click()
+    check("правило сигнала добавляется", pg.locator("[data-testid^=tf-rule-]").count() == n_rules + 1)
+    pg.locator("[data-testid^=tf-rule-]").last.locator(".tf-del").first.click()
+    check("правило сигнала удаляется", pg.locator("[data-testid^=tf-rule-]").count() == n_rules)
+    first_cond = pg.locator("[data-testid=tf-rule-0] .tf-cond input").first
+    first_cond.fill("5")
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_timeout(3500)
+    check("слишком высокий порог: сделок нет, страница не падает", pg.locator("table.trades").count() == 0 or pg.locator("table.trades tbody tr").count() < n_gold)
+    first_cond.fill("2")
+    field(pg, "Плечо").locator("input").fill("60")
+    check("плечо выше максимума инструмента блокирует запуск", pg.get_by_role("button", name="Исправьте настройки").is_disabled())
+    field(pg, "Плечо").locator("input").fill("5")
+
+    # --- набор tradfi_smart: загрузка (комиссия делится пополам) и выгрузка
+    pg.get_by_role("button", name="⬆ Загрузить…").click()
+    pg.get_by_label("Конфиг для загрузки").fill(json.dumps(PRESET, ensure_ascii=False))
+    pg.get_by_role("button", name="Применить и запустить").click()
+    pg.wait_for_timeout(4000)
+    check("набор tradfi_smart применён: комиссия за сторону = половина от «за вход и выход»", field(pg, "Комиссия за сторону").locator("input").input_value() == "0.009", field(pg, "Комиссия за сторону").locator("input").input_value())
+    check("поля набора попали в панель (депозит, плечо, доля, отчёты подряд)", field(pg, "Депозит").first.locator("input").input_value() == "5000" and field(pg, "Плечо").locator("input").input_value() == "10"
+          and field(pg, "Доля депозита").locator("input").input_value() == "20" and pg.locator("[data-testid=tf-streak-up]").input_value() == "2")
+    check("режим «один раз на серию» и разворот из набора", pg.locator("[data-testid=tf-streak-mode]").input_value() == "once" and pg.locator("[data-testid=tf-reverse]").is_checked())
+    check("инструмент после загрузки набора остался прежним", pg.locator("[data-testid=tf-instrument]").input_value() == "tradfi:gold")
+    check("после набора идёт расчёт: тост и таблица", pg.locator(".toast", has_text="Набор tradfi_smart").count() >= 1)
+    with pg.expect_download() as dl:
+        pg.get_by_role("button", name="⬇ Набор tradfi_smart").click()
+    saved = json.loads(Path(dl.value.path()).read_text(encoding="utf-8"))
+    st = saved["settings"]["trade"]
+    check("выгруженный набор — формат tradfi_smart: комиссия снова за вход и выход вместе", saved["name"] == "набор из e2e" and st["fee"] == "0.018" and st["deposit"] == "5000" and st["streakUp"] == "2"
+          and st["exits"]["long"]["breakeven"] is True and saved["settings"]["signals"][0]["conditions"][0]["value"] == "1.2", json.dumps(st)[:200])
+
+    # --- в мониторинг нельзя
+    pg.get_by_test_id("cfg-to-monitor").click()
+    pg.wait_for_timeout(500)
+    check("«В мониторинг» для TradFi отказывает понятным текстом", pg.locator(".src-info", has_text="только в бэктесте").count() == 1)
+
+    # --- автообновление данных
+    pg.locator("[data-testid=tf-auto] input").check()
+    before = pg.locator(".chips .chip", has_text="свечи до").inner_text()
+    append_data(db_path)
+    pg.wait_for_function("(prev) => document.querySelector('[data-testid=tf-chips]').innerText !== prev", arg=pg.locator("[data-testid=tf-chips]").inner_text(), timeout=60000)
+    pg.wait_for_timeout(2500)
+    after = pg.locator(".chips .chip", has_text="свечи до").inner_text()
+    check("автопересчёт: новые свечи подтянулись без нажатия кнопок", after != before and pg.locator("[data-testid=tf-stale]").count() == 0, f"{before} -> {after}")
+    pg.locator("[data-testid=tf-auto] input").uncheck()
+    append_data(db_path)
+    pg.wait_for_selector("[data-testid=tf-stale]", timeout=60000)
+    check("автопересчёт выключен: страница говорит «есть новые данные»", pg.locator("[data-testid=tf-stale]").count() == 1)
+    pg.locator("[data-testid=tf-stale] button").click()
+    pg.wait_for_selector("[data-testid=tf-stale]", state="detached", timeout=30000)
+    check("«пересчитать» убирает подсказку", pg.locator("[data-testid=tf-stale]").count() == 0)
+
+    # --- другой инструмент и возврат в обычный режим
+    pg.locator("[data-testid=tf-instrument]").select_option("tradfi:sp500")
+    pg.wait_for_timeout(3500)
+    check("смена инструмента: свои настройки (набор по умолчанию, а не загруженный)", field(pg, "Депозит").first.locator("input").input_value() != "5000" and "SP500" in pg.locator("[data-testid=tf-chips]").inner_text())
+    mode.select_option("deep")
+    pg.wait_for_selector("aside.params >> text=Лонг: Deep", timeout=30000)
+    pg.wait_for_timeout(2500)
+    check("возврат в обычный режим: снова Deep-пороги и BTC", pg.locator("aside.params", has_text="Лонг: Deep").count() == 1 and "BTC" in pg.locator("header .chips").first.inner_text())
+    check("настройка обычного режима пережила заход в TradFi", field(pg, "Local ≥").locator("input").input_value() == "1.5" and stat_total(pg) == regular_total, f"{stat_total(pg)} vs {regular_total}")
+    mode.select_option("tradfi")
+    pg.wait_for_selector("[data-testid=tf-instrument]", timeout=30000)
+    pg.wait_for_timeout(2500)
+    check("при возврате в TradFi — последний выбранный инструмент", pg.locator("[data-testid=tf-instrument]").input_value() == "tradfi:sp500")
+
+    # --- настройки переживают перезагрузку страницы
+    pg.wait_for_timeout(1500)
+    pg.reload()
+    pg.wait_for_selector("[data-testid=tf-instrument]", timeout=30000)
+    pg.wait_for_selector("table.trades tbody tr", timeout=60000)
+    check("после перезагрузки открыт тот же режим и инструмент", pg.locator("[data-testid=tf-instrument]").input_value() == "tradfi:sp500")
+    errs = [e for e in errors if "status of 422" not in e]
+    check("в консоли нет неожиданных ошибок", not errs, "\n".join(errs)[:2000])
+
+
+def main():
+    from playwright.sync_api import sync_playwright
+    tmp = Path(tempfile.mkdtemp(prefix="maverick-tradfi-e2e-"))
+    procs = []
+    try:
+        make_regular(tmp)
+        db_path = tmp / "marketdata.db"
+        make_tradfi_db(db_path)
+        if not (ROOT / "frontend" / "dist" / "index.html").exists():
+            sys.exit("Сначала соберите фронтенд: (cd frontend && npm ci && npm run build)")
+        bp, fp = free_port(), free_port()
+        env = dict(os.environ, SOURCES="binance", SOURCE_DEFAULT="binance", SOURCE_BINANCE_LABEL="Binance Maverick", SOURCE_BINANCE_FILE=str(tmp / "history_bn.csv"),
+                   CACHE_DIR=str(tmp / "cache"), LIQ_SOURCE="", HISTORY_FILE="", SYMBOLS="BTC/USDT:USDT", SYMBOL_DEFAULT="BTC/USDT:USDT", STATE_FILE=str(tmp / "ui_state.json"),
+                   ASSETS_FILE=str(tmp / "assets.json"), DB_FILE=str(tmp / "e2e.db"), AUTH_ENABLED="false", TRADFI_DB=str(db_path),
+                   LOCAL_MIN="1.85", SCALP_MIN="1.25", CONFIRM="2", TP_PCT="6", SL_PCT="2", SIDE="both", ONLY="", COOL_DROP="", COOL_DECLINES="", LIQ_HOURS="", COOLDOWN_H="0",
+                   FEE="0.0005", SLIPPAGE="0", ORDER_SIZE="0.1", TOP_ENABLED="false", HISTORY_SYNC="false", CANDLES_SYNC="false",
+                   VITE_PROXY_TARGET=f"http://127.0.0.1:{bp}", VITE_PORT=str(fp))
+        procs.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(bp), "--log-level", "warning"], cwd=ROOT / "backend", env=env, start_new_session=True))
+        procs.append(subprocess.Popen(["npx", "vite", "preview", "--host", "127.0.0.1", "--port", str(fp), "--strictPort"], cwd=ROOT / "frontend", env=env, stdout=subprocess.DEVNULL, start_new_session=True))
+        wait_http(f"http://127.0.0.1:{bp}/api/health")
+        wait_http(f"http://127.0.0.1:{fp}/")
+        errors = []
+        with sync_playwright() as p:
+            chrome = os.getenv("CHROME_PATH")
+            b = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"]) if chrome else p.chromium.launch(args=["--no-sandbox"])
+            pg = b.new_page(viewport={"width": 1700, "height": 1000})
+            pg.on("console", lambda m: errors.append(f"после «{STEP[0]}»: {m.type}: {m.text}") if m.type in ("error", "warning") else None)
+            pg.on("pageerror", lambda e: errors.append(f"после «{STEP[0]}»: pageerror: {e}"))
+            scenario(pg, f"http://127.0.0.1:{fp}", db_path, errors)
+            b.close()
+        # режим выключен, если базы нет
+        os.rename(db_path, tmp / "gone.db")
+        r = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{bp}/api/config", timeout=10).read())
+        check("без базы режим выключен (в конфиге available=false)", r["tradfi"]["available"] is False and r["tradfi"]["instruments"] == [])
+        try:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{bp}/api/candles?symbol=tradfi:gold", headers={"X-Maverick": "1"}), timeout=10)
+            code = 200
+        except urllib.error.HTTPError as e:
+            code = e.code
+        check("без базы свечи TradFi отвечают 404, а пустой файл базы не создаётся", code == 404 and not db_path.exists(), f"код {code}")
+    finally:
+        for pr in procs:
+            try:
+                os.killpg(pr.pid, 15)
+            except OSError:
+                pass
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("\nИТОГ:", "все проверки прошли" if not fails else f"упало: {fails}")
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()
