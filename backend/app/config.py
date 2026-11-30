@@ -125,6 +125,7 @@ class Settings:
     candles_sync_min: float = 5.0
     candles_sync_symbols: list = field(default_factory=list)   # какие активы (пусто — все из SYMBOLS)
     tradfi_db: Path = Path("marketdata.db")   # режим «TradFi»: база со свечами и стаканом (download/to_sqlite.py из tradfi_smart); нет файла — режим выключен
+    tradfi_presets: Path = Path("presets")    # папка с наборами tradfi_smart: presets/<инструмент>/*.json (копируется на сервер вместе с базой); нет папки — списка наборов в интерфейсе нет
     oxarchive_key: "str | None" = None        # ключ 0xArchive: обновление стакана, свечей и L4 режима TradFi
     tradfi_sync: bool = False                 # фоновое обновление базы TradFi (по умолчанию включено, если есть ключ)
     tradfi_sync_instruments: list = field(default_factory=list)   # какие инструменты обновлять (пусто — все из базы)
@@ -194,7 +195,7 @@ def load_settings() -> Settings:
         cookie_secure=_bool("COOKIE_SECURE", False), bot_username=(_opt("SIGNALBOT_USERNAME") or "").lstrip("@") or None,
         candles_sync=_bool("CANDLES_SYNC", True), candles_sync_min=_num("CANDLES_SYNC_MIN", 5.0),
         candles_sync_symbols=[x.strip() for x in (_opt("CANDLES_SYNC_SYMBOLS") or "").split(",") if x.strip()],
-        tradfi_db=_tradfi_db(),
+        tradfi_db=_tradfi_db(), tradfi_presets=_path("TRADFI_PRESETS", "../data/presets"),
         oxarchive_key=_opt("OXARCHIVE_API_KEY"), tradfi_sync=_bool("TRADFI_SYNC", bool(_opt("OXARCHIVE_API_KEY"))),
         tradfi_sync_instruments=[x.strip().lower() for x in (_opt("TRADFI_SYNC_INSTRUMENTS") or "xyz100,sp500,silver,cl,gold").split(",") if x.strip()],
         tradfi_l4=_bool("TRADFI_L4", True), tradfi_repair_days=_num("TRADFI_REPAIR_DAYS", 30.0),

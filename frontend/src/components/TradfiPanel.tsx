@@ -5,6 +5,7 @@ import { BOOK_SOURCE_NAMES, FRAME_NAMES, OPS, TRADFI_FRAMES, TRADFI_PERIODS, def
 import type { BacktestResult, Params, TradfiBookSource, TradfiCondition, TradfiExit, TradfiInstrument, TradfiParams, TradfiSignal, TradfiStatus, TradfiTrendSide } from '../types';
 import Help from './Help';
 import { Label, Num, Section, Txt } from './fields';
+import TradfiPresets from './TradfiPresets';
 
 interface Props {
   p: Params;
@@ -19,6 +20,8 @@ interface Props {
   /** выбор режима входа («Вход по»): общий для всех режимов, рисуется в ParamsPanel */
   modeSelect: ReactNode;
   setWeekend: (patch: Partial<Pick<Params, 'weekend_no_entry' | 'weekend_close'>>) => void;
+  /** применить набор tradfi_smart (JSON-текст): возвращает текст ошибки или null */
+  onApplyPreset: (text: string) => string | null;
 }
 
 const TAKE_FIELDS = ['take', 'take2', 'take3'] as const;
@@ -160,7 +163,7 @@ function TrendEditor({ side, tr, onChange }: { side: 'long' | 'short'; tr: Tradf
   );
 }
 
-export default function TradfiPanel({ p, onChange, instruments, instrument, onSwitch, result, status, modeSelect, setWeekend }: Props) {
+export default function TradfiPanel({ p, onChange, instruments, instrument, onSwitch, result, status, modeSelect, setWeekend, onApplyPreset }: Props) {
   const t = p.tradfi ?? defaultTradfi();
   const setT = (patch: Partial<TradfiParams>) => onChange({ ...p, tradfi: { ...t, ...patch } });
   const setExit = (side: 'long' | 'short', e: TradfiExit) => setT({ exits: { ...t.exits, [side]: e } });
@@ -198,6 +201,12 @@ export default function TradfiPanel({ p, onChange, instruments, instrument, onSw
           </div>
         )}
       </Section>
+
+      {instrument && (
+        <Section title="Наборы tradfi_smart" help="tradfi_library">
+          <TradfiPresets instrument={instrument} onApply={onApplyPreset} />
+        </Section>
+      )}
 
       <Section title="Режим" help="tradfi_mode">
         {modeSelect}

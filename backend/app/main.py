@@ -15,6 +15,7 @@ from .config import Settings, load_settings
 from .db import Database, DbError
 from .core import backtest
 from .data import UI_TIMEFRAMES, DataStore
+from .tradfi import presets as tradfi_presets
 from .tradfi.schema import symbol_of
 from .tradfi.sync import TradfiSync
 from .candle_sync import CandleSync
@@ -184,6 +185,19 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         except KeyError as e:
             raise HTTPException(422, str(e.args[0]))
         return {"instrument": instrument, "version": t.version(instrument), **t.status(instrument), "sync": tradfi_sync.snapshot(instrument)}
+
+    @app.get("/api/tradfi/presets")
+    def tradfi_preset_list(instrument: str = Query(..., description="например gold")):
+        """Наборы tradfi_smart этого инструмента из папки TRADFI_PRESETS (presets/<инструмент>/*.json), свежие первыми."""
+        folder = s.tradfi_presets / instrument
+        return {"dir": str(s.tradfi_presets), "exists": folder.is_dir(), "presets": tradfi_presets.list_presets(s.tradfi_presets, instrument)}
+
+    @app.get("/api/tradfi/presets/{instrument}/{file}")
+    def tradfi_preset_get(instrument: str, file: str):
+        data = tradfi_presets.read_preset(s.tradfi_presets, instrument, file)
+        if data is None:
+            raise HTTPException(404, "Такого набора нет")
+        return data
 
     @app.post("/api/tradfi/sync/run")
     def tradfi_sync_run():

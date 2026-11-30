@@ -85,6 +85,10 @@ VOL=$(docker volume inspect maverick_data -f '{{ .Mountpoint }}')
 rsync -av marketdata.db root@сервер:$VOL/ && chown 10001:10001 $VOL/marketdata.db
 ```
 
+- **Наборы tradfi_smart** (папка `presets` из проекта tradfi_smart, внутри — папки инструментов `gold`, `sp500`, …) кладутся в том так же, рядом с базой — и появляются в интерфейсе списком, без импорта по одному файлу:
+  `docker compose cp presets/. backend:/app/data/presets/ && docker compose exec -u root backend chown -R app:app /app/data/presets`
+  (или `rsync -av presets/ root@сервер:$VOL/presets/ && chown -R 10001:10001 $VOL/presets`). Путь — `TRADFI_PRESETS` (по умолчанию `../data/presets`, в контейнере `/app/data/presets`). Новые и изменённые файлы подхватываются
+  без перезапуска (кнопка ↻ у списка); чтобы наборы, сохранённые в дашборде tradfi_smart, попадали на сервер сами, повторяйте эту команду (например, по cron).
 - Путь по умолчанию подходит: `TRADFI_DB=../data/marketdata.db` (в контейнере это `/app/data/marketdata.db`) — в `.env` его менять не нужно. Если файл лежит в другом месте тома, укажите путь **внутри контейнера**
   в корневом `.env` (того, что рядом с `docker-compose.yml`, а не `backend/.env`) и пересоздайте контейнер: `docker compose up -d` (`restart` файл `.env` заново не читает).
 - Ключ `OXARCHIVE_API_KEY` (автообновление базы) — там же, в корневом `.env`.
