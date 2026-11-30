@@ -630,7 +630,11 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
                 есть новые данные <button type="button" className="link" onClick={() => params && void run(params, true)}>пересчитать</button>
               </span>
             )}
-            {tradfiStatus?.sync?.last_error && <span className="chip warn" title={tradfiStatus.sync.last_error}>обновление данных: ошибка</span>}
+            {tradfiStatus?.sync && !tradfiStatus.sync.enabled && <span className="chip warn" data-testid="tf-sync-off" title={tradfiStatus.sync.reason ?? undefined}>данные не обновляются сами</span>}
+            {tradfiStatus?.sync?.enabled && tradfiStatus.sync.last_error && <span className="chip warn" data-testid="tf-sync-error" title={tradfiStatus.sync.last_error}>обновление данных: ошибка</span>}
+            {tradfiStatus?.sync?.enabled && !tradfiStatus.sync.last_error && (tradfiStatus.sync.catching_up || tradfiStatus.sync.repairing) && (
+              <span className="chip" title="Сервер догружает пропущенное: стакан за время простоя и пропуски внутри истории">догружаются данные…</span>
+            )}
           </div>
         )}
         {config && !tradfiOn && (

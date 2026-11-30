@@ -15,6 +15,7 @@ from .db import Database, DbError
 from .core import backtest
 from .data import UI_TIMEFRAMES, DataStore
 from .tradfi.schema import symbol_of
+from .tradfi.sync import TradfiSync
 from .candle_sync import CandleSync
 from .history_sync import HistorySync
 from .jobs import JobManager
@@ -51,7 +52,7 @@ class AssetIn(BaseModel):
     symbol: str = Field(min_length=1, max_length=40, description="актив: ETH, ETHUSDT, ETH/USDT или ETH/USDT:USDT")
 
 
-def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None" = None, runner=None, top_runner=None, sync: "HistorySync | None" = None, candle_sync: "CandleSync | None" = None) -> FastAPI:
+def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None" = None, runner=None, top_runner=None, sync: "HistorySync | None" = None, candle_sync: "CandleSync | None" = None, tradfi_sync: "TradfiSync | None" = None) -> FastAPI:
     """markets, runner и top_runner подменяются в тестах (без обращения к бирже)."""
     s = settings or load_settings()
     store = DataStore(s)
@@ -106,6 +107,10 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
                                  skip_fn=lambda sym: bool(jobs.active(sym, kind="candles")), on_updated=store.reload_candles,
                                  disabled_reason="выключено (CANDLES_SYNC=false)")
 
+    if tradfi_sync is None:
+        tradfi_sync = TradfiSync(s.tradfi_db, lambda: s.oxarchive_key, s.tradfi_sync_instruments, enabled=s.tradfi_sync, l4=s.tradfi_l4, repair_days=s.tradfi_repair_days,
+                                 disabled_reason="выключено (TRADFI_SYNC=false или не задан OXARCHIVE_API_KEY)")
+
     @asynccontextmanager
     async def lifespan(_app):
         wd = None
@@ -113,12 +118,14 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
             wd = Watchdog(db, watchdog.telegram_notify(os.getenv("SIGNALBOT_TOKEN").strip()))        # сторож бота: пишет в Telegram, если бот молчит
             wd.start()
         candle_sync.start()                # свечи: при запуске и затем каждые CANDLES_SYNC_MIN минут
+        tradfi_sync.start()                # режим TradFi: свечи, стакан и L4 из 0xArchive дописываются в marketdata.db раз в минуту
         sync.start()                       # подгрузка при запуске сервера и затем каждые HISTORY_SYNC_MIN минут (по умолчанию каждую минуту) или по расписанию HISTORY_SYNC_AT
         yield
         if wd:
             wd.stop()
         sync.stop()
         candle_sync.stop()
+        tradfi_sync.stop()
 
     db = Database(s.db_file)
     limiter = LoginLimiter()
@@ -165,7 +172,14 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
             t.info(instrument)
         except KeyError as e:
             raise HTTPException(422, str(e.args[0]))
-        return {"instrument": instrument, "version": t.version(instrument), **t.status(instrument)}
+        return {"instrument": instrument, "version": t.version(instrument), **t.status(instrument), "sync": tradfi_sync.snapshot(instrument)}
+
+    @app.post("/api/tradfi/sync/run")
+    def tradfi_sync_run():
+        """Обновить базу TradFi прямо сейчас, не дожидаясь очередной минуты."""
+        if not tradfi_sync.enabled:
+            raise HTTPException(409, tradfi_sync.disabled_reason or "Обновление базы TradFi выключено")
+        return {"started": tradfi_sync.trigger(), **tradfi_sync.snapshot()}
 
     # ---------------- вход, выход, профиль ----------------
     def public_user(u):
