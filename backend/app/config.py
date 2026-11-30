@@ -52,6 +52,16 @@ def _path(name, default):
     return p if p.is_absolute() else (BACKEND_DIR / p).resolve()
 
 
+def _tradfi_db():
+    """База режима TradFi: TRADFI_DB (относительный путь — от папки backend/). Если задано одно имя файла («marketdata.db») и рядом с backend/ его нет, а в data/ репозитория
+    (в Docker — в томе /app/data) есть, берётся оттуда: туда кладут базу по инструкции."""
+    path = _path("TRADFI_DB", "../data/marketdata.db")
+    raw = Path(_opt("TRADFI_DB") or "")
+    if raw.name and raw.parent == Path(".") and not path.exists() and (ROOT / "data" / raw.name).exists():
+        return (ROOT / "data" / raw.name).resolve()
+    return path
+
+
 def _source_chat(source_id):
     """SOURCE_<ID>_CHAT; запасные значения для привычных источников: coinbase — основной канал (TG_CHANNEL_ID), binance — бот maverickBinance (2119980662)."""
     v = _opt(f"SOURCE_{source_id.upper()}_CHAT")
@@ -184,7 +194,7 @@ def load_settings() -> Settings:
         cookie_secure=_bool("COOKIE_SECURE", False), bot_username=(_opt("SIGNALBOT_USERNAME") or "").lstrip("@") or None,
         candles_sync=_bool("CANDLES_SYNC", True), candles_sync_min=_num("CANDLES_SYNC_MIN", 5.0),
         candles_sync_symbols=[x.strip() for x in (_opt("CANDLES_SYNC_SYMBOLS") or "").split(",") if x.strip()],
-        tradfi_db=_path("TRADFI_DB", "../data/marketdata.db"),
+        tradfi_db=_tradfi_db(),
         oxarchive_key=_opt("OXARCHIVE_API_KEY"), tradfi_sync=_bool("TRADFI_SYNC", bool(_opt("OXARCHIVE_API_KEY"))),
         tradfi_sync_instruments=[x.strip().lower() for x in (_opt("TRADFI_SYNC_INSTRUMENTS") or "xyz100,sp500,silver,cl,gold").split(",") if x.strip()],
         tradfi_l4=_bool("TRADFI_L4", True), tradfi_repair_days=_num("TRADFI_REPAIR_DAYS", 30.0),

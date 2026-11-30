@@ -116,7 +116,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
     async def lifespan(_app):
         info = tradfi_info()                # причина, по которой режим TradFi выключен, видна в журнале сервера (docker compose logs backend)
         if not info["available"]:
-            logging.getLogger("tradfi").warning("режим TradFi выключен: %s", info["reason"])
+            logging.getLogger("tradfi").warning("режим TradFi выключен: %s (TRADFI_DB в окружении: %r)", info["reason"], os.getenv("TRADFI_DB"))
         else:
             logging.getLogger("tradfi").warning("режим TradFi включён: база %s, инструменты: %s", s.tradfi_db, ", ".join(i["id"] for i in info["instruments"]))
         wd = None

@@ -319,3 +319,17 @@ def test_the_page_config_says_why_the_mode_is_off(tmp_path, monkeypatch):
     connect(tmp_path / "empty" / "marketdata.db").commit()
     cfg = empty.get("/api/config").json()["tradfi"]
     assert cfg["available"] is False and "нет ни одного инструмента" in cfg["reason"]
+
+
+def test_a_bare_file_name_in_tradfi_db_is_looked_up_in_the_data_folder(tmp_path, monkeypatch):
+    from app import config
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "marketdata.db").write_bytes(b"x")
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setenv("TRADFI_DB", "marketdata.db")
+    assert config.load_settings().tradfi_db == (data / "marketdata.db").resolve()              # в backend/ такого файла нет — берётся из data/
+    monkeypatch.setenv("TRADFI_DB", "sub/marketdata.db")
+    assert config.load_settings().tradfi_db == (config.BACKEND_DIR / "sub" / "marketdata.db").resolve()       # путь с папкой — как задан
+    monkeypatch.delenv("TRADFI_DB")
+    assert config.load_settings().tradfi_db == (config.BACKEND_DIR / ".." / "data" / "marketdata.db").resolve()
