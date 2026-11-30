@@ -26,7 +26,7 @@ def add_candles(con, name, interval, start, count, step, price=100.0, drift=0.0,
     """count свечей интервала step секунд с времени start. closes — явные цены закрытия (иначе цена идёт на drift за свечу)."""
     price0, rows = price, []
     for i in range(count):
-        o = price0 if i == 0 else rows[-1][5]
+        o = price0 if i == 0 else rows[-1][7]
         c = closes[i] if closes else o * (1 + drift)
         rows.append((name, interval, start + i * step, start + (i + 1) * step, o, max(o, c) * (1 + wiggle), min(o, c) * (1 - wiggle), c, 1.0, 1))
     con.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?,?,?)", rows)

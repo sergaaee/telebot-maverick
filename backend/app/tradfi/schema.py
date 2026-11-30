@@ -41,3 +41,15 @@ BOOK_KINDS = {"snapshot": "30m", "average": "30m_avg", "l4": "l4_30m_avg"}
 # минутные таблицы, из которых собираются получасовые
 MINUTE_KINDS = {"30m": "1m", "30m_avg": "1m", "l4_30m_avg": "l4_1m"}
 CANDLE_INTERVALS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
+
+
+SYMBOL_PREFIX = "tradfi:"   # символ режима в интерфейсе и в /api/candles: «tradfi:gold»
+
+
+def symbol_of(name):
+    return SYMBOL_PREFIX + name
+
+
+def instrument_of(symbol):
+    """«tradfi:gold» -> «gold»; None, если это не символ режима TradFi."""
+    return symbol[len(SYMBOL_PREFIX):] if isinstance(symbol, str) and symbol.startswith(SYMBOL_PREFIX) else None

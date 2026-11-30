@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -6,6 +6,63 @@ from pydantic import BaseModel, Field
 class TpLevel(BaseModel):
     pct: float = Field(gt=0, le=100, description="расстояние до тейка от цены входа, %")
     share: float = Field(gt=0, le=100, description="какая доля позиции закрывается на этом тейке, %")
+
+
+Num = Union[str, int, float]          # числа в настройках TradFi приходят строками, как в наборах tradfi_smart; пустая строка — «не задано»
+
+
+class TradfiCondition(BaseModel):
+    depth: str = Field(max_length=8, description="глубина стакана, % от цены (например «1.5»)")
+    op: Literal[">", ">=", "<", "<="]
+    value: Num = Field("", description="порог отношения заявок на покупку к заявкам на продажу")
+
+
+class TradfiSignal(BaseModel):
+    color: Literal["up", "down"] = Field(description="up — сигнал для лонга, down — для шорта")
+    on: bool = True
+    conditions: list[TradfiCondition] = Field(default_factory=list, max_length=12, description="все условия должны выполняться одновременно")
+
+
+class TradfiExit(BaseModel):
+    takeCount: Num = "1"
+    take: Num = "1"
+    take2: Num = "2"
+    take3: Num = "3"
+    stop: Num = "1"
+    breakeven: bool = False
+    shares: dict[str, list[Num]] = Field(default_factory=lambda: {"1": ["100"], "2": ["50", "50"], "3": ["40", "30", "30"]}, max_length=3)
+
+
+class TradfiTrendSide(BaseModel):
+    direction: Literal["above", "below"] = "above"
+    periods: list[Literal[10, 20, 50, 100, 200]] = Field(default_factory=list, max_length=5)
+    frames: list[Literal["1h", "4h", "1d", "1w", "1M"]] = Field(default_factory=list, max_length=5)
+
+
+class TradfiTrend(BaseModel):
+    long: TradfiTrendSide = Field(default_factory=lambda: TradfiTrendSide(direction="above"))
+    short: TradfiTrendSide = Field(default_factory=lambda: TradfiTrendSide(direction="below"))
+
+
+class TradfiExits(BaseModel):
+    long: TradfiExit = Field(default_factory=TradfiExit)
+    short: TradfiExit = Field(default_factory=TradfiExit)
+
+
+class TradfiParams(BaseModel):
+    """Настройки режима «TradFi» в виде набора tradfi_smart (ключи как в presets/*.json, поэтому наборы загружаются 1:1).
+    Депозит, доля на сделку, плечо, комиссия за сторону, сложный процент, даты и выходные берутся из общих полей Maverick."""
+    source: Optional[Literal["snapshot", "average", "l4"]] = Field(None, description="стакан: snapshot — снимок раз в 30 минут, average — среднее за 30 минут, l4 — среднее по L4; пусто — по умолчанию для инструмента")
+    incomplete: bool = Field(False, description="учитывать данные стакана, которым нельзя полностью верить (неполные, пересечённые)")
+    signals: list[TradfiSignal] = Field(default_factory=list, max_length=20, description="правила сигналов: стрелка вверх (лонг) или вниз (шорт)")
+    streakUp: Num = Field("1", description="сколько отчётов подряд со стрелкой вверх нужно для входа в лонг")
+    streakDown: Num = Field("1", description="сколько отчётов подряд со стрелкой вниз нужно для входа в шорт")
+    streakMode: Literal["each", "once"] = Field("each", description="each — вход на каждом отчёте после нужной серии, once — только на отчёте, где серия набралась")
+    maxLong: Num = Field("1", description="сколько лонгов можно держать одновременно; пусто — без ограничения")
+    maxShort: Num = Field("1", description="сколько шортов можно держать одновременно; пусто — без ограничения")
+    reverse: bool = Field(False, description="закрывать позицию по обратному сигналу")
+    exits: TradfiExits = Field(default_factory=TradfiExits, description="тейки, стоп и безубыток отдельно для лонга и шорта")
+    trend: TradfiTrend = Field(default_factory=TradfiTrend, description="фильтр тренда отдельно для лонга и шорта: цена выше (ниже) выбранных EMA на выбранных таймфреймах")
 
 
 class BacktestParams(BaseModel):
@@ -67,7 +124,7 @@ class BacktestParams(BaseModel):
     friday_close_before_min: Optional[float] = Field(None, ge=0, le=720, description="закрыть позицию в пятницу за столько минут до закрытия Нью-Йорка (и не открывать позиции за столько минут до него)")
     exit_long_ds: Optional[float] = Field(None, ge=-10, le=10, description="закрыть ЛОНГ, когда в новом отчёте DS (Scalp) не выше этого значения; пусто — не закрывать по DS. Не зависит от порога входа")
     exit_short_ds: Optional[float] = Field(None, ge=-10, le=10, description="закрыть ШОРТ, когда в новом отчёте DS (Scalp) не ниже этого значения; пусто — не закрывать по DS. Не зависит от порога входа")
-    entry_mode: Optional[Literal["deep", "coin_index", "deep_coin", "dual_source"]] = Field(None, description="режим входа: deep — по порогам Deep Local/Scalp/Global (как обычно); coin_index — только ЛОНГ по выбранной монете в отчётах, где она есть в блоке Top Coin со значением Coin Index не ниже coin_index_min (пороги Deep не проверяются); deep_coin — обычные пороги Deep (обе стороны, как в режиме deep) И Coin Index выбранной монеты не ниже coin_index_min. dual_source — пороги Deep основного источника И пороги Deep второго источника (source2) одновременно. Только для бэктеста")
+    entry_mode: Optional[Literal["deep", "coin_index", "deep_coin", "dual_source", "tradfi"]] = Field(None, description="режим входа: deep — по порогам Deep Local/Scalp/Global (как обычно); coin_index — только ЛОНГ по выбранной монете в отчётах, где она есть в блоке Top Coin со значением Coin Index не ниже coin_index_min (пороги Deep не проверяются); deep_coin — обычные пороги Deep (обе стороны, как в режиме deep) И Coin Index выбранной монеты не ниже coin_index_min. dual_source — пороги Deep основного источника И пороги Deep второго источника (source2) одновременно. Только для бэктеста. tradfi — вход по перекосу стакана на инструментах TradFi (настройки в поле tradfi, символ — tradfi:<инструмент>); только для бэктеста")
     coin_index_min: Optional[float] = Field(None, ge=-1000, le=1000, description="режимы coin_index и deep_coin: вход, когда выбранная монета есть в блоке Top Coin отчёта и её Coin Index не ниже этого значения")
     source2: Optional[str] = Field(None, max_length=40, description="режим dual_source: второй источник отчётов (id), метрики которого проверяются одновременно с основным (source)")
     src2_local_min: Optional[float] = Field(None, ge=-10, le=10, description="dual_source, ЛОНГ: Deep Local второго источника не ниже (null — не проверять)")
@@ -77,6 +134,7 @@ class BacktestParams(BaseModel):
     src2_short_scalp_max: Optional[float] = Field(None, ge=-10, le=10, description="dual_source, ШОРТ: Deep Scalp второго источника не выше (null — не проверять)")
     src2_short_global_max: Optional[float] = Field(None, ge=-10, le=10, description="dual_source, ШОРТ: Deep Global второго источника не выше (null — не проверять)")
     src2_pair_min: Optional[float] = Field(None, ge=1, le=720, description="dual_source: отчёты двух источников считаются одним моментом, если отстоят друг от друга не больше чем на столько минут; время момента — более позднее из двух")
+    tradfi: Optional[TradfiParams] = Field(None, description="режим tradfi: сигналы по стакану, серии, лимиты позиций, выходы и тренд отдельно для лонга и шорта")
     long_scalp_max: Optional[float] = Field(None, ge=-10, le=10, description="верхняя граница DS (Scalp) для входа в ЛОНГ: диапазон «scalp_min … long_scalp_max»; при DS выше лонг не открывается (экстремум); пусто — без верхней границы")
     short_scalp_min: Optional[float] = Field(None, ge=-10, le=10, description="нижняя граница DS (Scalp) для входа в ШОРТ: диапазон «short_scalp_min … short_scalp_max»; при DS ниже шорт не открывается (экстремум); пусто — без нижней границы")
     exit_long_ds_max: Optional[float] = Field(None, ge=-10, le=10, description="закрыть ЛОНГ, когда в новом отчёте DS (Scalp) не ниже этого значения («экстремум» сверху); пусто — не закрывать. Не зависит от порога входа")

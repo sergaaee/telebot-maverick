@@ -25,7 +25,6 @@ MAX_ENTRY_LAG = 300      # сек: на столько минутная свеч
 TREND_PERIODS = [10, 20, 50, 100, 200]
 TREND_FRAMES = ["1h", "4h", "1d", "1w", "1M"]
 FRAME_SECONDS = {"1h": 3600, "4h": 14400, "1d": 86400, "1w": 7 * 86400, "1M": 31 * 86400}
-SYMBOL_PREFIX = "tradfi:"   # символ режима в интерфейсе и в /api/candles: «tradfi:gold»
 INFO_TTL = 5.0              # сек: справочник инструментов не перечитывается чаще
 
 
@@ -33,15 +32,6 @@ def depth_label(value):
     """Глубина, % -> подпись, как в наборах: 1.5 -> «1.5», 3.0 -> «3»."""
     value = float(value)
     return str(int(value)) if value.is_integer() else repr(value)
-
-
-def symbol_of(name):
-    return SYMBOL_PREFIX + name
-
-
-def instrument_of(symbol):
-    """«tradfi:gold» -> «gold»; None, если это не символ режима TradFi."""
-    return symbol[len(SYMBOL_PREFIX):] if isinstance(symbol, str) and symbol.startswith(SYMBOL_PREFIX) else None
 
 
 def ema(closes, period):
@@ -114,18 +104,24 @@ class TradfiStore:
 
     # ---------- соединение и справочник ----------
     def _con(self):
-        con = sqlite3.connect(str(self.path), timeout=30, check_same_thread=False)
-        con.execute("PRAGMA query_only = ON")
+        """Соединение только для чтения. Файла нет — FileNotFoundError (sqlite3.connect создал бы пустой файл), в файле нет таблиц режима — тоже."""
+        if not self.path.is_file():
+            raise FileNotFoundError(f"Нет базы TradFi: {self.path}")
+        con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=rw", uri=True, timeout=30, check_same_thread=False)
+        try:
+            con.execute("PRAGMA query_only = ON")
+            con.execute("SELECT 1 FROM meta LIMIT 1")
+        except sqlite3.Error:
+            con.close()
+            raise FileNotFoundError(f"Файл {self.path} не похож на базу TradFi (marketdata.db из tradfi_smart)") from None
         return con
 
     def available(self):
         """Есть ли база с таблицами режима. Без неё режим выключен."""
         try:
-            if not self.path.is_file():
-                return False
             with self._con() as con:
                 return con.execute("SELECT value FROM meta WHERE name = 'schema_version'").fetchone() is not None
-        except sqlite3.Error:
+        except (FileNotFoundError, sqlite3.Error):
             return False
 
     def _meta(self, con, name):
@@ -152,16 +148,19 @@ class TradfiStore:
                     found.append({"id": name, "coin": coin, "max_leverage": leverage, "fee": fee, "launch": launch, "candles_since": candles_since,
                                   "book_since": book_since, "depths": [depth_label(d) for d in json.loads(depths)], "sources": sources,
                                   "intervals": intervals, "ready": bool(sources and "1m" in intervals), "first_ts": first, "last_ts": last})
-        except sqlite3.Error:
+        except (FileNotFoundError, sqlite3.Error):
             found = []
         with self._lock:
             self._info = (time.time(), found)
         return found
 
     def info(self, name):
-        for item in self.instruments():
+        items = self.instruments()
+        for item in items:
             if item["id"] == name:
                 return item
+        if not items and not self.available():
+            raise FileNotFoundError(f"Нет базы TradFi: {self.path}")
         raise KeyError(f"Неизвестный инструмент '{name}'. Доступны: {', '.join(i['id'] for i in self.instruments()) or 'нет данных'}")
 
     def default_source(self, name):
@@ -225,6 +224,7 @@ class TradfiStore:
     def window(self, name, start_ms, end_ms, max_bars, tf=None):
         """Свечи графика в [start_ms, end_ms] — как DataStore.window: без tf таймфрейм подбирается так, чтобы баров было не больше max_bars;
         с tf (сек) свечи агрегируются до него. Возвращает (tf, [[время сек, o, h, l, c]], обрезано ли)."""
+        self.info(name)                                             # неизвестный инструмент — KeyError (в API 422)
         m = self.minutes(name)
         if not len(m):
             raise FileNotFoundError(f"В базе нет минутных свечей {name}")

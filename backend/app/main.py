@@ -13,7 +13,8 @@ from .auth import COOKIE, LoginLimiter, make_dependency
 from .config import Settings, load_settings
 from .db import Database, DbError
 from .core import backtest
-from .data import DataStore
+from .data import UI_TIMEFRAMES, DataStore
+from .tradfi.schema import symbol_of
 from .candle_sync import CandleSync
 from .history_sync import HistorySync
 from .jobs import JobManager
@@ -139,7 +140,32 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
                 tfs[sym] = []
         return {"defaults": s.defaults, "timeframes": tfs, "exchange": s.exchange, "symbols": store.symbols(),
                 "user_symbols": store.user_symbols(), "symbol": s.symbol, "tf": s.candle_tf, "max_bars": s.max_bars,
-                "data": store.info()}
+                "data": store.info(), "tradfi": tradfi_info()}
+
+    def tradfi_info():
+        """Режим «TradFi»: включён, только если есть база marketdata.db (TRADFI_DB); инструменты и данные стакана — оттуда."""
+        t = store.tradfi
+        if not t.available():
+            return {"available": False, "instruments": [], "reason": "Нет базы TradFi: скопируйте marketdata.db на сервер и укажите путь в TRADFI_DB (backend/.env)"}
+        return {"available": True, "reason": None, "instruments": [
+            {**i, "symbol": symbol_of(i["id"]), "label": i["id"].upper(), "default_source": t.default_source(i["id"]),
+             "timeframes": [x for x in UI_TIMEFRAMES]} for i in t.instruments() if i["ready"]]}
+
+    @app.get("/api/tradfi/instruments")
+    def tradfi_instruments():
+        return tradfi_info()
+
+    @app.get("/api/tradfi/status")
+    def tradfi_status(instrument: str = Query(..., description="например gold")):
+        """Версия данных инструмента и до какого момента дошли свечи и стакан: по версии страница понимает, что пора пересчитать."""
+        t = store.tradfi
+        if not t.available():
+            raise HTTPException(404, "Нет базы TradFi")
+        try:
+            t.info(instrument)
+        except KeyError as e:
+            raise HTTPException(422, str(e.args[0]))
+        return {"instrument": instrument, "version": t.version(instrument), **t.status(instrument)}
 
     # ---------------- вход, выход, профиль ----------------
     def public_user(u):
@@ -355,7 +381,8 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
                     "title": c["name"], "baseline": c["baseline"], "alerts": c["alerts"], "tf": c["tf"], "catchup": c["catchup"], "pending_entry": db.get_pending(c["id"]),
                     "ex": c["ex"], "pending_entries": {r["exchange"]: r for r in db.pending_of(c["id"])}} for c in db.list_configs(uid)]
         if body.get("runs"):                                      # сохранённые прогоны пользователя — тоже в мониторинг (без автомода)
-            entries += [evaluate_entry(store, s.defaults, f"Прогон: {r['name']}", None, r["params"], None, False, available_fn) for r in db.list_runs(uid)]
+            entries += [evaluate_entry(store, s.defaults, f"Прогон: {r['name']}", None, r["params"], None, False, available_fn) for r in db.list_runs(uid)
+                        if r["params"].get("entry_mode") != "tradfi"]       # режим TradFi только в бэктесте
         ads = _adapters(request, db)
         return {"entries": entries, "log": db.list_auto_log(uid, 50), "exchange": ads["hyperliquid"].describe(), "bot": watchdog.bot_status(db),
                 "account": manage_mod.account_quick(ads["hyperliquid"], uid),

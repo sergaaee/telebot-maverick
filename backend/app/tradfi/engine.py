@@ -430,12 +430,12 @@ class Fill:
 
 class Trade:
     __slots__ = ("side", "entry_index", "entry", "takes", "stop", "liquidation", "fills", "exit_index", "ambiguous",
-                 "margin", "size", "locked", "settled", "pnl")
+                 "margin", "size", "locked", "settled", "pnl", "cash")
 
     def __init__(self, side, entry_index, entry, takes, stop, liquidation, fills, exit_index, ambiguous):
         self.side, self.entry_index, self.entry, self.takes, self.stop = side, entry_index, entry, takes, stop
         self.liquidation, self.fills, self.exit_index, self.ambiguous = liquidation, fills, exit_index, ambiguous
-        self.margin = self.size = self.locked = self.pnl = None
+        self.margin = self.size = self.locked = self.pnl = self.cash = None     # cash — счёт (закрытые результаты) на момент входа
         self.settled = 0
 
 
@@ -575,7 +575,7 @@ def simulate(m, entries, params):
         weekend_at = weekend_close_index(end, index) if weekend.get("close") else INF
         trade = run_trade(m, index, side, exit_["takes"], exit_["stop"], liquidation_move(side, leverage, maintenance),
                           exit_["breakeven"], close_at, weekend_at)
-        trade.margin, trade.size, trade.locked = margin, margin * leverage, margin
+        trade.margin, trade.size, trade.locked, trade.cash = margin, margin * leverage, margin, cash
         for fill in trade.fills:
             fill.pnl = fill_pnl(trade, fill, fee)
         # итог сделки известен, только когда позиция закрыта целиком
@@ -711,10 +711,11 @@ class Computation:
         return self.params is not None and self.scanner is not None and bool(self.scanner.active)
 
 
-def compute(saved, snapshots, depths, trend_meta, m, max_leverage, default_source, fee=None):
+def compute(saved, snapshots, depths, trend_meta, m, max_leverage, default_source, fee=None, rows=tuple(name for name, _ in ROWS)):
     """Расчёт набора настроек saved (в виде набора tradfi_smart) по снимкам стакана и минутным свечам m.
 
     fee — переопределяет комиссию набора (% от объёма за вход и выход вместе); None — как в наборе.
+    rows — какие строки считать: long / short (отдельные симуляции, как в дашборде) и total (обе стороны с общего депозита); бэктесту Maverick нужна только total.
     """
     out = Computation()
     settings = out.settings = normalize_strategy(saved, default_source)
@@ -745,5 +746,7 @@ def compute(saved, snapshots, depths, trend_meta, m, max_leverage, default_sourc
     # обратный сигнал закрывает позицию во всех строках, поэтому берётся из входов обеих сторон
     out.reversals = reversal_minutes(out.entries) if out.params["reverse"] else None
     for name, sides in ROWS:
+        if name not in rows:
+            continue
         out.rows[name] = simulate(m, [e for e in out.entries if e[1] in sides], {**out.params, "reversals": out.reversals})
     return out

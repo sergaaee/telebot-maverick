@@ -86,6 +86,8 @@ def compact(view):
 
 def cached_result(store, defaults, params, available_fn=None):
     """Результат расчёта стратегии с краткой (TTL) памятью: страница мониторинга, портфель и бот не считают одно и то же дважды подряд."""
+    if params.get("entry_mode") == "tradfi":
+        raise ParamError("Режим «TradFi» работает только в бэктесте: мониторинга, сигналов и автоторговли для него нет")
     key = json.dumps(params, sort_keys=True, default=str)
     now = time.monotonic()
     with _lock:
