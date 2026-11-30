@@ -1,0 +1,749 @@
+"""Движок режима TradFi: порт dashboard/static/{strategy,backtest}.js из tradfi_smart на Python.
+
+Правила те же, что в дашборде tradfi_smart, чтобы наборы настроек давали те же сделки (сверка с JS-эталоном — tests/test_tradfi_engine.py):
+  * «стрелка» — снимок стакана, на котором выполнено хотя бы одно правило сигнала цвета up (лонг) или down (шорт);
+    условия внутри правила связаны «и», правила — «или»; фильтр тренда и серия «отчётов подряд» (streakUp / streakDown, режимы each / once)
+    решают, даёт ли стрелка вход;
+  * вход — по закрытию минутной свечи, которая закрылась в момент снимка (не дальше MAX_ENTRY_LAG секунд до него);
+  * выход: до трёх тейков с долями, стоп, перенос стопа в безубыток после первого тейка, ликвидация изолированной маржи,
+    закрытие по обратному сигналу и перед выходными. Внутри свечи стоп проверяется раньше тейков, неясный порядок — худший исход;
+  * все сделки идут с одного депозита (доля от депозита или от текущего счёта при сложном проценте), лимиты позиций по сторонам.
+
+Комиссия fee — % от объёма сделки за вход и выход вместе (как в tradfi_smart). Сервис Maverick хранит комиссию за сторону:
+fee = 200 * комиссия_за_сторону (в долях), см. service.fee_percent.
+
+Ключи настроек (streakUp, streakDown, streakMode, takeCount …) оставлены прежними, чтобы наборы tradfi_smart загружались как есть.
+Свечи — колонки секунд Unix: end (закрытие), o, h, l, c (объект Minutes из store.py или любой с такими полями).
+"""
+import copy
+import math
+import re
+from bisect import bisect_left, bisect_right
+
+from .week import is_weekend, next_weekend_start
+
+BOOK_STEP = 1800            # сек между соседними снимками стакана
+MAX_ENTRY_LAG = 300         # сек: на столько минутная свеча входа может отстоять от момента сигнала
+SIDE_SIGN = {"long": 1, "short": -1}
+COLOR_SIDE = {"up": "long", "down": "short"}
+SIGN_SIDE = {1: "long", -1: "short"}
+TAKE_FIELDS = ["take", "take2", "take3"]
+FRAME_NAMES = {"1h": "1h", "4h": "4h", "1d": "1d", "1w": "1w", "1M": "1 мес"}
+SOURCES = ("snapshot", "average", "l4")
+DAY = 86400
+YEAR_DAYS = 365             # контракт торгуется без выходных
+INF = math.inf
+NAN = math.nan
+
+DEFAULT_EXIT = {
+    "takeCount": "1", "take": "1", "take2": "2", "take3": "3", "stop": "1", "breakeven": False,
+    "shares": {"1": ["100"], "2": ["50", "50"], "3": ["40", "30", "30"]},       # доли позиции для каждого числа тейков
+}
+DEFAULT_TRADE = {
+    "fee": "0", "maxLong": "1", "maxShort": "1", "reverse": False, "weekendNoEntry": False, "weekendClose": False,
+    "deposit": "10000", "share": "10", "leverage": "1", "compound": False,
+    "streakUp": "1", "streakDown": "1", "streakMode": "each",
+}
+# фильтр тренда: пока не отмечены и период, и таймфрейм, он не действует
+DEFAULT_TREND = {
+    "long": {"direction": "above", "periods": [], "frames": []},
+    "short": {"direction": "below", "periods": [], "frames": []},
+}
+DEFAULT_SIGNALS = [
+    {"color": "up", "on": True, "conditions": [{"depth": "3", "op": ">", "value": "2"}, {"depth": "5", "op": ">", "value": "1.8"}]},
+    {"color": "down", "on": True, "conditions": [{"depth": "5", "op": "<=", "value": "0.9"}]},
+]
+OPERATORS = {
+    ">": (">", lambda v, t: v > t),
+    ">=": ("≥", lambda v, t: v >= t),
+    "<": ("<", lambda v, t: v < t),
+    "<=": ("≤", lambda v, t: v <= t),
+}
+EMPTY_TRADE = {"fee": 0.0, "maxLong": INF, "maxShort": INF}     # что значит пустое поле
+
+
+def fmt(value):
+    """Число как в правилах сигналов: 3.0 -> «3», 0.9 -> «0.9»."""
+    return str(int(value)) if isinstance(value, (int, float)) and math.isfinite(value) and float(value).is_integer() else str(value)
+
+
+def _is_int(value):
+    return isinstance(value, (int, float)) and math.isfinite(value) and value == int(value)
+
+
+def trade_rules(max_leverage):
+    """Допустимые значения полей сделки; пустая комиссия означает 0."""
+    return {
+        "fee": lambda v: v is not None and v >= 0,
+        "deposit": lambda v: v is not None and v > 0,
+        "share": lambda v: v is not None and 0 < v <= 100,
+        "leverage": lambda v: v is not None and 1 <= v <= max_leverage,
+        "streakUp": lambda v: _is_int(v) and v >= 1,
+        "streakDown": lambda v: _is_int(v) and v >= 1,
+        "maxLong": lambda v: v is not None and (v == INF or (_is_int(v) and v >= 1)),
+        "maxShort": lambda v: v is not None and (v == INF or (_is_int(v) and v >= 1)),
+    }
+
+
+def maintenance_for(max_leverage):
+    """Поддерживающая маржа: половина начальной при максимальном плече инструмента."""
+    return 1 / (2 * max_leverage)
+
+
+# ---------- настройки ----------
+def parse_value(text):
+    """None — поле пустое, NaN — в нём не число."""
+    clean = re.sub(r"\s", "", "" if text is None else str(text)).replace(",", ".", 1)
+    if not clean:
+        return None
+    if "_" in clean:            # float() принимает «1_0», в JS это не число
+        return NAN
+    try:
+        value = float(clean)
+    except ValueError:
+        return NAN
+    return value if math.isfinite(value) and value >= 0 else NAN
+
+
+def _from_thresholds(saved):
+    """Пороги прежней версии панели (по два поля на глубину) превращаются в сигналы."""
+    thresholds, mode = saved["thresholds"], saved.get("mode")
+    signals = []
+    for color, key, op in (("up", "hi", ">="), ("down", "lo", "<=")):
+        found = [(depth, t) for depth, t in thresholds.items() if isinstance(t, dict) and str(t.get(key) or "").strip()]
+
+        def number(item):
+            try:
+                return float(item[0])
+            except ValueError:
+                return 0.0
+        found.sort(key=number)
+        conditions = [{"depth": depth, "op": op, "value": t[key]} for depth, t in found]
+        groups = [conditions] if mode == "all" else [[c] for c in conditions]
+        signals.extend({"color": color, "on": True, "conditions": group} for group in groups if group)
+    return signals
+
+
+def normalize_strategy(saved, default_source):
+    """Настройки расчёта (из интерфейса или сохранённого набора, в том числе старого вида) в нынешнем виде. default_source — стакан для старых наборов."""
+    saved = saved or {}
+    if isinstance(saved.get("signals"), list):
+        signals = saved["signals"]
+    elif isinstance(saved.get("thresholds"), dict):
+        signals = _from_thresholds(saved)
+    else:
+        signals = copy.deepcopy(DEFAULT_SIGNALS)
+    saved_trade = saved.get("trade") if isinstance(saved.get("trade"), dict) else None
+    trade = {**DEFAULT_TRADE, **(saved_trade or {})}
+    # прежняя галочка «одна позиция в сторону» стала лимитом: стояла — 1, снята — без ограничения
+    if saved_trade is not None and "single" in saved_trade and "maxLong" not in saved_trade:
+        trade["maxLong"] = trade["maxShort"] = "1" if saved_trade["single"] else ""
+    trade.pop("single", None)
+    # у каждой стороны свой выход; общие настройки прежней версии достаются обеим
+    exits = {}
+    for side in SIDE_SIGN:
+        stored = ((saved_trade or {}).get("exits") or {}).get(side)
+        if stored is None:
+            stored = saved_trade or {}
+        own = {key: stored[key] for key in DEFAULT_EXIT if key in stored}
+        exits[side] = copy.deepcopy({**DEFAULT_EXIT, **own})
+    trade["exits"] = exits
+    saved_trend = saved.get("trend") if isinstance(saved.get("trend"), dict) else {}
+    trend = {side: copy.deepcopy({**value, **(saved_trend.get(side) or {})}) for side, value in DEFAULT_TREND.items()}
+    return {
+        "signals": signals, "trade": trade, "trend": trend,
+        "incomplete": bool(saved.get("incomplete")),
+        "source": saved["source"] if saved.get("source") in SOURCES else default_source,
+    }
+
+
+# ---------- стрелки ----------
+class Rule:
+    """Сигнал: условия по глубинам стакана. state — почему он не работает (None, если работает)."""
+    __slots__ = ("number", "color", "conditions", "state", "matches")
+
+    def __init__(self, number, color, conditions, state):
+        self.number, self.color, self.conditions, self.state, self.matches = number, color, conditions, state, 0
+
+
+def _compile(signal, number, depths):
+    conditions = []
+    for c in signal.get("conditions") or []:
+        depth = str(c.get("depth"))
+        target = parse_value(c.get("value"))
+        op = c.get("op")
+        if target is not None and depth in depths and op in OPERATORS:
+            conditions.append((depths.index(depth), op, target, depth))
+    # с ошибкой в одном из условий сигнал не работает: без этого условия он стал бы шире задуманного
+    if not signal.get("on"):
+        state = "выключен"
+    elif any(math.isnan(c[2]) for c in conditions):
+        state = "ошибка в значении"
+    elif not conditions:
+        state = "нет значений"
+    else:
+        state = None
+    return Rule(number, signal.get("color"), conditions, state)
+
+
+def _check(rule, snapshot, incomplete):
+    """True / False; None — решить нельзя, нужные данные стакана неполные."""
+    unknown = False
+    for index, op, target, _ in rule.conditions:
+        value = snapshot.ratios[index]
+        if value is None or (not snapshot.ok[index] and not incomplete):
+            unknown = True
+        elif not OPERATORS[op][1](value, target):
+            return False
+    return None if unknown else True
+
+
+def describe_rule(rule):
+    return " и ".join(f"{depth} % {OPERATORS[op][0]} {fmt(target)}" for _, op, target, depth in rule.conditions)
+
+
+def _trend_combos(own, meta):
+    """Отмеченные сочетания «таймфрейм × период» стороны: (таймфрейм, период, номер отметки в снимке)."""
+    frames, periods = meta["frames"], meta["periods"]
+    return [(frame, period, f * len(periods) + p)
+            for f, frame in enumerate(frames) for p, period in enumerate(periods)
+            if frame in own["frames"] and period in own["periods"]]
+
+
+def _trend_block(snapshot, direction, combos):
+    """None — снимок прошёл фильтр; иначе сочетания, где цена по другую сторону EMA (against) или EMA ещё нет (unknown)."""
+    wanted = 1 if direction == "above" else -1
+    failed = [c for c in combos if snapshot.trend[c[2]] != wanted]
+    if not failed:
+        return None
+
+    def name(c):
+        return f"EMA {c[1]} ({FRAME_NAMES[c[0]]})"
+    return {"against": [name(c) for c in failed if snapshot.trend[c[2]] != 0],
+            "unknown": [name(c) for c in failed if snapshot.trend[c[2]] == 0]}
+
+
+class Scanner:
+    """Идёт по снимкам стакана по порядку и решает, какие на них стрелки и дают ли они вход.
+
+    settings — после normalize_strategy, depths (подписи) и trend (frames, periods) — из данных базы, rules — trade_rules.
+    """
+
+    def __init__(self, settings, depths, trend, rules):
+        self.settings = settings
+        self.signals = [_compile(signal, i + 1, depths) for i, signal in enumerate(settings["signals"])]
+        self.active = [rule for rule in self.signals if not rule.state]
+        self.once = settings["trade"].get("streakMode") == "once"
+        self.required = {}      # сколько стрелок подряд нужно для входа; None — поле заполнено неверно
+        for color, name in (("up", "streakUp"), ("down", "streakDown")):
+            value = parse_value(settings["trade"].get(name))
+            self.required[color] = value if rules[name](value) else None
+        self.combos = {"up": _trend_combos(settings["trend"]["long"], trend), "down": _trend_combos(settings["trend"]["short"], trend)}
+        self.run = {"up": 0, "down": 0}         # стрелок подряд к текущему снимку
+        self.previous_time = None
+
+    def _arrow(self, snapshot, color, before):
+        """Стрелка цвета color на снимке, до которого подряд было before таких же."""
+        combos = self.combos[color]
+        blocked = _trend_block(snapshot, self.settings["trend"][COLOR_SIDE[color]]["direction"], combos) if combos else None
+        length = 0 if blocked else before + 1      # отфильтрованная стрелка не сигнал: серию она прерывает
+        need = self.required[color]
+        entry = (not blocked) and need is not None and (length == need if self.once else length >= need)
+        return {"trend": blocked, "length": length, "need": need, "entry": entry}
+
+    def next(self, snapshot):
+        """Следующий снимок: {hits, unknown, arrows: {up?, down?: {trend, length, need, entry}}}."""
+        hits = []
+        unknown = False
+        incomplete = self.settings["incomplete"]
+        for rule in self.active:
+            result = _check(rule, snapshot, incomplete)
+            if result:
+                hits.append(rule)
+                rule.matches += 1
+            elif result is None:
+                unknown = True
+        # пропущенный снимок прерывает серию так же, как снимок без стрелки
+        if self.previous_time is None or snapshot.time - self.previous_time > BOOK_STEP:
+            self.run["up"] = self.run["down"] = 0
+        self.previous_time = snapshot.time
+        arrows = {}
+        for color in ("up", "down"):
+            if not any(rule.color == color for rule in hits):
+                self.run[color] = 0
+                continue
+            arrows[color] = self._arrow(snapshot, color, self.run[color])
+            self.run[color] = arrows[color]["length"]
+        return {"hits": hits, "unknown": unknown, "arrows": arrows}
+
+    def peek(self, snapshot):
+        """Чем стали бы стрелки незаконченной получасовки: [{color, rules, trend, length, need, entry}]; серию не двигает."""
+        found = []
+        for color in ("up", "down"):
+            hits = [rule for rule in self.active if rule.color == color and _check(rule, snapshot, self.settings["incomplete"])]
+            if not hits:
+                continue
+            before = self.run[color] if self.previous_time is not None and snapshot.time - self.previous_time <= BOOK_STEP else 0
+            found.append({"color": color, "rules": hits, **self._arrow(snapshot, color, before)})
+        return found
+
+
+# ---------- входы ----------
+def first_ending_at(end, moment):
+    """Номер первой свечи, закрывшейся не раньше moment."""
+    return bisect_left(end, moment)
+
+
+def entry_minute(end, moment):
+    """Номер минутной свечи входа: закрывшейся в момент moment или чуть раньше; -1, если такой нет."""
+    i = bisect_left(end, moment)
+    if i >= len(end) or end[i] != moment:
+        i -= 1
+    return i if i >= 0 and moment - end[i] <= MAX_ENTRY_LAG else -1
+
+
+def minute_entries(book, arrows_at, end):
+    """Входы по минутным свечам из стрелок, дающих вход. arrows_at(снимок) — arrows этого снимка.
+
+    Возвращает (entries [(index, side)] по возрастанию, time_of {(index, side): время снимка}, missing — входов без минутной свечи).
+    """
+    entries = []
+    time_of = {}
+    missing = 0
+    for snapshot in book:
+        for color in ("up", "down"):
+            arrow = arrows_at(snapshot).get(color)
+            if not arrow or not arrow["entry"]:
+                continue
+            side = SIDE_SIGN[COLOR_SIDE[color]]
+            index = entry_minute(end, snapshot.time)
+            if index < 0:
+                missing += 1
+            else:
+                entries.append((index, side))
+                time_of[(index, side)] = snapshot.time
+    return entries, time_of, missing
+
+
+# ---------- параметры сделки ----------
+def _total(values):
+    """Сумма слева направо, как reduce в JS (sum() в Python 3.12+ складывает дроби иначе — результаты расходились бы в последних разрядах)."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total
+
+
+def _positive(value):
+    return value is not None and value > 0
+
+
+def parse_exit(exit_):
+    """Выход одной стороны из полей: {levels, shares, stop, problem, value}; value = {takes, stop, breakeven} или None, если поля заполнены неверно."""
+    count = parse_value(exit_.get("takeCount"))
+    n = int(count) if count is not None and _is_int(count) and 1 <= count <= 3 else 0
+    if not n:
+        return {"levels": [], "shares": [], "stop": None, "problem": "Число тейков — от 1 до 3.", "value": None}
+    levels = [parse_value(exit_.get(name)) for name in TAKE_FIELDS[:n]]
+    shares = [parse_value(v) for v in (exit_.get("shares") or {}).get(str(n), [])]
+    stop = parse_value(exit_.get("stop"))
+    if len(shares) != n or not all(_positive(v) for v in levels + shares):
+        problem = "Уровень и доля каждого тейка должны быть числами больше нуля."
+    elif any(level <= levels[i - 1] for i, level in enumerate(levels) if i > 0):
+        problem = "Каждый следующий тейк должен быть дальше предыдущего."
+    elif abs(_total(shares) - 100) > 0.01:
+        problem = f"Доли тейков в сумме {fmt(_total(shares)).replace('.', ',')} %, нужно 100 %."
+    elif not _positive(stop):
+        problem = "Стоп-лосс должен быть больше нуля."
+    else:
+        problem = ""
+    value = None if problem else {
+        "takes": [{"pct": pct, "share": shares[i] / 100} for i, pct in enumerate(levels)],
+        "stop": stop, "breakeven": bool(exit_.get("breakeven")) and n > 1}
+    return {"levels": levels, "shares": shares, "stop": stop, "problem": problem, "value": value}
+
+
+def parse_trade(trade, rules):
+    """Числовые поля сделки; None там, где поле не заполнено или заполнено неверно."""
+    out = {}
+    for name, valid in rules.items():
+        value = parse_value(trade.get(name))
+        if value is None:
+            value = EMPTY_TRADE.get(name)
+        out[name] = value if value is not None and valid(value) else None
+    return out
+
+
+def simulation_params(trade, values, exits, max_leverage):
+    """Параметры для simulate из полей сделки: values — parse_trade, exits {long, short} — value из parse_exit. None, если что-то заполнено неверно."""
+    if any(v is None for v in exits.values()) or any(v is None for v in values.values()):
+        return None
+    return {
+        **values,
+        "exits": {SIDE_SIGN[side]: exit_ for side, exit_ in exits.items()},
+        "limits": {1: values["maxLong"], -1: values["maxShort"]},
+        "reverse": bool(trade.get("reverse")), "compound": bool(trade.get("compound")), "maintenance": maintenance_for(max_leverage),
+        "weekend": {"noEntry": bool(trade.get("weekendNoEntry")), "close": bool(trade.get("weekendClose"))},
+    }
+
+
+# ---------- сделки ----------
+def _reached(price, level, direction):
+    """price уже на уровне или за ним в сторону direction (+1 вверх, -1 вниз)."""
+    return direction * (price - level) >= 0
+
+
+def liquidation_move(side, leverage, maintenance):
+    """На сколько процентов цена должна пойти против позиции side до ликвидации (изолированная маржа Hyperliquid)."""
+    return (100 * (1 / leverage - maintenance)) / (1 - side * maintenance)
+
+
+def reversal_minutes(entries):
+    """Разворотные сигналы из входов [(index, side)]: для каждой стороны позиции минуты (по возрастанию), на закрытии которых пришёл вход в обратную сторону.
+
+    Минута, где входы есть сразу в обе стороны, направления не задаёт и ничего не закрывает.
+    """
+    found = {}
+    for index, side in entries:
+        found.setdefault(index, set()).add(side)
+    closes = {1: [], -1: []}
+    for index in sorted(found):
+        sides = found[index]
+        if len(sides) == 1:
+            closes[-1 if 1 in sides else 1].append(index)
+    return closes
+
+
+def _first_after(sorted_list, value):
+    """Первое число отсортированного списка, большее value; INF, если такого нет."""
+    i = bisect_right(sorted_list, value)
+    return sorted_list[i] if i < len(sorted_list) else INF
+
+
+class Fill:
+    """Исполнение: свеча, цена, доля позиции, причина take|stop|breakeven|liquidation|reverse|weekend, номер тейка, результат $."""
+    __slots__ = ("index", "price", "share", "reason", "take", "pnl")
+
+    def __init__(self, index, price, share, reason, take=None):
+        self.index, self.price, self.share, self.reason, self.take, self.pnl = index, price, share, reason, take, None
+
+
+class Trade:
+    __slots__ = ("side", "entry_index", "entry", "takes", "stop", "liquidation", "fills", "exit_index", "ambiguous",
+                 "margin", "size", "locked", "settled", "pnl")
+
+    def __init__(self, side, entry_index, entry, takes, stop, liquidation, fills, exit_index, ambiguous):
+        self.side, self.entry_index, self.entry, self.takes, self.stop = side, entry_index, entry, takes, stop
+        self.liquidation, self.fills, self.exit_index, self.ambiguous = liquidation, fills, exit_index, ambiguous
+        self.margin = self.size = self.locked = self.pnl = None
+        self.settled = 0
+
+
+def fill_pnl(trade, fill, fee):
+    """Результат исполнения fill сделки (side, entry, margin, size), $: комиссия fee % берётся с объёма, потерять больше изолированной маржи нельзя."""
+    move = ((trade.side * (fill.price - trade.entry)) / trade.entry) * 100 - fee      # % за вычетом комиссии
+    stake = trade.margin * fill.share
+    return -stake if fill.reason == "liquidation" else max((trade.size * fill.share * move) / 100, -stake)
+
+
+def weekend_close_index(end, index):
+    """Свеча, на закрытии которой позиция, открытая на свече index, закрывается перед выходными: первая, закрывшаяся не раньше их начала; len(end), если данные до него ещё не дошли."""
+    return first_ending_at(end, next_weekend_start(end[index]))
+
+
+def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, breakeven=False, close_at=INF, weekend_at=INF):
+    """Сделка side (+1 лонг, -1 шорт), открытая по закрытию свечи entry_index.
+
+    targets — тейки по возрастанию [{pct, share}] (сумма share равна 1); breakeven: после первого тейка стоп переносится на цену входа;
+    close_at / weekend_at — свеча разворотного сигнала / закрытия перед выходными: что не закрылось раньше, закрывается по её закрытию.
+    Если порядок цен внутри свечи неизвестен, засчитывается неблагоприятный исход (ambiguous).
+    """
+    opens, highs, lows, closes = m.o, m.h, m.l, m.c
+    entry = closes[entry_index]
+
+    def level(pct):                  # уровень на pct % против позиции
+        return entry * (1 - (side * pct) / 100)
+
+    takes = [level(-t["pct"]) for t in targets]
+    liquidation = level(liquidation_pct) if math.isfinite(liquidation_pct) else None
+    state = {"protection": level(min(stop_pct, liquidation_pct)), "breakeven": False, "remaining": 1.0, "next": 0}
+    ambiguous = False
+    fills = []
+    last_at = min(close_at, weekend_at)          # дольше этой свечи позиция не держится
+    count = len(targets)
+
+    def take_profit(index, price):
+        n = state["next"]
+        share = state["remaining"] if n == count - 1 else targets[n]["share"]
+        fills.append(Fill(index, price, share, "take", n + 1))
+        state["remaining"] -= share
+        state["next"] = n + 1
+        if breakeven and state["next"] == 1:
+            state["protection"] = entry
+            state["breakeven"] = True
+
+    def close_rest(index, price):
+        liquidated = liquidation is not None and _reached(price, liquidation, -side)
+        reason = "liquidation" if liquidated else "breakeven" if state["breakeven"] else "stop"
+        fills.append(Fill(index, price, state["remaining"], reason))
+        state["remaining"] = 0
+
+    i = entry_index + 1
+    total = len(closes)
+    while i < total and state["remaining"] > 0:
+        open_, high, low, close = opens[i], highs[i], lows[i], closes[i]
+        worst, best = (low, high) if side > 0 else (high, low)
+        # разрыв: свеча открылась уже за уровнем, исполнение по цене открытия
+        if _reached(open_, state["protection"], -side):
+            close_rest(i, open_)
+            break
+        while state["next"] < count and _reached(open_, takes[state["next"]], side):
+            take_profit(i, open_)
+        if state["remaining"] <= 0:
+            break
+        if _reached(worst, state["protection"], -side):
+            if _reached(best, takes[state["next"]], side):
+                ambiguous = True
+            close_rest(i, state["protection"])
+            break
+        was_at_breakeven = state["breakeven"]
+        while state["next"] < count and _reached(best, takes[state["next"]], side):
+            take_profit(i, takes[state["next"]])
+        # безубыток включился внутри этой свечи: не вернулась ли цена ко входу уже после тейка
+        if not was_at_breakeven and state["breakeven"] and state["remaining"] > 0:
+            closed_back = _reached(close, entry, -side)
+            # экстремум против позиции в самом открытии был раньше тейка
+            if closed_back or (worst != open_ and _reached(worst, entry, -side)):
+                if not closed_back:
+                    ambiguous = True
+                close_rest(i, entry)
+        # сигнал приходит на закрытии свечи: тейки и стоп внутри неё успевают сработать раньше
+        if i == last_at and state["remaining"] > 0:
+            fills.append(Fill(i, close, state["remaining"], "weekend" if i == weekend_at else "reverse"))
+            state["remaining"] = 0
+        i += 1
+    exit_index = INF if state["remaining"] > 0 else fills[-1].index
+    return Trade(side, entry_index, entry, takes, level(stop_pct), liquidation, fills, exit_index, ambiguous)
+
+
+def simulate(m, entries, params):
+    """Сделки по входам [(index, side)] по возрастанию index (вход по закрытию свечи index) с одного депозита.
+
+    Маржа сделки — share % от начального депозита (compound: от текущего), объём — маржа * leverage; комиссия fee % берётся с объёма.
+    Частичный выход освобождает такую же часть маржи и сразу добавляет свой результат к депозиту. limits {1: n, -1: n} — сколько позиций
+    одной стороны может быть открыто сразу (INF — сколько угодно): пока лимит занят, новые сигналы этой стороны пропускаются.
+    exits {1: выход, -1: выход} — тейки, стоп и безубыток каждой стороны. params.reversals (из reversal_minutes): позиция закрывается и на
+    первом следующем обратном сигнале, даже если сделка по нему в этом расчёте не открывается. params.weekend {noEntry, close}: не открывать
+    сделки в выходные; закрывать позиции перед ними. Возвращает (trades, skipped [(side, entry_index, reason: weekend|busy|funds)]).
+    """
+    exits, fee, deposit, share = params["exits"], params["fee"], params["deposit"], params["share"]
+    leverage, compound, maintenance = params["leverage"], params["compound"], params["maintenance"]
+    limits = params["limits"]
+    reversals = params.get("reversals")
+    weekend = params.get("weekend") or {}
+    end = m.end
+    trades, skipped = [], []
+    cash = deposit                      # депозит с учётом закрытых сделок
+    open_trades = []
+    for index, side in entries:
+        alive = []
+        for trade in open_trades:
+            while trade.settled < len(trade.fills) and trade.fills[trade.settled].index <= index:
+                fill = trade.fills[trade.settled]
+                cash += fill.pnl
+                trade.locked -= trade.margin * fill.share
+                trade.settled += 1
+            if trade.exit_index > index:
+                alive.append(trade)
+        open_trades = alive
+        locked = _total(trade.locked for trade in open_trades)
+        # без сложного процента маржа от начального депозита, но не больше того, что на счёте осталось
+        margin = min(((cash if compound else deposit) * share) / 100, cash)
+        if weekend.get("noEntry") and is_weekend(end[index]):
+            reason = "weekend"
+        elif sum(1 for trade in open_trades if trade.side == side) >= limits[side]:
+            reason = "busy"
+        elif not (margin >= 0.01) or margin > cash - locked + 1e-9:
+            reason = "funds"
+        else:
+            reason = None
+        if reason:
+            skipped.append((side, index, reason))
+            continue
+        exit_ = exits[side]
+        close_at = _first_after(reversals[side], index) if reversals else INF
+        weekend_at = weekend_close_index(end, index) if weekend.get("close") else INF
+        trade = run_trade(m, index, side, exit_["takes"], exit_["stop"], liquidation_move(side, leverage, maintenance),
+                          exit_["breakeven"], close_at, weekend_at)
+        trade.margin, trade.size, trade.locked = margin, margin * leverage, margin
+        for fill in trade.fills:
+            fill.pnl = fill_pnl(trade, fill, fee)
+        # итог сделки известен, только когда позиция закрыта целиком
+        trade.pnl = None if trade.exit_index == INF else _total(fill.pnl for fill in trade.fills)
+        trades.append(trade)
+        open_trades.append(trade)
+    return trades, skipped
+
+
+# ---------- статистика (как в «Всего» дашборда; нужна для сверки с сохранёнными результатами наборов) ----------
+def _accumulate(curve, initial):
+    total = initial
+    for i, change in enumerate(curve):
+        total += change
+        curve[i] = total
+    return curve
+
+
+def equity_curve(m, trades, start, deposit):
+    """Капитал на закрытие каждой свечи начиная с start: закрытые сделки плюс переоценка открытых."""
+    closes = m.c
+    curve = [0.0] * (len(closes) - start)       # сначала изменения по свечам, потом сумма
+    for trade in trades:
+        last = trade.exit_index if trade.pnl is not None else len(closes) - 1
+        previous = realized = 0.0
+        remaining = 1.0
+        done = 0
+        fills = trade.fills
+        for i in range(trade.entry_index + 1, last + 1):
+            while done < len(fills) and fills[done].index == i:
+                realized += fills[done].pnl
+                remaining -= fills[done].share
+                done += 1
+            floating = (max((trade.size * remaining * trade.side * (closes[i] - trade.entry)) / trade.entry, -trade.margin * remaining)
+                        if remaining > 1e-9 else 0)
+            curve[max(i - start, 0)] += realized + floating - previous
+            previous = realized + floating
+    return _accumulate(curve, deposit)
+
+
+def balance_curve(m, trades, start, deposit):
+    """Депозит на закрытие каждой свечи начиная с start только по закрытым частям сделок, без переоценки открытых."""
+    curve = [0.0] * (len(m.c) - start)
+    for trade in trades:
+        for fill in trade.fills:
+            curve[max(fill.index - start, 0)] += fill.pnl
+    return _accumulate(curve, deposit)
+
+
+def max_drawdown(equity, deposit):
+    """Наибольшее падение капитала от предыдущего максимума, % (отрицательное число или 0)."""
+    peak, worst = deposit, 0.0
+    for value in equity:
+        peak = max(peak, value)
+        worst = min(worst, value / peak - 1)
+    return worst * 100
+
+
+def daily_returns(m, equity, start, deposit, compound):
+    """Доходность по дням UTC: от вчерашнего капитала (compound) или от начального депозита."""
+    end = m.end
+    returns = []
+    previous = deposit
+    last = len(equity) - 1
+    for i in range(len(equity)):
+        if i < last and (end[start + i + 1] - 1) // DAY == (end[start + i] - 1) // DAY:
+            continue
+        returns.append((equity[i] / previous - 1 if previous > 0 else 0) if compound else (equity[i] - previous) / deposit)
+        previous = equity[i]
+    return returns
+
+
+def sharpe(days):
+    """Годовой коэффициент Шарпа по дневным доходностям, безрисковая ставка 0."""
+    if not days:
+        return None
+    mean = _total(days) / len(days)
+    deviation = math.sqrt(_total((x - mean) ** 2 for x in days) / len(days))
+    return (mean / deviation) * math.sqrt(YEAR_DAYS) if deviation > 1e-12 else None
+
+
+def summarize(m, result, start, params, equity=None):
+    trades, skipped = result
+    deposit, compound = params["deposit"], params["compound"]
+    if equity is None:
+        equity = equity_curve(m, trades, start, deposit)
+    closed = [t for t in trades if t.pnl is not None]
+    wins = [t for t in closed if t.pnl > 0]
+    gain = _total(t.pnl for t in wins)
+    loss = -_total(t.pnl for t in closed if t.pnl < 0)
+    returns = daily_returns(m, equity, start, deposit, compound)
+    final = equity[-1] if equity else deposit
+    return {
+        "sharpe": sharpe(returns) if trades else None,
+        "profitFactor": gain / loss if loss > 0 else INF if gain > 0 else None,
+        "finalEquity": final,
+        "totalReturn": (final / deposit - 1) * 100,
+        "maxDrawdown": max_drawdown(equity, deposit),
+        "trades": len(closed),
+        "winRate": len(wins) / len(closed) * 100 if closed else None,
+        "open": len(trades) - len(closed),
+        "skipped": len(skipped),
+        "noFunds": sum(1 for s in skipped if s[2] == "funds"),
+        "weekendSkipped": sum(1 for s in skipped if s[2] == "weekend"),
+        "liquidations": sum(1 for t in closed if any(f.reason == "liquidation" for f in t.fills)),
+        "takeHits": [sum(1 for t in trades if any(f.take == n for f in t.fills)) for n in (1, 2, 3)],
+        "breakevenExits": sum(1 for t in closed if any(f.reason == "breakeven" for f in t.fills)),
+        "reversed": sum(1 for t in closed if any(f.reason == "reverse" for f in t.fills)),
+        "weekendClosed": sum(1 for t in closed if any(f.reason == "weekend" for f in t.fills)),
+        "ambiguous": sum(1 for t in closed if t.ambiguous),
+        "days": len(returns),
+    }
+
+
+# ---------- весь расчёт набора ----------
+ROWS = (("long", (1,)), ("short", (-1,)), ("total", (1, -1)))      # как строки таблицы дашборда: лонг, шорт, всего
+
+
+class Computation:
+    """Итог расчёта набора по данным: стрелки каждого снимка, входы, сделки по строкам long / short / total."""
+
+    def __init__(self):
+        self.settings = self.params = self.scanner = None
+        self.problems = []               # что заполнено неверно (понятным языком)
+        self.found = []                  # [(снимок, {hits, unknown, arrows})] по порядку
+        self.entries, self.time_of, self.missing = [], {}, 0
+        self.reversals = None
+        self.rows = {}                   # long / short / total -> (trades, skipped)
+        self.start = self.first_time = None
+
+    @property
+    def ok(self):
+        return self.params is not None and self.scanner is not None and bool(self.scanner.active)
+
+
+def compute(saved, snapshots, depths, trend_meta, m, max_leverage, default_source, fee=None):
+    """Расчёт набора настроек saved (в виде набора tradfi_smart) по снимкам стакана и минутным свечам m.
+
+    fee — переопределяет комиссию набора (% от объёма за вход и выход вместе); None — как в наборе.
+    """
+    out = Computation()
+    settings = out.settings = normalize_strategy(saved, default_source)
+    rules = trade_rules(max_leverage)
+    exits = {side: parse_exit(settings["trade"]["exits"][side]) for side in SIDE_SIGN}
+    values = parse_trade(settings["trade"], rules)
+    if fee is not None:
+        values["fee"] = fee if rules["fee"](fee) else None
+    labels = {"fee": "Комиссия", "deposit": "Депозит", "share": "Доля депозита на сделку", "leverage": f"Плечо (от 1 до {fmt(max_leverage)})",
+              "streakUp": "Отчётов подряд для лонга", "streakDown": "Отчётов подряд для шорта",
+              "maxLong": "Лимит позиций лонг", "maxShort": "Лимит позиций шорт"}
+    out.problems = [f"{labels[name]}: заполнено неверно." for name, value in values.items() if value is None]
+    out.problems += [f"{'Лонг' if side == 'long' else 'Шорт'}: {exit_['problem']}" for side, exit_ in exits.items() if exit_["problem"]]
+    out.params = simulation_params(settings["trade"], values, {side: e["value"] for side, e in exits.items()}, max_leverage)
+    out.scanner = scanner = Scanner(settings, depths, trend_meta, rules)
+    if not scanner.active:
+        out.problems.append("Нет действующих сигналов: включите сигнал и заполните его условия.")
+    by_time = {}
+    for snapshot in snapshots:
+        result = scanner.next(snapshot)
+        by_time[snapshot.time] = result
+        out.found.append((snapshot, result))
+    out.entries, out.time_of, out.missing = minute_entries(snapshots, lambda s: by_time[s.time]["arrows"], m.end)
+    out.first_time = next((s.time for s in snapshots if entry_minute(m.end, s.time) >= 0), None)
+    if out.params is None or out.first_time is None:
+        return out
+    out.start = entry_minute(m.end, out.first_time)
+    # обратный сигнал закрывает позицию во всех строках, поэтому берётся из входов обеих сторон
+    out.reversals = reversal_minutes(out.entries) if out.params["reverse"] else None
+    for name, sides in ROWS:
+        out.rows[name] = simulate(m, [e for e in out.entries if e[1] in sides], {**out.params, "reversals": out.reversals})
+    return out

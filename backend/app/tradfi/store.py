@@ -10,7 +10,6 @@
 а кеши сбрасываются по отметкам meta (rev:<инструмент> — изменились последние данные, rev_past:<инструмент> — изменились данные в прошлом).
 """
 import json
-import os
 import sqlite3
 import threading
 import time
