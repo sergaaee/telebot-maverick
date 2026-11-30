@@ -8,6 +8,7 @@ from .core import backtest
 from .core.entries import attach_liq, load_signals
 
 from .config import Settings
+from .tradfi.schema import instrument_of
 
 # интервалы для автоматического выбора таймфрейма графика, секунды
 UI_TIMEFRAMES = [60, 300, 900, 1800, 3600, 14400, 86400]   # что предлагает переключатель в интерфейсе
@@ -31,6 +32,16 @@ class DataStore:
         self._coins = {}                # id источника -> (mtime, {время отчёта: [(монета, Coin Index)]})
         self._candles = {}              # символ -> (mtime, свечи, времена)
         self._extra = self._load_extra()  # активы, добавленные из интерфейса
+        self._tradfi = None             # база режима TradFi (marketdata.db), создаётся при первом обращении
+
+    @property
+    def tradfi(self):
+        """Хранилище режима TradFi: свечи и стакан из TRADFI_DB. Файла нет — режим выключен (tradfi.available() == False)."""
+        from .tradfi.store import TradfiStore          # здесь, а не наверху: store.py сам берёт таймфреймы отсюда
+        with self._lock:
+            if self._tradfi is None:
+                self._tradfi = TradfiStore(self.s.tradfi_db)
+            return self._tradfi
 
     # ---------- отчёты ----------
     def source(self, source_id):
@@ -275,7 +286,10 @@ class DataStore:
     def window(self, start_ms, end_ms, max_bars, tf=None, symbol=None):
         """Свечи в [start_ms, end_ms]. Без tf таймфрейм подбирается автоматически (баров не больше max_bars);
         с tf (сек) свечи агрегируются до него, а при превышении max_bars остаётся последняя часть окна.
-        Возвращает (tf, bars, truncated)."""
+        Возвращает (tf, bars, truncated). Символ вида «tradfi:gold» берётся из базы режима TradFi."""
+        instrument = instrument_of(symbol)
+        if instrument:
+            return self.tradfi.window(instrument, start_ms, end_ms, max_bars, tf)
         candles = self.candles(symbol)
         ts = self.candle_ts(symbol)
         native = self.native_tf(symbol)

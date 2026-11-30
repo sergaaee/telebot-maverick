@@ -37,6 +37,7 @@ def enabled():
 def make_key(eff, source_id, liq_id, symbol):
     p = {k: v for k, v in eff.items() if k not in IGNORED and not k.startswith("top_") and not (k in OFF_WHEN_NONE and v is None)}
     mode = eff.get("entry_mode") or "deep"
+    p.pop("tradfi", None)                                           # режим TradFi кеш расчётов не использует; поле не меняет ключи остальных режимов
     if mode == "deep":                                              # обычный режим: поля других режимов входа в ключ не входят (старые снимки остаются годными)
         p.pop("entry_mode", None)
     if mode not in ("coin_index", "deep_coin"):

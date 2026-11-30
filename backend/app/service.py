@@ -54,6 +54,8 @@ def effective_params(defaults: dict, p: BacktestParams) -> dict:
                 eff[k] = bool(p.weekdays_only)
     eff["tps"] = [l.model_dump() if hasattr(l, "model_dump") else dict(l) for l in eff["tps"]]
     eff["top_tps"] = [l.model_dump() if hasattr(l, "model_dump") else dict(l) for l in eff["top_tps"]]
+    if hasattr(eff.get("tradfi"), "model_dump"):                    # настройки режима TradFi — обычным словарём (JSON в ответе, ключ кеша, снимок настроек)
+        eff["tradfi"] = eff["tradfi"].model_dump()
     eff.setdefault("date_from", None)
     eff.setdefault("date_to", None)
     return eff
@@ -580,6 +582,9 @@ def _closed_prefix(sim, ttl_ms=0):
 
 def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, available_fn=None, now_ms=None, use_cache=True) -> dict:
     eff = effective_params(defaults, params)
+    if eff.get("entry_mode") == "tradfi":                              # отдельный режим: свои данные (marketdata.db), свой расчёт и сделки; остальные режимы не затрагиваются
+        from .tradfi.service import run_tradfi
+        return run_tradfi(store, eff, now_ms)
     source_id = eff.get("source") or store.s.default_source
     liq_id = eff.get("liq_source")
     try:

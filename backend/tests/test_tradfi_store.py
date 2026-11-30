@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 import pytest
 
 import app.tradfi.store as store_mod
-from app.tradfi.store import TradfiStore, depth_label, ema, instrument_of, symbol_of
+from app.tradfi.schema import instrument_of, symbol_of
+from app.tradfi.store import TradfiStore, depth_label, ema
 from tradfi_fixture import DAY, T0, add_book, add_candles, add_instrument, bump, connect
 
 
@@ -238,3 +239,25 @@ def test_version_changes_with_data_and_a_replaced_database_file_is_noticed(tmp_p
     assert len(s.minutes("gold")) == 3
     status = s.status("gold")
     assert status["candles_until"] == T0 + 180 and status["book_until"] == {}
+
+
+def test_a_missing_database_is_not_created_by_reading_and_a_broken_file_is_reported(tmp_path):
+    path = tmp_path / "none.db"
+    s = TradfiStore(path)
+    with pytest.raises(FileNotFoundError, match="Нет базы TradFi"):
+        s.minutes("gold")
+    with pytest.raises(FileNotFoundError):
+        s.status("gold")
+    assert not path.exists() and s.instruments() == []                                       # sqlite3.connect создал бы пустой файл
+    (tmp_path / "empty.db").write_bytes(b"")
+    with pytest.raises(FileNotFoundError, match="не похож на базу TradFi"):
+        TradfiStore(tmp_path / "empty.db").minutes("gold")
+
+
+def test_chart_window_of_an_unknown_instrument_is_a_key_error(tmp_path):
+    con = connect(tmp_path / "m.db")
+    add_instrument(con, "gold")
+    add_candles(con, "gold", "1m", T0, 10, 60)
+    con.commit()
+    with pytest.raises(KeyError, match="Неизвестный инструмент"):
+        TradfiStore(tmp_path / "m.db").window("nope", None, None, 100)
