@@ -67,6 +67,8 @@ docker compose restart backend                          # дальше серв�
 
 ```bash
 docker compose cp ./data/. backend:/app/data/           # свечи, history*.csv, ui_state.json, signalbot.json, *.session
+# режим «TradFi»: база marketdata.db (собирается download/to_sqlite.py в tradfi_smart) кладётся туда же: docker compose cp marketdata.db backend:/app/data/marketdata.db
+# (путь — TRADFI_DB; на время копирования выключите автообновление TRADFI_SYNC=false или остановите backend; ключ 0xArchive — OXARCHIVE_API_KEY в backend/.env)
 docker compose exec -u root backend chown -R app:app /app/data
 deploy/cli.sh user import-legacy ЛОГИН                  # прежние настройки интерфейса и конфиги бота -> в аккаунт (только если пользователь был один)
 ```
