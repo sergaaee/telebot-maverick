@@ -12,6 +12,8 @@ const round = (v: number | null | undefined, d: number): string => (v == null ? 
 export function tradesCsv(trades: Trade[], top: boolean): string {
   const head = ['n', 'side', 'leg', 'group', 'signal_utc', 'entry_utc', 'exit_utc', 'entry_price', 'exit_price', 'reason', 'tp_hits', 'pnl_pct', 'pnl_usd', 'funding_usd', 'margin_usd', 'notional_usd', 'hold_h', 'dg', 'dl', 'ds', 'fills'];
   if (top) head.push('symbol', 'coin', 'top_value');
+  const tradfi = !top && trades.some((t) => t.tradfi);
+  if (tradfi) head.push('rules', 'streak', 'streak_need', 'ambiguous');
   const rows = trades.map((t) => {
     const r: unknown[] = [
       t.n, t.side, t.leg ?? 1, t.group ?? '', fmtTs(t.signal_ts), fmtTs(t.entry_ts), fmtTs(t.exit_ts), round(t.entry, 6), round(t.exit_avg, 6), t.reason, t.tp_hits,
@@ -19,6 +21,7 @@ export function tradesCsv(trades: Trade[], top: boolean): string {
       t.fills.map((f) => `${f.label} ${Math.round(f.share * 100)}% @ ${round(f.price, 6)}`).join(' | '),
     ];
     if (top) r.push(t.symbol ?? '', t.coin ?? '', round(t.top_value, 3));
+    if (tradfi) r.push(t.tradfi?.rules.join('; ') ?? '', t.tradfi?.streak.length ?? '', t.tradfi?.streak.need ?? '', t.ambiguous ? 1 : '');
     return r.map(esc).join(',');
   });
   return '﻿' + [head.join(','), ...rows].join('\r\n') + '\r\n';

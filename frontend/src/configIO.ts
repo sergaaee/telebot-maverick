@@ -1,3 +1,4 @@
+import { isTradfiPreset, normalizeTradfi, presetToParams } from './tradfi';
 import type { Params, TfMode } from './types';
 
 export const CONFIG_FORMAT = 'maverick-config';
@@ -22,8 +23,9 @@ const kind = (v: unknown) => (Array.isArray(v) ? 'array' : v === null ? 'null' :
 /**
  * Разбирает вставленный конфиг (файл или текст). Принимает как обёртку {format, params, tf}, так и «голый» объект параметров.
  * Берутся только известные параметры нужного типа поверх умолчаний; всё остальное попадает в ignored.
+ * Набор tradfi_smart (presets/*.json) тоже принимается: он превращается в параметры режима TradFi (preset — имя набора и замечания по разбору).
  */
-export function parseConfig(text: string, envDefaults: Params): { params: Params; tf: TfMode | null; ignored: string[] } {
+export function parseConfig(text: string, envDefaults: Params): { params: Params; tf: TfMode | null; ignored: string[]; preset?: { name: string | null; notes: string[] } } {
   const defaults: Params = { ...envDefaults, date_from: envDefaults.date_from ?? null, date_to: envDefaults.date_to ?? null };      // период в env-умолчаниях не задаётся, но в конфиге бывает
   let raw: unknown;
   try {
@@ -33,11 +35,19 @@ export function parseConfig(text: string, envDefaults: Params): { params: Params
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Ожидается JSON-объект с параметрами.');
   const obj = raw as Record<string, unknown>;
+  if (isTradfiPreset(obj)) {
+    const r = presetToParams(obj, defaults);
+    return { params: r.params, tf: null, ignored: [], preset: { name: r.name, notes: r.notes } };
+  }
   if (obj.format !== undefined && obj.format !== CONFIG_FORMAT) throw new Error(`Это не конфиг Maverick (format = «${String(obj.format)}»).`);
   const src = (obj.params && typeof obj.params === 'object' ? obj.params : obj) as Record<string, unknown>;
   const out: Record<string, unknown> = { ...defaults };
   const ignored: string[] = [];
   for (const [k, v] of Object.entries(src)) {
+    if (k === 'tradfi') {                                  // настройки режима TradFi: проверяются и достраиваются умолчаниями
+      if (v && typeof v === 'object') out.tradfi = normalizeTradfi(v);
+      continue;
+    }
     if (!(k in defaults)) {
       if (obj.params || k !== 'format') ignored.push(k);
       continue;
@@ -49,6 +59,8 @@ export function parseConfig(text: string, envDefaults: Params): { params: Params
   }
   for (const [k, v] of Object.entries(LEGACY_OFF)) if (!(k in src)) out[k] = v;
   for (const k of ['weekend_no_entry', 'weekend_close']) if (!(k in src) && 'weekdays_only' in src) out[k] = !!out.weekdays_only;       // конфиг со старой общей галочкой «только будни»: обе опции сразу
+  if (out.entry_mode === 'tradfi' && !out.tradfi) out.tradfi = normalizeTradfi(null);
+  if (out.entry_mode !== 'tradfi') delete out.tradfi;
   const tf = obj.tf === 'auto' || typeof obj.tf === 'number' ? (obj.tf as TfMode) : null;
   return { params: out as unknown as Params, tf, ignored };
 }

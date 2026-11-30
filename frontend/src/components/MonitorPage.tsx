@@ -410,7 +410,7 @@ function Row2({ e, open, exchange, exchanges, account, accounts, onToggleOpen, o
         {pos && <> · <b className={signClass(pos.pnl_usd)}>{fmtUsd(pos.pnl_usd)}</b> <span className="muted small">{pos.pnl_pct_deposit != null ? fmtPct(pos.pnl_pct_deposit, 2) : ''} · {held(pos.hold_h)}{pos.legs_n && pos.legs_n > 1 ? ` · ног ${pos.legs_n}` : ''}</span></>}
         {pos?.danger && <span className="bad-text small" title="цена за оценочной ценой ликвидации"> ⚠ ликвидация</span>}
         {names.map((n) => { const pe = pend[n]; return pe ? <span key={n} className="warn-text small" data-testid="mon-pending" title={pe.order_id ? `лимитный ордер ${pe.order_id} на бирже` : 'бот следит за ценой и сделает это по рынку при касании уровня'}> · ⏳ {multi ? `${exLabel(n)}: ` : ''}ждёт {pe.pyramid ? 'добор' : 'вход'} {pe.side === 'long' ? 'лонг' : 'шорт'} по {fmtPrice(pe.level)}</span> : null; })}
-        {!pos && e.ready_now && e.ready_now[0] && <span className="muted small"> · {e.ready_now[0].waiting.map((w) => ({ cool: 'откат', liq: 'ликвидации', trend: 'тренд' })[w]).join(' + ')}</span>}
+        {!pos && e.ready_now && e.ready_now[0] && <span className="muted small"> · {e.ready_now[0].waiting.map((w) => ({ cool: 'откат', liq: 'ликвидации', trend: 'тренд', streak: 'серия отчётов' })[w]).join(' + ')}</span>}
         {e.baseline === false && !e.paused && <span className="muted small" title="Бот ещё не обработал этот конфиг (первый расчёт идёт или бот не запущен)"> · бот ещё не посчитал</span>}
         {stale != null && stale > 20 && <span className="warn-text small"> · свечи {ago(e.candle_ts)}</span>}
       </div>

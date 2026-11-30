@@ -249,3 +249,17 @@ a.ghost { text-decoration: none; display: inline-flex; align-items: center; }
 
 .mon-import { display: flex; flex-direction: column; gap: 6px; } .mon-import-form { max-width: 760px; } .mon-import-form input[type=text] { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; font: inherit; width: 240px; }
 .mon-import-result { display: flex; flex-direction: column; gap: 2px; }
+
+/* режим «TradFi»: правила сигналов, поля с числами-строками, фильтр тренда */
+.tf-in { width: 100%; min-width: 0; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; font: inherit; }
+.field .input-wrap .tf-in { width: 118px; } .tp-row .input-wrap .tf-in { width: 100%; }
+.tf-in.bad { border-color: var(--neg); }
+.tf-rule { border: 1px solid var(--line); border-left: 3px solid var(--pos); border-radius: 6px; padding: 5px 6px; background: #0e131a; display: flex; flex-direction: column; gap: 4px; }
+.tf-rule.down { border-left-color: var(--neg); } .tf-rule.off { opacity: .55; }
+.tf-rule-head { display: flex; align-items: center; gap: 6px; } .tf-rule-head select { width: auto; }
+.tf-rule-head .tf-del { margin-left: auto; }
+.tf-cond { display: grid; grid-template-columns: 64px 46px minmax(0, 1fr) 18px; gap: 4px; align-items: center; }
+.tf-cond select { width: 100%; min-width: 0; padding: 3px 2px; }
+.tf-del { color: var(--muted); } .tf-del:hover { color: var(--neg); }
+.tf-rule-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11px; }
+.tf-trend { display: flex; flex-direction: column; gap: 6px; }

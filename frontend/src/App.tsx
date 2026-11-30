@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Me } from './api';
-import { addAsset, downloadTop, getConfig, getLatest, getSync, runSync, getUiState, putUiState, refreshCandles, removeAsset, runBacktest } from './api';
+import { addAsset, downloadTop, getConfig, getLatest, getSync, getTradfiStatus, runSync, getUiState, putUiState, refreshCandles, removeAsset, runBacktest } from './api';
 import EquityChart from './components/EquityChart';
 import Help from './components/Help';
 import MetricsBar from './components/MetricsBar';
@@ -19,7 +19,8 @@ import { downloadText, tradesCsv, tradesCsvName } from './tradesCsv';
 import { fmtDate, fmtPrice, metricsStr, fmtTs, fmtUsd, signClass, tfLabel, tfSeconds } from './format';
 import { HELP } from './helpTexts';
 import { askNotificationPermission, isActive, notifyBrowser, useJobs } from './jobs';
-import type { AppConfig, BacktestResult, Job, LatestSource, Params, PendingSignal, SavedRun, Signal, SyncStatus, TfMode, Trade, UiState } from './types';
+import { BOOK_SOURCE_NAMES, TRADFI_PREFIX, defaultTradfi, isTradfiSymbol, normalizeTradfi } from './tradfi';
+import type { AppConfig, BacktestResult, EntryMode, Job, LatestSource, Params, PendingSignal, SavedRun, Signal, SyncStatus, TfMode, Trade, TradfiStatus, UiState } from './types';
 
 const profileKey = (source: string, symbol: string) => `${source}|${symbol}`;
 
@@ -40,7 +41,17 @@ function loadProfile(cfg: AppConfig, source: string, symbol: string, st: UiState
   delete saved.tp_pct;
   if (saved.liq_source && !cfg.data.sources.some((s) => s.id === saved.liq_source)) delete saved.liq_source;
   const legacy = prof ? Object.fromEntries(Object.entries(LEGACY_OFF).filter(([k]) => !(k in saved))) : {};     // профиль сохранён до появления этих возможностей
-  return { params: { ...cfg.defaults, ...legacy, ...saved, source, symbol }, tf: prof?.tf ?? 'auto' };
+  const params: Params = { ...cfg.defaults, ...legacy, ...saved, source, symbol };
+  if (isTradfiSymbol(symbol)) {                                  // символ «tradfi:…» — режим TradFi со своими настройками; без базы режим выключен
+    params.entry_mode = 'tradfi';
+    params.tradfi = normalizeTradfi(saved.tradfi);
+    const max = cfg.tradfi?.instruments.find((i) => i.symbol === symbol)?.max_leverage;
+    if (max && params.leverage > max) params.leverage = max;
+  } else {
+    if (params.entry_mode === 'tradfi') params.entry_mode = 'deep';
+    delete params.tradfi;
+  }
+  return { params, tf: prof?.tf ?? 'auto' };
 }
 
 const NO_TRADES: Trade[] = [];
@@ -90,19 +101,31 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   const [reloadKey, setReloadKey] = useState(0);
   const [tfMode, setTfMode] = useState<TfMode>('auto');
   const [effTf, setEffTf] = useState<{ tf: number; truncated: boolean } | null>(null);
+  const [tradfiStatus, setTradfiStatus] = useState<TradfiStatus | null>(null);   // режим TradFi: до какого момента дошли свечи и стакан
+  const [tradfiStale, setTradfiStale] = useState(false);                          // пришли новые данные, а автопересчёт выключен
+  const [tradfiAuto, setTradfiAuto] = useState(true);                             // пересчитывать само, когда приходят новые данные
+  const [refreshKey, setRefreshKey] = useState(0);                                // растёт при автообновлении: график подтягивает новые свечи, не сбивая масштаб
 
   const uiState = useRef<UiState>({}); // последнее известное состояние, хранящееся на сервере
   const ready = useRef(false);
   const runSeq = useRef(0);
   const paramsRef = useRef<Params | null>(null);
+  const tradfiVersion = useRef<string | null>(null);   // версия данных, по которым посчитан показанный результат
+  const autoRef = useRef(true);
+  const loadingRef = useRef(false);
   const leaving = useRef(false); // страница закрывается: прерванные запросы сохранения — не ошибка
 
   // ---------- сохранение выбора на сервере ----------
   const buildState = useCallback((p: Params, tf: TfMode): UiState => {
     const st = uiState.current;
+    const here = { source: p.source, symbol: p.symbol };
     return {
       version: 1,
-      last: { source: p.source, symbol: p.symbol },
+      last: here,
+      // последние связки отдельно для обычных режимов и для TradFi: по ним переключается «Вход по»
+      last_regular: isTradfiSymbol(p.symbol) ? st.last_regular : here,
+      last_tradfi: isTradfiSymbol(p.symbol) ? here : st.last_tradfi,
+      tradfi_auto: st.tradfi_auto,
       profiles: { ...(st.profiles ?? {}), [profileKey(p.source, p.symbol)]: { params: splitProfile(p), tf } },
     };
   }, []);
@@ -187,11 +210,38 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   const activeJobs = jobs.filter(isActive);
   const configRef = useRef<AppConfig | null>(null);
   const switchRef = useRef<((t: { source?: string; symbol?: string }) => void) | null>(null);
-  const runRef = useRef<((p: Params) => Promise<void>) | null>(null);
+  const runRef = useRef<((p: Params, keep?: boolean) => Promise<void>) | null>(null);
 
   // ---------- текущие метрики и подгрузка истории ----------
   const syncSeen = useRef<Map<string, number> | null>(null);
+  /** Режим TradFi: узнаём, не пришли ли в базу новые свечи или стакан; пришли — пересчитываем (если включено) или говорим об этом. */
+  const pollTradfi = useCallback(async () => {
+    const p = paramsRef.current;
+    if (!p || p.entry_mode !== 'tradfi') return;
+    try {
+      const st = await getTradfiStatus(p.symbol.slice(TRADFI_PREFIX.length));
+      if (paramsRef.current?.symbol !== p.symbol) return;            // пока ждали ответ, выбрали другой инструмент
+      setTradfiStatus(st);
+      const known = tradfiVersion.current;
+      if (known && st.version !== known && !loadingRef.current) {
+        if (autoRef.current) {
+          tradfiVersion.current = st.version;                          // чтобы следующий опрос не запустил второй расчёт, пока идёт этот
+          setRefreshKey((k) => k + 1);
+          void runRef.current?.(p, true);
+          jobsApi.current?.push({ kind: 'info', autoCloseMs: 6000, text: 'В базе TradFi появились новые данные — расчёт и график обновлены.' });
+        } else {
+          setTradfiStale(true);
+        }
+      }
+    } catch {
+      /* сервер временно недоступен — повторим */
+    }
+  }, []);
   const pollMetrics = useCallback(async () => {
+    if (paramsRef.current?.entry_mode === 'tradfi') {                 // метрики Maverick и подгрузка отчётов к режиму TradFi не относятся
+      await pollTradfi();
+      return;
+    }
     try {
       const [l, s] = await Promise.all([getLatest(), getSync()]);
       setLatest(l);
@@ -215,12 +265,15 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
     } catch {
       /* бэкенд временно недоступен — повторим */
     }
-  }, []);
+  }, [pollTradfi]);
   useEffect(() => {
     void pollMetrics();
     const t = setInterval(() => void pollMetrics(), 20000);
     return () => clearInterval(t);
   }, [pollMetrics]);
+  useEffect(() => {
+    if (params?.entry_mode === 'tradfi') void pollTradfi();       // сразу показать, до какого момента дошли данные нового инструмента
+  }, [params?.symbol, params?.entry_mode, pollTradfi]);
   const onSyncNow = async () => {
     try {
       setSync(await runSync());
@@ -232,20 +285,31 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   };
 
   // ---------- расчёт ----------
-  const run = useCallback(async (p: Params) => {
+  const run = useCallback(async (p: Params, keep = false) => {
     const seq = ++runSeq.current;
     setLoading(true);
+    loadingRef.current = true;
     setError(null);
     try {
       const r = await runBacktest(p);
       if (seq !== runSeq.current) return; // пока считали, пользователь переключил источник/актив
       setResult(r);
-      setSelected(null);
-      setSelectedTop(null);
+      if (!keep) {
+        setSelected(null);
+        setSelectedTop(null);
+      }
+      if (r.tradfi) {                                // версия данных, по которым посчитано: по ней опрос поймёт, что пришли новые
+        tradfiVersion.current = r.tradfi.data.version;
+        setTradfiStale(false);
+        setTradfiStatus(r.tradfi.data.status);
+      }
     } catch (e) {
       if (seq === runSeq.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (seq === runSeq.current) setLoading(false);
+      if (seq === runSeq.current) {
+        setLoading(false);
+        loadingRef.current = false;
+      }
     }
   }, []);
 
@@ -256,7 +320,9 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
         setConfig(c);
         // последний выбор: источник и актив, если они всё ещё есть в конфиге
         const source = c.data.sources.some((s) => s.id === st.last?.source) ? st.last!.source! : c.defaults.source;
-        const symbol = c.symbols.includes(st.last?.symbol ?? '') ? st.last!.symbol! : c.defaults.symbol;
+        const known = (sym: string) => c.symbols.includes(sym) || !!c.tradfi?.instruments.some((i) => i.symbol === sym);
+        const symbol = known(st.last?.symbol ?? '') ? st.last!.symbol! : c.defaults.symbol;
+        setTradfiAuto(st.tradfi_auto ?? true);
         const { params: p, tf } = loadProfile(c, source, symbol, st);
         setParams(p);
         setTfMode(tf);
@@ -266,10 +332,14 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
       .catch((e) => setError(`Не удалось связаться с бэкендом: ${e instanceof Error ? e.message : e}`));
   }, [run]);
 
-  const switchTo = (t: { source?: string; symbol?: string }) => {
+  const switchTo = (t: { source?: string; symbol?: string; mode?: EntryMode }) => {
     if (!params || !config) return;
     saveNow(params, tfMode); // текущие настройки остаются за прежней связкой
     const { params: np, tf } = loadProfile(config, t.source ?? params.source, t.symbol ?? params.symbol, uiState.current);
+    if (t.mode && np.entry_mode !== 'tradfi') np.entry_mode = t.mode;
+    tradfiVersion.current = null;
+    setTradfiStatus(null);
+    setTradfiStale(false);
     setParams(np);
     setTfMode(tf);
     setResult(null);
@@ -280,30 +350,76 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
     void run(np);
   };
 
+  /** «Вход по»: режим TradFi работает на своих инструментах (символ «tradfi:…»), поэтому вход в него и выход из него меняют и актив — на последний выбранный в том режиме. */
+  const switchMode = (mode: EntryMode) => {
+    if (!params || !config) return;
+    if (mode === 'tradfi') {
+      const list = config.tradfi?.instruments ?? [];
+      const last = uiState.current.last_tradfi?.symbol;
+      const symbol = list.find((i) => i.symbol === last)?.symbol ?? list[0]?.symbol;
+      if (symbol) switchTo({ symbol });
+      return;
+    }
+    const last = uiState.current.last_regular;
+    const symbol = config.symbols.includes(last?.symbol ?? '') ? last!.symbol! : config.defaults.symbol;
+    const source = config.data.sources.some((x) => x.id === last?.source) ? last!.source : undefined;
+    switchTo({ symbol, source, mode });
+  };
+
   configRef.current = config;
+  autoRef.current = tradfiAuto;
   paramsRef.current = params;
   switchRef.current = switchTo;
   runRef.current = run;
+
+  const onTradfiAuto = (on: boolean) => {
+    setTradfiAuto(on);
+    uiState.current = { ...uiState.current, tradfi_auto: on };
+    if (params) saveNow(params, tfMode);
+    if (on && tradfiStale && params) void run(params, true);
+  };
 
   /** Применение вставленного/загруженного конфига: возвращает текст ошибки или null; недоступные источник/актив заменяются текущими. */
   const onImportConfig = (text: string): string | null => {
     if (!params || !config) return 'Интерфейс ещё загружается';
     try {
-      const { params: imp, tf, ignored } = parseConfig(text, config.defaults);
-      const notes: string[] = [];
-      let source = imp.source;
-      let symbol = imp.symbol;
-      if (!config.data.sources.some((s) => s.id === source && s.exists)) {
-        notes.push(`источник «${source}» недоступен — оставлен «${params.source}»`);
-        source = params.source;
+      const { params: imp, tf, ignored, preset } = parseConfig(text, config.defaults);
+      const notes: string[] = [...(preset?.notes ?? [])];
+      let np: Params;
+      if (imp.entry_mode === 'tradfi') {
+        // режим TradFi: инструмент — из конфига, если он есть в базе; набор tradfi_smart инструмента не содержит — остаётся текущий
+        const list = config.tradfi?.instruments ?? [];
+        if (!config.tradfi?.available || !list.length) return 'Режим «TradFi» недоступен: на сервере нет базы marketdata.db (TRADFI_DB в backend/.env).';
+        let symbol = imp.symbol;
+        if (!list.some((i) => i.symbol === symbol)) {
+          const fallback = isTradfiSymbol(params.symbol) && list.some((i) => i.symbol === params.symbol) ? params.symbol : (list.find((i) => i.symbol === uiState.current.last_tradfi?.symbol) ?? list[0]).symbol;
+          notes.push(preset ? `в наборе нет инструмента — выбран ${fallback}` : `инструмент ${imp.symbol} недоступен — выбран ${fallback}`);
+          symbol = fallback;
+        }
+        const max = list.find((i) => i.symbol === symbol)!.max_leverage;
+        if (imp.leverage > max) {
+          notes.push(`плечо ${imp.leverage}× больше максимума инструмента — поставлено ${max}×`);
+          imp.leverage = max;
+        }
+        np = { ...imp, source: params.source, symbol };
+      } else {
+        let source = imp.source;
+        let symbol = imp.symbol;
+        if (!config.data.sources.some((s) => s.id === source && s.exists)) {
+          notes.push(`источник «${source}» недоступен — оставлен «${params.source}»`);
+          source = params.source;
+        }
+        if (!config.symbols.includes(symbol)) {
+          const keep = isTradfiSymbol(params.symbol) ? config.defaults.symbol : params.symbol;
+          notes.push(`актив ${symbol} не добавлен — оставлен ${keep} (добавьте его через «＋ Добавить актив…» и загрузите конфиг ещё раз)`);
+          symbol = keep;
+        }
+        if (imp.liq_source && !config.data.sources.some((s) => s.id === imp.liq_source)) imp.liq_source = null;
+        np = { ...imp, source, symbol };
       }
-      if (!config.symbols.includes(symbol)) {
-        notes.push(`актив ${symbol} не добавлен — оставлен ${params.symbol} (добавьте его через «＋ Добавить актив…» и загрузите конфиг ещё раз)`);
-        symbol = params.symbol;
-      }
-      if (imp.liq_source && !config.data.sources.some((s) => s.id === imp.liq_source)) imp.liq_source = null;
       saveNow(params, tfMode);
-      const np = { ...imp, source, symbol };
+      tradfiVersion.current = null;
+      setTradfiStatus(null);
       setParams(np);
       setTfMode(tf ?? 'auto');
       setResult(null);
@@ -315,7 +431,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
       push({
         kind: 'success',
         autoCloseMs: 12000,
-        text: `Конфиг применён${notes.length ? `. Внимание: ${notes.join('; ')}` : ''}${ignored.length ? `. Пропущены неизвестные поля: ${ignored.join(', ')}` : ''}.`,
+        text: `${preset ? `Набор tradfi_smart${preset.name ? ` «${preset.name}»` : ''} применён` : 'Конфиг применён'}${notes.length ? `. Внимание: ${notes.join('; ')}` : ''}${ignored.length ? `. Пропущены неизвестные поля: ${ignored.join(', ')}` : ''}.`,
       });
       return null;
     } catch (e) {
@@ -331,7 +447,13 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
 
   const resetParams = () => {
     if (!params || !config) return;
-    const np = { ...config.defaults, source: params.source, symbol: params.symbol };
+    const np: Params = { ...config.defaults, source: params.source, symbol: params.symbol };
+    if (params.entry_mode === 'tradfi') {
+      np.entry_mode = 'tradfi';
+      np.tradfi = defaultTradfi();
+      const max = config.tradfi?.instruments.find((i) => i.symbol === params.symbol)?.max_leverage;
+      if (max && np.leverage > max) np.leverage = max;
+    }
     setParams(np);
     setTfMode('auto');
     void run(np);
@@ -463,9 +585,15 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   // ---------- производные ----------
   const symbol = params?.symbol ?? config?.symbol ?? '';
   const asset = config?.data.assets.find((a) => a.symbol === symbol);
+  const tradfiOn = params?.entry_mode === 'tradfi';
+  const tfInst = tradfiOn ? config?.tradfi?.instruments.find((i) => i.symbol === symbol) : undefined;
+  const tfLast = tradfiStatus?.candles_until ?? tfInst?.last_ts ?? null;
   const dataRange = useMemo(
-    () => (asset && asset.count > 0 && config ? { first: asset.first_ts! / 1000, last: asset.last_ts! / 1000, nativeTf: tfSeconds(config.tf) } : null),
-    [asset, config],
+    () => {
+      if (tradfiOn) return tfInst?.first_ts != null && tfLast != null ? { first: tfInst.first_ts, last: tfLast, nativeTf: 60 } : null;     // свечи TradFi — из базы, минутные
+      return asset && asset.count > 0 && config ? { first: asset.first_ts! / 1000, last: asset.last_ts! / 1000, nativeTf: tfSeconds(config.tf) } : null;
+    },
+    [asset, config, tradfiOn, tfInst, tfLast],
   );
   // вкладка «Топ-коины»: график показывает монету выбранной (или первой) сделки, только окна, по которым есть свечи
   const topChartSymbol = selTrade?.symbol ?? topTrades[0]?.symbol ?? symbol;
@@ -482,7 +610,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   }, [view, chartTrades, config, dataRange]);
   const topDownloading = activeJobs.some((j) => j.kind === 'top');
   const curSrc = config?.data.sources.find((s) => s.id === (params?.source ?? config.defaults.source));
-  const tfOptions = (config && config.timeframes[symbol]) || [];
+  const tfOptions = tradfiOn ? tfInst?.timeframes ?? [] : (config && config.timeframes[symbol]) || [];
   const downloadingSym = (sym: string) => activeJobs.some((j) => j.kind === 'candles' && j.symbol === sym);
 
   return (
@@ -490,7 +618,22 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
       <div className={`progress-bar${loading ? ' on' : ''}`} role="progressbar" aria-hidden={!loading} aria-label="Идёт расчёт" />
       <header>
         <h1>Maverick <span>· бэктест</span></h1>
-        {config && (
+        {config && tradfiOn && (
+          <div className="chips" data-testid="tf-chips">
+            <span className="chip">TradFi · {tfInst?.label ?? symbol} · 1m</span>
+            {tfLast != null && <span className="chip" title="Минутные свечи в базе marketdata.db">свечи до {fmtTs(tfLast * 1000)}</span>}
+            {result?.tradfi && tradfiStatus?.book_until[result.tradfi.source] != null && (
+              <span className="chip" title="Последний снимок стакана в базе">стакан ({BOOK_SOURCE_NAMES[result.tradfi.source]}) до {fmtTs(tradfiStatus.book_until[result.tradfi.source]! * 1000)}</span>
+            )}
+            {tradfiStale && (
+              <span className="chip warn" data-testid="tf-stale" title="В базе появились новые свечи или стакан, а автопересчёт выключен">
+                есть новые данные <button type="button" className="link" onClick={() => params && void run(params, true)}>пересчитать</button>
+              </span>
+            )}
+            {tradfiStatus?.sync?.last_error && <span className="chip warn" title={tradfiStatus.sync.last_error}>обновление данных: ошибка</span>}
+          </div>
+        )}
+        {config && !tradfiOn && (
           <div className="chips">
             <span className="chip">{config.exchange} · {symbol} · {config.tf}</span>
             {curSrc && curSrc.count > 0 && <span className="chip">{curSrc.label} · отчётов {curSrc.count.toLocaleString('ru-RU')} · {fmtDate(curSrc.first_ts!)} … {fmtDate(curSrc.last_ts!)}</span>}
@@ -510,18 +653,20 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
         <UserMenu me={me} authEnabled={authEnabled} botUsername={botUsername} onChanged={onProfileChanged} onLogout={onLogout} />
       </header>
 
-      {params && latest.length > 0 && <MetricsBar latest={latest} sync={sync} params={params} onSync={() => void onSyncNow()} />}
+      {params && latest.length > 0 && !tradfiOn && <MetricsBar latest={latest} sync={sync} params={params} onSync={() => void onSyncNow()} />}
       {error && <div className="banner error">{error}</div>}
       {(result?.warnings ?? []).map((w) => <div className="banner warn" key={w}>{w}</div>)}
-      {config && !config.data.sources.some((s) => s.exists) && <div className="banner error">Нет ни одного файла истории — выгрузите историю (python cli.py export …) и проверьте SOURCE_*_FILE в backend/.env</div>}
+      {config && !tradfiOn && !config.data.sources.some((s) => s.exists) && <div className="banner error">Нет ни одного файла истории — выгрузите историю (python cli.py export …) и проверьте SOURCE_*_FILE в backend/.env</div>}
       {(chartError || asset?.error) && (
         <div className="banner warn">
           {downloadingSym(symbol)
             ? `Свечи ${symbol} загружаются в фоне — как только закончится, придёт уведомление.`
             : (chartError ?? asset?.error)}
-          <button type="button" className="ghost" disabled={downloadingSym(symbol)} onClick={onRefresh}>
-            {downloadingSym(symbol) ? 'Качаю…' : 'Скачать свечи'}
-          </button>
+          {!tradfiOn && (
+            <button type="button" className="ghost" disabled={downloadingSym(symbol)} onClick={onRefresh}>
+              {downloadingSym(symbol) ? 'Качаю…' : 'Скачать свечи'}
+            </button>
+          )}
         </div>
       )}
 
@@ -543,6 +688,10 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
             onReset={resetParams}
             onImportConfig={onImportConfig}
             tfMode={tfMode}
+            tradfi={config.tradfi}
+            tradfiStatus={tradfiStatus}
+            result={result}
+            onMode={switchMode}
           />
         ) : (
           <aside className="params"><div className="empty">{error ? '' : 'Загрузка…'}</div></aside>
@@ -587,6 +736,10 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
             </span>
             {result?.dual && view === 'main' && <span className="chip" data-testid="dual-chip" title="Режим «Два источника»: отчёты двух источников склеены по времени">Два источника: {result.dual.source} + {result.dual.source2}: пар отчётов {result.dual.pairs} из {result.dual.primary_reports} (окно {result.dual.pair_min} мин){result.dual.primary_ok != null ? ` · основной подходит в ${result.dual.primary_ok}, вместе со вторым — в ${result.dual.both_ok}` : ''}</span>}
             {result?.coin_index && view === 'main' && <span className="chip" data-testid="coin-index-chip" title="Режим входа с Coin Index: монета из блока Top Coin отчёта">{result.coin_index.mode === 'deep_coin' ? 'Deep + ' : ''}Coin Index {result.coin_index.coin} ≥ {result.coin_index.min}: отчётов с монетой {result.coin_index.with_coin} из {result.coin_index.reports}, проходят порог {result.coin_index.passing}{result.coin_index.max != null ? ` · максимум ${result.coin_index.max}` : ''}{result.coin_index.mode === 'deep_coin' && result.coin_index.deep_reports != null ? ` · Deep подходит в ${result.coin_index.deep_reports}, из них с монетой ${result.coin_index.deep_with_coin}` : ''}</span>}
+            {tradfiOn && (
+              <label data-testid="tf-auto"><input type="checkbox" checked={tradfiAuto} onChange={(e) => onTradfiAuto(e.target.checked)} /> автопересчёт<Help text={HELP.tradfi_auto} /></label>
+            )}
+            {result?.tradfi && view === 'main' && result.tradfi.missing > 0 && <span className="chip warn" title="Для этих входов нет минутной свечи не дальше 5 минут до отчёта">входов без свечи: {result.tradfi.missing}</span>}
             {result?.trend?.enabled && view === 'main' && <span className="chip">тренд: отсечено {result.trend.blocked} из {result.trend.confirmed} сигналов</span>}
             {effTf?.truncated && <span className="chip warn">окно слишком широкое для {tfLabel(effTf.tf)} — показана последняя часть, приблизьте или возьмите ТФ крупнее</span>}
             {result?.signals_truncated && <span className="chip warn">сигналов слишком много, показаны первые 5000</span>}
@@ -606,6 +759,10 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
             <div className="sel-info">
               <b>#{selTrade.n}</b>{selTrade.symbol && <b> {selTrade.symbol.split('/')[0]}</b>} <span className={selTrade.side === 'long' ? 'pos' : 'neg'}>{selTrade.side === 'long' ? 'лонг' : 'шорт'}</span>
               {' · '}{fmtTs(selTrade.entry_ts)} → {fmtTs(selTrade.exit_ts)}{selTrade.adds_n ? ` · вход ${fmtPrice(selTrade.entry)} (средняя из ${selTrade.adds_n + 1} входов, первый ${fmtPrice(selTrade.entry_first ?? selTrade.entry)})` : ''}
+              {selTrade.tradfi && (
+                <span className="muted"> · <b>сигнал</b> {selTrade.tradfi.rules.join('; ') || '–'}{selTrade.tradfi.values.length ? ` (${selTrade.tradfi.values.map((v) => `${v.depth} % → ${v.value == null ? '–' : v.value.toFixed(2)}`).join(', ')})` : ''}{selTrade.tradfi.streak.length != null ? ` · серия ${selTrade.tradfi.streak.length} из ${selTrade.tradfi.streak.need ?? '–'}` : ''}</span>
+              )}
+              {selTrade.ambiguous && <span className="warn-text" title="В одной минуте были и стоп, и тейк (или безубыток): порядок цен неизвестен, засчитан худший исход"> · порядок цен в минуте неизвестен</span>}
               {selTrade.local != null && <span className="muted"> · <b>вход</b> {metricsStr({ dg: selTrade.global ?? null, dl: selTrade.local, ds: selTrade.scalp ?? 0 })}</span>}
               {selTrade.fills.map((f, i) => (
                 <span className="fills" key={i}> · <b>{f.label}</b> {Math.round(f.share * 100)}% @ {fmtPrice(f.price)}{f.metrics ? ` — ${metricsStr(f.metrics)}` : ''}{f.label === 'SL' && f.metrics?.strong != null ? (f.metrics.strong ? ' (метрики в зоне входа — стоп должен быть снят)' : ' (метрики вне зоны входа — стоп действовал)') : ''}</span>
@@ -632,6 +789,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
               tfMode={tfMode}
               dataRange={chartRange}
               reloadKey={reloadKey}
+              refreshKey={refreshKey}
               onLoadError={setChartError}
               onTfInfo={(tf, truncated) => setEffTf({ tf, truncated })}
             /> : <div className="empty">Загрузка…</div>}
@@ -659,7 +817,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
               {params && (
                 <>
                   <MonteCarloPanel params={params} result={result} />
-                  <WalkForwardPanel params={result.params ?? params} />
+                  {!tradfiOn && <WalkForwardPanel params={result.params ?? params} />}
                   <RunsPanel params={params} tf={tfMode} result={result} onLoad={onLoadRun} />
                 </>
               )}

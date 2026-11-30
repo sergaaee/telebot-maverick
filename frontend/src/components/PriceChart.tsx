@@ -36,6 +36,8 @@ interface Props {
   dataRange: { first: number; last: number; nativeTf: number } | null;
   /** меняйте значение, чтобы принудительно перезагрузить свечи (после докачки) */
   reloadKey: number;
+  /** меняйте значение, чтобы подтянуть новые свечи, не сбивая масштаб (автообновление данных); если график стоял на последних свечах, он сдвигается к новым */
+  refreshKey?: number;
   onLoadError: (msg: string | null) => void;
   /** какой ТФ сейчас реально на графике и обрезано ли окно */
   onTfInfo: (tf: number, truncated: boolean) => void;
@@ -347,6 +349,31 @@ export default function PriceChart(props: Props) {
   useEffect(() => {
     if (props.reloadKey > 0 && candle.current) void initialLoad();
   }, [props.reloadKey]);
+
+  // автообновление: новые свечи появились на сервере — перечитываем окно, сохраняя масштаб
+  const firstRefresh = useRef(true);
+  useEffect(() => {
+    if (firstRefresh.current) {
+      firstRefresh.current = false;
+      return;
+    }
+    if (!candle.current || !chart.current) return;
+    const v = chart.current.timeScale().getVisibleRange();
+    const cov = coverage.current;
+    const dr = propsRef.current.dataRange;
+    if (!v || !cov) {
+      void initialLoad();
+      return;
+    }
+    let from = v.from as number;
+    let to = v.to as number;
+    if (dr && to >= cov.to - 2 * tf.current && dr.last > cov.to) {         // смотрели на последние свечи — остаёмся на последних
+      const shift = dr.last - to;
+      from += shift;
+      to += shift;
+    }
+    void focus({ from, to });
+  }, [props.refreshKey]);
 
   // смена актива: другие свечи — начинаем с обзора всего периода
   const firstSymbol = useRef(true);

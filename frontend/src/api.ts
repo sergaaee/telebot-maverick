@@ -1,4 +1,4 @@
-import type { ExchangeAccount, ExchangeInfo, ExchangeName, ExchangeOverrides, AddAssetResult, AppConfig, BacktestResult, CandlesResponse, Job, LatestSource, MonitorEntry, MonitorResponse, MonteCarlo, Params, Portfolio, PortfolioPrefs, RunSummary, SavedRun, SyncStatus, TfMode, UiState, WalkForward } from './types';
+import type { TradfiStatus, ExchangeAccount, ExchangeInfo, ExchangeName, ExchangeOverrides, AddAssetResult, AppConfig, BacktestResult, CandlesResponse, Job, LatestSource, MonitorEntry, MonitorResponse, MonteCarlo, Params, Portfolio, PortfolioPrefs, RunSummary, SavedRun, SyncStatus, TfMode, UiState, WalkForward } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
 
@@ -47,6 +47,9 @@ export const telegramLinkCode = () => request<{ code: string; ttl_min: number; b
 export const telegramUnlink = () => request<{ ok: boolean }>('/api/me/telegram', { method: 'DELETE' });
 
 export const getConfig = () => request<AppConfig>('/api/config');
+
+/** Режим TradFi: версия данных инструмента и до какого момента дошли свечи и стакан. */
+export const getTradfiStatus = (instrument: string) => request<TradfiStatus>(`/api/tradfi/status?instrument=${encodeURIComponent(instrument)}`);
 
 export const runBacktest = (p: Params) =>
   request<BacktestResult>('/api/backtest', {

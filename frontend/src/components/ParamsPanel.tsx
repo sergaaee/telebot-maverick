@@ -1,11 +1,14 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type FormEvent } from 'react';
 import { fmtDate } from '../format';
-import { HELP, type HelpKey } from '../helpTexts';
+import { HELP } from '../helpTexts';
 import { MAX_TPS, fillRemainder, resizeTps, sumShares, validateTps } from '../tps';
-import type { AssetInfo, EntryMode, Job, Only, Params, Side, SourceInfo, TfMode, TpLevel } from '../types';
+import type { AssetInfo, BacktestResult, EntryMode, Job, Only, Params, Side, SourceInfo, TfMode, TpLevel, TradfiConfig, TradfiStatus } from '../types';
 import { importBotConfigs } from '../api';
 import { configFileName, exportConfig } from '../configIO';
+import { paramsToPreset, presetFileName, tradfiProblem } from '../tradfi';
 import Help from './Help';
+import { Label, Num, Section } from './fields';
+import TradfiPanel from './TradfiPanel';
 
 interface Props {
   params: Params;
@@ -27,37 +30,19 @@ interface Props {
   /** применить конфиг (JSON-текст): возвращает текст ошибки или null */
   onImportConfig: (text: string) => string | null;
   tfMode: TfMode;
+  /** режим TradFi: что есть в базе, состояние данных, последний результат и смена режима входа (меняет и актив: TradFi — свои инструменты) */
+  tradfi?: TradfiConfig;
+  tradfiStatus?: TradfiStatus | null;
+  result?: BacktestResult | null;
+  onMode?: (mode: EntryMode) => void;
 }
 
 const ADD_ASSET = '__add_asset__';
 const EMAS = [5, 10, 20, 50, 100, 200];
 
 type NumKey = {
-  [K in keyof Params]: Params[K] extends number | null ? K : never;
+  [K in keyof Params]-?: Params[K] extends number | null ? K : never;
 }[keyof Params];
-
-function Label({ text, help }: { text: string; help?: HelpKey }) {
-  return (
-    <span className="label">
-      {text}
-      {help && <Help text={HELP[help]} />}
-    </span>
-  );
-}
-
-function Num({ label, help, value, onChange, step = 0.05, suffix, placeholder }: {
-  label: string; help: HelpKey; value: number | null; onChange: (v: number | null) => void; step?: number; suffix?: string; placeholder?: string;
-}) {
-  return (
-    <label className="field">
-      <Label text={label} help={help} />
-      <span className="input-wrap">
-        <input type="number" step={step} placeholder={placeholder} value={value ?? ''} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />
-        {suffix && <em>{suffix}</em>}
-      </span>
-    </label>
-  );
-}
 
 /** Тейк-профиты частями: число уровней (1–3), расстояние и доля позиции на каждом, перенос стопа в безубыток после первого. */
 function TpEditor({ tps, be, onChange }: { tps: TpLevel[]; be: boolean; onChange: (t: TpLevel[], be: boolean) => void }) {
@@ -108,22 +93,7 @@ function TpEditor({ tps, be, onChange }: { tps: TpLevel[]; be: boolean; onChange
   );
 }
 
-function Section({ title, help, children, open = true }: { title: string; help?: HelpKey; children: ReactNode; open?: boolean }) {
-  const [o, setO] = useState(open);
-  return (
-    <section className="group">
-      <div className="group-head">
-        <button className="group-title" onClick={() => setO(!o)} type="button">
-          <span>{o ? '▾' : '▸'}</span> {title}
-        </button>
-        {help && <Help text={HELP[help]} />}
-      </div>
-      {o && <div className="group-body">{children}</div>}
-    </section>
-  );
-}
-
-export default function ParamsPanel({ params: p, sources, assets, activeJobs, onAddAsset, onRemoveAsset, loading, elapsed = 0, onChange, onRun, onSwitch, onReset, onImportConfig, tfMode }: Props) {
+export default function ParamsPanel({ params: p, sources, assets, activeJobs, onAddAsset, onRemoveAsset, loading, elapsed = 0, onChange, onRun, onSwitch, onReset, onImportConfig, tfMode, tradfi, tradfiStatus = null, result = null, onMode }: Props) {
   const set = <K extends keyof Params>(k: K, v: Params[K]) => onChange({ ...p, [k]: v });
   // две опции выходных; прежнее поле weekdays_only держим равным «обе включены» (так его понимает старый код и сторонние читатели конфига)
   const setWeekend = (patch: Partial<Pick<Params, 'weekend_no_entry' | 'weekend_close'>>) => {
@@ -135,7 +105,9 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
   const setCoolMode = (m: string) =>
     onChange({ ...p, cool_drop: m === 'drop' ? 0.1 : null, cool_declines: m === 'declines' ? 2 : null });
   const liqOn = p.liq_hours != null;
-  const tpErr = validateTps(p.tps) ?? (p.top_enabled ? validateTps(p.top_tps) : null) ?? (p.trend_enabled && p.trend_emas.length === 0 ? 'Выберите EMA' : null);
+  const tf = p.entry_mode === 'tradfi';                              // режим TradFi: свои инструменты, сигналы по стакану и выходы по сторонам (см. TradfiPanel)
+  const tfInstrument = tradfi?.instruments.find((i) => i.symbol === p.symbol);
+  const tpErr = tf ? tradfiProblem(p, tfInstrument) || null : validateTps(p.tps) ?? (p.top_enabled ? validateTps(p.top_tps) : null) ?? (p.trend_enabled && p.trend_emas.length === 0 ? 'Выберите EMA' : null);
   const src = sources.find((s) => s.id === p.source);
   const liqSrc = p.liq_source ? sources.find((s) => s.id === p.liq_source) : src;
   const asset = assets.find((a) => a.symbol === p.symbol);
@@ -145,6 +117,20 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
   const src2Label = sources.find((x) => x.id === p.source2)?.label ?? null;
   const deepCoin = p.entry_mode === 'deep_coin';                   // режим «Deep + Coin Index»: обычные пороги Deep И условие по монете
   const downloading = (sym: string) => activeJobs.some((j) => j.symbol === sym);
+  // между обычными режимами достаточно сменить entry_mode; в режим TradFi и из него переключает App, потому что вместе с режимом меняется и актив
+  const changeMode = (m: EntryMode) => (m === 'tradfi' || p.entry_mode === 'tradfi' ? onMode?.(m) : set('entry_mode', m));
+  const modeSelect = (
+    <label className="field col">
+      <Label text="Вход по" help="entry_mode" />
+      <select className="wide" value={p.entry_mode ?? 'deep'} onChange={(e) => changeMode(e.target.value as EntryMode)} data-testid="entry-mode">
+        <option value="deep">Deep (Local / Scalp / Global)</option>
+        <option value="coin_index">Coin Index монеты (только лонг)</option>
+        <option value="deep_coin">Deep + Coin Index монеты</option>
+        <option value="dual_source">Два источника (Deep + Deep)</option>
+        {(tradfi?.available || tf) && <option value="tradfi" disabled={!tradfi?.available}>TradFi (стакан: XYZ100, SP500, SILVER, CL, GOLD)</option>}
+      </select>
+    </label>
+  );
   const [adding, setAdding] = useState(false);
   const [newSymbol, setNewSymbol] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
@@ -163,6 +149,18 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  const downloadPreset = () => {
+    const name = window.prompt('Имя набора (файл в формате tradfi_smart — его можно положить в presets/<инструмент>/)', `${p.symbol.slice(7)}-набор`);
+    if (name === null) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(paramsToPreset(p, name), null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = presetFileName(p);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(exportConfig(p, tfMode));
@@ -173,8 +171,8 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
     setTimeout(() => setCfgMsg(null), 4000);
   };
   const toMonitor = async () => {
-    if (coin || deepCoin || dual) {
-      setCfgMsg('Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
+    if (coin || deepCoin || dual || tf) {
+      setCfgMsg(tf ? 'Режим «TradFi» работает только в бэктесте: сигналов в Telegram, мониторинга и автоторговли для него нет.' : 'Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
       setTimeout(() => setCfgMsg(null), 9000);
       return;
     }
@@ -229,7 +227,8 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
         <button type="button" className="ghost" onClick={() => void copy()}>Копировать</button>
         <button type="button" className="ghost" onClick={() => setCfgOpen(!cfgOpen)}>⬆ Загрузить…</button>
         <button type="button" className="ghost" onClick={() => void toMonitor()} title="Добавить эти параметры как конфиг бота (мониторинг и автоторговля)" data-testid="cfg-to-monitor">➕ В мониторинг</button>
-        <Help text={HELP.config_io} />
+        {tf && <button type="button" className="ghost" onClick={downloadPreset} title="Сохранить настройки как набор tradfi_smart" data-testid="cfg-tradfi-preset">⬇ Набор tradfi_smart</button>}
+        <Help text={tf ? HELP.tradfi_preset : HELP.config_io} />
       </div>
       {cfgMsg && <div className="src-info">{cfgMsg}</div>}
       {cfgOpen && (
@@ -252,6 +251,11 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
         </div>
       )}
 
+      {tf ? (
+        <TradfiPanel p={p} onChange={onChange} instruments={tradfi?.instruments ?? []} instrument={tfInstrument} onSwitch={(symbol) => onSwitch({ symbol })}
+          result={result} status={tradfiStatus} modeSelect={modeSelect} setWeekend={setWeekend} />
+      ) : (
+        <>
       <Section title="Данные">
         <label className="field col">
           <Label text="Актив (свечи)" help="symbol" />
@@ -322,15 +326,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
       </Section>
 
       <Section title="Режим">
-        <label className="field col">
-          <Label text="Вход по" help="entry_mode" />
-          <select className="wide" value={p.entry_mode ?? 'deep'} onChange={(e) => set('entry_mode', e.target.value as EntryMode)} data-testid="entry-mode">
-            <option value="deep">Deep (Local / Scalp / Global)</option>
-            <option value="coin_index">Coin Index монеты (только лонг)</option>
-            <option value="deep_coin">Deep + Coin Index монеты</option>
-            <option value="dual_source">Два источника (Deep + Deep)</option>
-          </select>
-        </label>
+        {modeSelect}
         {(coin || deepCoin) && <Num label="Coin Index ≥" help="coin_index_min" value={p.coin_index_min} step={0.5} placeholder="например 10" onChange={(v) => set('coin_index_min', v)} />}
         {coin && <div className="src-info" data-testid="coin-mode-note">Монета — выбранный актив ({p.symbol.split('/')[0]}): входим в лонг в отчётах, где она есть в блоке Top Coin с Coin Index не ниже порога. Пороги Deep не используются.</div>}
         {deepCoin && <div className="src-info" data-testid="coin-mode-note">Вход — когда выполнены пороги Deep (как обычно, обе стороны) И выбранный актив ({p.symbol.split('/')[0]}) есть в блоке Top Coin этого же отчёта с Coin Index не ниже порога.</div>}
@@ -602,6 +598,9 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
         )}
       </Section>
 
+        </>
+      )}
+
       <Section title="Период" help="groupPeriod" open={!!(p.date_from || p.date_to)}>
         <label className="field">
           <Label text="С" help="date_from" />
@@ -614,7 +613,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
       </Section>
 
       <button type="button" className="run" disabled={loading || !!tpErr} onClick={onRun} title={tpErr ?? undefined}>
-        {loading ? <><span className="spinner light" /> Считаю…{elapsed > 0 ? ` ${elapsed} с` : ''}</> : tpErr ? 'Исправьте тейки' : 'Запустить'}
+        {loading ? <><span className="spinner light" /> Считаю…{elapsed > 0 ? ` ${elapsed} с` : ''}</> : tpErr ? (tf ? 'Исправьте настройки' : 'Исправьте тейки') : 'Запустить'}
       </button>
     </aside>
   );

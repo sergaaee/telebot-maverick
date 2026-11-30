@@ -137,6 +137,9 @@ function HoldTable({ hs }: { hs: HoldStats }) {
 
 export default function StatsPanel({ result }: { result: BacktestResult }) {
   const { total: t } = result.stats;
+  // сколько тейков бывает у сделок: в режиме TradFi — наибольшее число у лонга и шорта, в остальных — как в параметрах
+  const tf = result.tradfi ? result.params.tradfi : null;
+  const takeN = tf ? Math.max(Number(tf.exits.long.takeCount) || 1, Number(tf.exits.short.takeCount) || 1) : result.params.tps.length;
   const rows: [string, Stats][] = [
     ['Всего', result.stats.total],
     ['Лонг', result.stats.long],
@@ -162,8 +165,13 @@ export default function StatsPanel({ result }: { result: BacktestResult }) {
         <Card label="Средняя сделка" value={fmtPct(t.avg_pct, 3)} cls={signClass(t.avg_pct)} sub={fmtUsd(t.expectancy_usd, 1)} />
         <Card label="Ср. плюс / минус" value={`${fmtUsd(t.avg_win_usd)} / ${fmtUsd(t.avg_loss_usd)}`} />
         <Card label="Лучшая / худшая" value={`${fmtUsd(t.best_usd)} / ${fmtUsd(t.worst_usd)}`} />
-        {result.params.tps.length > 1 && (
-          <Card label="Дошли до тейков" value={t.tp_reach.slice(0, result.params.tps.length).join(' / ')} sub={result.params.tps.map((_, i) => `TP${i + 1}`).join(' / ')} />
+        {takeN > 1 && (
+          <Card label="Дошли до тейков" value={t.tp_reach.slice(0, takeN).join(' / ')} sub={Array.from({ length: takeN }, (_, i) => `TP${i + 1}`).join(' / ')} />
+        )}
+        {result.tradfi && (
+          <Card label="Как в tradfi_smart («Всего»)" help={HELP.tradfi_dash}
+            value={fmtPct(result.tradfi.total.totalReturn, 1)} cls={signClass(result.tradfi.total.totalReturn)}
+            sub={`капитал ${result.tradfi.total.finalEquity.toLocaleString('ru-RU', { maximumFractionDigits: 0 })} $ · просадка ${result.tradfi.total.maxDrawdown.toFixed(1)}% · Шарп ${result.tradfi.total.sharpe == null ? '–' : result.tradfi.total.sharpe.toFixed(2)} · PF ${fmtPf(result.tradfi.total.profitFactor)} · закрытых ${result.tradfi.total.trades}`} />
         )}
         {t.adds > 0 && <Card label="Позиций / доборов" value={`${t.positions} / ${t.adds}`} sub="сделок считается по ногам" />}
         <Card label="Серия убытков" value={String(t.max_loss_streak)} sub="макс. подряд" />
