@@ -464,6 +464,22 @@ export interface TradfiResult {
   liquidation: { long: number; short: number };
   data: { version: string; status: TradfiStatus };
   fee_pct: number;
+  /** «сейчас»: последний минутный стакан и ожидаемое к следующему отчёту (null — для периода, закончившегося раньше данных) */
+  now: TradfiNow | null;
+}
+
+export interface TradfiNow {
+  latest: { at: number; ratios: (number | null)[]; ok: boolean[] } | null;
+  preview: {
+    /** конец идущей получасовки (мс) и время снимка, по которому посчитаны значения */
+    time: number;
+    at: number;
+    minutes: number;
+    averaged: boolean;
+    ratios: (number | null)[];
+    ok: boolean[];
+    pending: { color: 'up' | 'down'; side: 'long' | 'short'; rules: string[]; entry: boolean; trend: boolean; length: number; need: number | null; text: string }[];
+  } | null;
 }
 
 export interface TopSkipped {

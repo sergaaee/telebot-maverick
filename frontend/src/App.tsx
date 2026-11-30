@@ -13,6 +13,7 @@ import StatsPanel from './components/StatsPanel';
 import Toasts from './components/Toasts';
 import UserMenu from './components/UserMenu';
 import TopPanel from './components/TopPanel';
+import TradfiNowBar from './components/TradfiNowBar';
 import TradesTable from './components/TradesTable';
 import { CONFIG_FORMAT, LEGACY_OFF, parseConfig } from './configIO';
 import { downloadText, tradesCsv, tradesCsvName } from './tradesCsv';
@@ -657,6 +658,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
         <UserMenu me={me} authEnabled={authEnabled} botUsername={botUsername} onChanged={onProfileChanged} onLogout={onLogout} />
       </header>
 
+      {tradfiOn && result?.tradfi?.now && result.symbol === symbol && <TradfiNowBar now={result.tradfi.now} depths={result.tradfi.depths} stale={tradfiStale} />}
       {params && latest.length > 0 && !tradfiOn && <MetricsBar latest={latest} sync={sync} params={params} onSync={() => void onSyncNow()} />}
       {error && <div className="banner error">{error}</div>}
       {(result?.warnings ?? []).map((w) => <div className="banner warn" key={w}>{w}</div>)}
