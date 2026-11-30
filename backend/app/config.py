@@ -114,6 +114,7 @@ class Settings:
     candles_sync: bool = True        # подгрузка свечей при запуске и по расписанию
     candles_sync_min: float = 5.0
     candles_sync_symbols: list = field(default_factory=list)   # какие активы (пусто — все из SYMBOLS)
+    tradfi_db: Path = Path("marketdata.db")   # режим «TradFi»: база со свечами и стаканом (download/to_sqlite.py из tradfi_smart); нет файла — режим выключен
     defaults: dict = field(default_factory=dict)
 
 
@@ -178,6 +179,7 @@ def load_settings() -> Settings:
         cookie_secure=_bool("COOKIE_SECURE", False), bot_username=(_opt("SIGNALBOT_USERNAME") or "").lstrip("@") or None,
         candles_sync=_bool("CANDLES_SYNC", True), candles_sync_min=_num("CANDLES_SYNC_MIN", 5.0),
         candles_sync_symbols=[x.strip() for x in (_opt("CANDLES_SYNC_SYMBOLS") or "").split(",") if x.strip()],
+        tradfi_db=_path("TRADFI_DB", "../data/marketdata.db"),
         cors_origins=[o.strip() for o in (_opt("CORS_ORIGINS") or "").split(",") if o.strip()],
         defaults=defaults,
     )
