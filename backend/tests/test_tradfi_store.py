@@ -6,7 +6,7 @@ import pytest
 
 import app.tradfi.store as store_mod
 from app.tradfi.store import TradfiStore, depth_label, ema, instrument_of, symbol_of
-from tradfi_fixture import DAY, DEPTHS, T0, add_book, add_candles, add_instrument, bump, connect
+from tradfi_fixture import DAY, T0, add_book, add_candles, add_instrument, bump, connect
 
 
 @pytest.fixture(autouse=True)
@@ -220,7 +220,7 @@ def test_version_changes_with_data_and_a_replaced_database_file_is_noticed(tmp_p
     add_book(con, "gold", "30m_avg", [{"ts": T0 + 1800, "ratios": [1] * 4}])
     con.commit()
     s = TradfiStore(path)
-    v1, m1 = s.version("gold"), s.minutes("gold")
+    v1 = s.version("gold")
     add_candles(con, "gold", "1m", T0 + 600, 1, 60)
     con.commit()
     assert s.version("gold") != v1
