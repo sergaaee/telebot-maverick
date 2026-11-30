@@ -11,6 +11,7 @@
     считает scripts/tradfi_parity.py).
 Автоторговли и сигналов в Telegram для режима нет: он только в бэктесте (botconfigs.validate и мониторинг его не принимают).
 """
+import logging
 import math
 from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from datetime import datetime, timezone
 from ..core import backtest
 from ..schemas import TradfiParams
 from . import engine as E
+from .now import now_values
 from .schema import instrument_of
 from .store import Minutes
 from .week import is_weekend
@@ -300,6 +302,11 @@ def run_tradfi(store, eff, now_ms=None):
 
     summary = E.summarize(m, comp.rows["total"], comp.start, params, equity_curve)         # «Всего» как в дашборде tradfi_smart (для сверки с сохранёнными результатами наборов)
     status = t.status(instrument)
+    try:                                    # «сейчас»: последний минутный стакан и ожидаемое к следующему отчёту; для периода, закончившегося раньше данных, не показывается
+        now = None if t1 is not None else now_values(t, instrument, source, [float(d) for d in info["depths"]], comp.scanner, params["weekend"]["noEntry"])
+    except Exception as e:                  # шапка «сейчас» — дополнение: её сбой не должен ронять расчёт
+        logging.getLogger("tradfi").warning("«сейчас»: %s: %s", type(e).__name__, e)
+        now = None
     out = {
         "params": eff,
         "symbol": symbol,
@@ -342,6 +349,7 @@ def run_tradfi(store, eff, now_ms=None):
             "liquidation": {"long": E.liquidation_move(1, lev, params["maintenance"]), "short": E.liquidation_move(-1, lev, params["maintenance"])},
             "data": {"version": t.version(instrument), "status": status},
             "fee_pct": fee_pct,
+            "now": now,
         },
     }
     return _clean(out)

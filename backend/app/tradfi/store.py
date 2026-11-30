@@ -46,6 +46,26 @@ def ema(closes, period):
     return out
 
 
+def reliability(values, complete, crossed):
+    """Можно ли верить отношению на каждой глубине. values — [(bids, asks, ratio, covered) или None] по глубинам инструмента.
+    У строк с covered (минутные, средние, L4) верим, если глубина покрыта во всех минутах и стакан не пересечён; у получасовых снимков (covered нет) —
+    по признаку complete и тому, что объём на глубине не равен объёму на следующей (граница тогда точно покрыта; про самую глубокую это неизвестно)."""
+    averaged = bool(values) and values[0] is not None and values[0][3] is not None
+    ok = []
+    for i, v in enumerate(values):
+        if v is None:
+            ok.append(False)
+        elif averaged:
+            ok.append(crossed == 0 and v[3] == 1)
+        else:
+            good = crossed != 1
+            if good and complete == 0:
+                nxt = values[i + 1] if i + 1 < len(values) else None
+                good = nxt is not None and v[0] != nxt[0] and v[1] != nxt[1]
+            ok.append(good)
+    return ok
+
+
 class DbUnavailable(FileNotFoundError):
     """База TradFi недоступна: нет файла, нет прав или это не та база. Текст — причина по-русски."""
 
@@ -360,20 +380,7 @@ class TradfiStore:
                 return
             values = [group.get(d) for d in depths]
             ratios = [v[2] if v else None for v in values]
-            averaged = bool(values) and values[0] is not None and values[0][3] is not None       # у строки есть covered (минутная, средняя, L4)
-            ok = []
-            for i, v in enumerate(values):
-                if v is None:
-                    ok.append(False)
-                elif averaged:
-                    ok.append(crossed == 0 and v[3] == 1)
-                else:
-                    good = crossed != 1
-                    if good and complete == 0:
-                        # граница точно покрыта, только если на обеих сторонах есть объём и дальше неё; про самую глубокую это неизвестно
-                        nxt = values[i + 1] if i + 1 < len(values) else None
-                        good = nxt is not None and v[0] != nxt[0] and v[1] != nxt[1]
-                    ok.append(good)
+            ok = reliability(values, complete, crossed)
             out.append(Snapshot(ts, ratios, ok))
 
         for book_id, ts, gap, complete, crossed, depth, bids, asks, ratio, covered in rows:

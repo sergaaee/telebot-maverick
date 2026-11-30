@@ -76,6 +76,8 @@ def make_tradfi_db(path):
             level = max(0.4, min(3.0, level * (1 + rnd.gauss(0, 0.2)) + (1 - level) * 0.15))
             rows.append({"ts": START + 1800 * k, "ratios": [round(level * (1 + rnd.gauss(0, 0.08)), 3) for _ in range(4)]})
         add_book(con, name, "30m_avg", rows)
+        end = START + DAYS * 86400                       # последний час минутного стакана: из него строится «сейчас» (последние значения)
+        add_book(con, name, "1m", [{"ts": end - 3600 + 60 * i, "snapshot_ts": end - 3600 + 60 * i - 20, "ratios": [1.0 + i / 100, 1.1, 1.2, 1.3]} for i in range(1, 61)])
     con.commit()
     con.close()
 
@@ -168,9 +170,12 @@ def scenario(pg, base, db_path, errors):
     check("инструмент по умолчанию — первый из базы", "GOLD" in pg.locator("[data-testid=tf-instrument]").input_value() or pg.locator("[data-testid=tf-instrument]").input_value() == "tradfi:gold")
     check("в шапке чипы TradFi и до какого момента данные", "TradFi · GOLD" in pg.locator("[data-testid=tf-chips]").inner_text() and "стакан" in pg.locator("[data-testid=tf-chips]").inner_text(), pg.locator("[data-testid=tf-chips]").inner_text())
     check("свечи графика запрошены у базы TradFi (tradfi:gold)", any("tradfi%3Agold" in r or "tradfi:gold" in r for r in reqs))
+    now = pg.locator("[data-testid=tf-now-latest]").inner_text()
+    check("шапка «Сейчас»: последний минутный стакан по глубинам и насколько он отстаёт", "Стакан на" in now and "1.5 %" in now and "8 %" in now and "1.60" in now and "отстают" in now, now)
+    check("предварительного значения нет, пока минутный стакан старый (в демо-базе он из января)", pg.locator("[data-testid=tf-now-preview]").count() == 0)
     n_gold = pg.locator("table.trades tbody tr").count()
     check("есть сделки, в таблице вместо Local/Scalp — сигнал и серия", n_gold > 5 and pg.locator("table.trades th", has_text="сигнал").count() == 1 and pg.locator("table.trades th", has_text="Local").count() == 0, f"сделок {n_gold}")
-    check("метрики Maverick и «обновить свечи» в режиме TradFi скрыты", pg.locator(".metrics-bar").count() == 0 and pg.get_by_role("button", name="Обновить свечи").count() == 0)
+    check("метрики Maverick и «обновить свечи» в режиме TradFi скрыты", pg.locator("[data-testid=metrics-bar]").count() == 0 and pg.get_by_role("button", name="Обновить свечи").count() == 0)
     check("карточка «как в tradfi_smart» показана", pg.locator(".card-label", has_text="tradfi_smart").count() == 1)
     check("walk-forward для TradFi скрыт", pg.locator("h3", has_text="Walk").count() == 0 and pg.locator("text=Walk-forward").count() == 0)
 
