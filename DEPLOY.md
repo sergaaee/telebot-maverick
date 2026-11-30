@@ -73,6 +73,25 @@ docker compose exec -u root backend chown -R app:app /app/data
 deploy/cli.sh user import-legacy ЛОГИН                  # прежние настройки интерфейса и конфиги бота -> в аккаунт (только если пользователь был один)
 ```
 
+### База режима TradFi (`marketdata.db`) в Docker
+
+Контейнер видит только **том `data`** (внутри — `/app/data`). Папка `./data` рядом с `docker-compose.yml` на хосте — другое место: том именованный, поэтому файл, положенный туда, backend **не увидит**.
+
+```bash
+docker compose cp marketdata.db backend:/app/data/marketdata.db          # положить файл в том
+docker compose exec -u root backend chown app:app /app/data/marketdata.db   # владелец — пользователь app, иначе файл не откроется
+# либо rsync прямо в каталог тома на хосте:
+VOL=$(docker volume inspect maverick_data -f '{{ .Mountpoint }}')
+rsync -av marketdata.db root@сервер:$VOL/ && chown 10001:10001 $VOL/marketdata.db
+```
+
+- Путь по умолчанию подходит: `TRADFI_DB=../data/marketdata.db` (в контейнере это `/app/data/marketdata.db`) — в `.env` его менять не нужно. Если файл лежит в другом месте тома, укажите путь **внутри контейнера**
+  в корневом `.env` (того, что рядом с `docker-compose.yml`, а не `backend/.env`) и пересоздайте контейнер: `docker compose up -d` (`restart` файл `.env` заново не читает).
+- Ключ `OXARCHIVE_API_KEY` (автообновление базы) — там же, в корневом `.env`.
+- **Проверка:** `docker compose logs backend | grep -i tradfi` — «режим TradFi включён: база …» или причина, по которой он выключен (нет файла, нет прав, не та база); `docker compose exec backend ls -la /app/data/marketdata.db`.
+  Эта же причина видна в `GET /api/config` (поле `tradfi.reason`), а в списке «Вход по» пункт TradFi неактивен.
+- После обновления кода — `docker compose up -d --build`: интерфейс собирается внутри образа `web`, backend — внутри образа `app`; без пересборки нового режима не будет.
+
 ## 5. HTTPS
 
 ```bash

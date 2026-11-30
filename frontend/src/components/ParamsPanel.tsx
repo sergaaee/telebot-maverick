@@ -127,7 +127,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
         <option value="coin_index">Coin Index монеты (только лонг)</option>
         <option value="deep_coin">Deep + Coin Index монеты</option>
         <option value="dual_source">Два источника (Deep + Deep)</option>
-        {(tradfi?.available || tf) && <option value="tradfi" disabled={!tradfi?.available}>TradFi (стакан: XYZ100, SP500, SILVER, CL, GOLD)</option>}
+        {tradfi && <option value="tradfi" disabled={!tradfi.available} title={tradfi.reason ?? undefined}>{tradfi.available ? 'TradFi (стакан: XYZ100, SP500, SILVER, CL, GOLD)' : 'TradFi — не подключена база (причина в журнале сервера)'}</option>}
       </select>
     </label>
   );

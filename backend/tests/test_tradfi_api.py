@@ -99,7 +99,7 @@ def client(tmp_path, monkeypatch):
 def test_mode_is_off_without_a_database_and_other_modes_keep_working(tmp_path, monkeypatch):
     c = make_client(tmp_path, monkeypatch, db=False)
     cfg = c.get("/api/config").json()["tradfi"]
-    assert cfg["available"] is False and cfg["instruments"] == [] and "TRADFI_DB" in cfg["reason"]
+    assert cfg["available"] is False and cfg["instruments"] == [] and "TRADFI_DB" in cfg["reason"] and "не найден" in cfg["reason"]
     r = c.post("/api/backtest", json=params())
     assert r.status_code == 404 and "Нет базы режима TradFi" in r.json()["detail"]
     assert c.get("/api/candles", params={"symbol": GOLD}).status_code == 404
@@ -305,3 +305,17 @@ def test_sync_settings_come_from_env(tmp_path, monkeypatch):
     monkeypatch.setenv("TRADFI_L4", "false")
     s3 = load_settings()
     assert s3.tradfi_sync is False and s3.tradfi_sync_instruments == ["gold", "sp500"] and s3.tradfi_l4 is False
+
+
+def test_the_page_config_says_why_the_mode_is_off(tmp_path, monkeypatch):
+    c = make_client(tmp_path, monkeypatch, db=False)
+    reason = c.get("/api/config").json()["tradfi"]["reason"]
+    assert str(tmp_path / "marketdata.db") in reason and "не найден" in reason and "Docker" in reason and "/app/data" in reason
+    assert c.get("/api/tradfi/instruments").json()["reason"] == reason
+    r = c.get("/api/tradfi/status", params={"instrument": "gold"})
+    assert r.status_code == 404 and "не найден" in r.json()["detail"]
+    (tmp_path / "empty").mkdir()
+    empty = make_client(tmp_path / "empty", monkeypatch, db=False)                            # файл есть, но в нём нет ни одного инструмента
+    connect(tmp_path / "empty" / "marketdata.db").commit()
+    cfg = empty.get("/api/config").json()["tradfi"]
+    assert cfg["available"] is False and "нет ни одного инструмента" in cfg["reason"]

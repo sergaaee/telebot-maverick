@@ -1,5 +1,6 @@
 """Режим TradFi: чтение базы marketdata.db (инструменты, свечи, стакан с флагами надёжности, EMA-флаги тренда, окно графика)."""
 import os
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -244,7 +245,7 @@ def test_version_changes_with_data_and_a_replaced_database_file_is_noticed(tmp_p
 def test_a_missing_database_is_not_created_by_reading_and_a_broken_file_is_reported(tmp_path):
     path = tmp_path / "none.db"
     s = TradfiStore(path)
-    with pytest.raises(FileNotFoundError, match="Нет базы TradFi"):
+    with pytest.raises(FileNotFoundError, match="не найден"):
         s.minutes("gold")
     with pytest.raises(FileNotFoundError):
         s.status("gold")
@@ -261,3 +262,44 @@ def test_chart_window_of_an_unknown_instrument_is_a_key_error(tmp_path):
     con.commit()
     with pytest.raises(KeyError, match="Неизвестный инструмент"):
         TradfiStore(tmp_path / "m.db").window("nope", None, None, 100)
+
+
+def test_problem_tells_why_the_database_is_not_connected(tmp_path):
+    assert "не найден" in TradfiStore(tmp_path / "none.db").problem() and str(tmp_path / "none.db") in TradfiStore(tmp_path / "none.db").problem()
+    assert "папка" in TradfiStore(tmp_path).problem()
+    (tmp_path / "junk.db").write_bytes("это не база".encode())
+    assert "не похож на базу TradFi" in TradfiStore(tmp_path / "junk.db").problem()
+    con = connect(tmp_path / "ok.db")
+    add_instrument(con, "gold")
+    con.commit()
+    assert TradfiStore(tmp_path / "ok.db").problem() is None
+    con.execute("DELETE FROM meta WHERE name = 'schema_version'")
+    con.commit()
+    assert "версии схемы" in TradfiStore(tmp_path / "ok.db").problem()
+
+
+def test_a_file_that_cannot_be_written_is_still_read_and_one_that_cannot_be_opened_is_explained(tmp_path, monkeypatch):
+    con = connect(tmp_path / "m.db")
+    add_instrument(con, "gold")
+    add_candles(con, "gold", "1m", T0, 5, 60)
+    con.commit()
+    con.close()
+    real = sqlite3.connect
+    modes = []
+
+    def deny_write(target, *a, **kw):               # как в Docker, когда файл скопирован от root: на запись под пользователем app он не открывается
+        modes.append(target.rsplit("mode=", 1)[1])
+        if target.endswith("mode=rw"):
+            raise sqlite3.OperationalError("unable to open database file")
+        return real(target, *a, **kw)
+
+    monkeypatch.setattr(sqlite3, "connect", deny_write)
+    s = TradfiStore(tmp_path / "m.db")
+    assert s.available() and s.problem() is None and len(s.minutes("gold")) == 5 and modes[:2] == ["rw", "ro"]
+
+    def deny_all(target, *a, **kw):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(sqlite3, "connect", deny_all)
+    reason = TradfiStore(tmp_path / "m.db").problem()
+    assert "нет прав на чтение" in reason and "chown app:app" in reason and not TradfiStore(tmp_path / "m.db").available()

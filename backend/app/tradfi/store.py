@@ -46,6 +46,10 @@ def ema(closes, period):
     return out
 
 
+class DbUnavailable(FileNotFoundError):
+    """База TradFi недоступна: нет файла, нет прав или это не та база. Текст — причина по-русски."""
+
+
 class Snapshot:
     """Снимок стакана: время (сек), отношения bids/asks по глубинам инструмента, можно ли им верить, знаки тренда."""
     __slots__ = ("time", "ratios", "ok", "trend")
@@ -103,18 +107,48 @@ class TradfiStore:
         self._past = {}         # инструмент -> последняя виденная отметка rev_past
 
     # ---------- соединение и справочник ----------
+    def _connect(self, mode):
+        return sqlite3.connect(f"{self.path.resolve().as_uri()}?mode={mode}", uri=True, timeout=30, check_same_thread=False)
+
     def _con(self):
-        """Соединение только для чтения. Файла нет — FileNotFoundError (sqlite3.connect создал бы пустой файл), в файле нет таблиц режима — тоже."""
-        if not self.path.is_file():
-            raise FileNotFoundError(f"Нет базы TradFi: {self.path}")
-        con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=rw", uri=True, timeout=30, check_same_thread=False)
+        """Соединение только для чтения (если файл не пускает на запись — открывается «только чтение», читать базу это не мешает; писать будет только автообновление).
+        Файла нет, нет прав или в файле нет таблиц режима — DbUnavailable (это FileNotFoundError) с причиной по-русски (её показывает problem())."""
+        if not self.path.exists():
+            raise DbUnavailable(f"файл {self.path} не найден")
+        if self.path.is_dir():
+            raise DbUnavailable(f"{self.path} — папка, а не файл базы")
+        last = None
+        for mode in ("rw", "ro"):
+            try:
+                con = self._connect(mode)
+            except sqlite3.Error as e:
+                last = e
+                continue
+            try:
+                con.execute("PRAGMA query_only = ON")
+                con.execute("SELECT 1 FROM meta LIMIT 1")
+                return con
+            except sqlite3.Error as e:
+                con.close()
+                last = e
+                if "unable to open" not in str(e):        # открылась, но это не та база (или файл повреждён): повторять «только чтение» незачем
+                    break
+        if last is not None and "unable to open" in str(last):
+            raise DbUnavailable(f"нет прав на чтение файла {self.path} (под этим пользователем он не открывается; в Docker файл должен принадлежать пользователю app: "
+                                f"docker compose exec -u root backend chown app:app {self.path})")
+        raise DbUnavailable(f"файл {self.path} не похож на базу TradFi (marketdata.db из tradfi_smart): {last}")
+
+    def problem(self):
+        """Почему режим выключен — текст по-русски; None, если база открывается и в ней есть таблицы режима."""
         try:
-            con.execute("PRAGMA query_only = ON")
-            con.execute("SELECT 1 FROM meta LIMIT 1")
-        except sqlite3.Error:
-            con.close()
-            raise FileNotFoundError(f"Файл {self.path} не похож на базу TradFi (marketdata.db из tradfi_smart)") from None
-        return con
+            with self._con() as con:
+                if con.execute("SELECT value FROM meta WHERE name = 'schema_version'").fetchone() is None:
+                    return f"в файле {self.path} нет отметки версии схемы (это не база marketdata.db или она собрана старой версией to_sqlite.py)"
+        except DbUnavailable as e:
+            return str(e)
+        except sqlite3.Error as e:
+            return f"файл {self.path} не читается: {e}"
+        return None
 
     def available(self):
         """Есть ли база с таблицами режима. Без неё режим выключен."""
@@ -160,7 +194,7 @@ class TradfiStore:
             if item["id"] == name:
                 return item
         if not items and not self.available():
-            raise FileNotFoundError(f"Нет базы TradFi: {self.path}")
+            raise DbUnavailable(f"файл {self.path} не найден")
         raise KeyError(f"Неизвестный инструмент '{name}'. Доступны: {', '.join(i['id'] for i in self.instruments()) or 'нет данных'}")
 
     def default_source(self, name):
