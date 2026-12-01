@@ -1,4 +1,4 @@
-import type { TradfiPresetList, TradfiSignals, TradfiStatus, ExchangeAccount, ExchangeInfo, ExchangeName, ExchangeOverrides, AddAssetResult, AppConfig, BacktestResult, CandlesResponse, Job, LatestSource, MonitorEntry, MonitorResponse, MonteCarlo, Params, Portfolio, PortfolioPrefs, RunSummary, SavedRun, SyncStatus, TfMode, UiState, WalkForward } from './types';
+import type { TradfiPresetList, TradfiSignals, TradfiStatus, TradfiTickers, ExchangeAccount, ExchangeInfo, ExchangeName, ExchangeOverrides, AddAssetResult, AppConfig, BacktestResult, CandlesResponse, Job, LatestSource, MonitorEntry, MonitorResponse, MonteCarlo, Params, Portfolio, PortfolioPrefs, RunSummary, SavedRun, SyncStatus, TfMode, UiState, WalkForward } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
 
@@ -60,7 +60,10 @@ const json = (method: string, body?: unknown): RequestInit => ({ method, headers
 export const getTradfiSignals = () => request<TradfiSignals>('/api/tradfi/signals');
 export const addTradfiSignal = (name: string, params: Params) => request<TradfiSignals & { id: number }>('/api/tradfi/signals', json('POST', { name, params }));
 export const pauseTradfiSignal = (id: number, paused: boolean) => request<TradfiSignals>(`/api/tradfi/signals/${id}`, json('PUT', { paused }));
-export const removeTradfiSignal = (id: number) => request<TradfiSignals>(`/api/tradfi/signals/${id}`, { method: 'DELETE' });
+export const removeTradfiSignal = (id: number, force = false) => request<TradfiSignals>(`/api/tradfi/signals/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' });
+/** Автоторговля конфига на одной бирже: любое из полей можно не передавать (null в trade_pct и leverage — «как в конфиге»). */
+export const setTradfiAuto = (id: number, body: { exchange: string; open?: boolean; base?: 'config' | 'account'; trade_pct?: number | null; leverage?: number | null }) => request<TradfiSignals>(`/api/tradfi/signals/${id}/auto`, json('PUT', body));
+export const getTradfiTickers = (check: boolean) => request<TradfiTickers>(`/api/tradfi/tickers${check ? '?check=true' : ''}`);
 export const exampleTradfiSignal = (id: number) => request<TradfiSignals & { sent: number }>(`/api/tradfi/signals/${id}/example`, { method: 'POST' });
 export const testTradfiSignals = () => request<TradfiSignals>('/api/tradfi/signals/test', { method: 'POST' });
 

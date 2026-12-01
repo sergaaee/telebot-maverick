@@ -498,6 +498,19 @@ export interface TradfiSignalSub {
   /** последняя ошибка отправки по этому конфигу */
   error: string | null;
   created: number;
+  /** автоторговля по биржам: открывать по сигналам, база размера, своя доля и плечо (null — как в конфиге) */
+  auto: Record<string, TradfiAutoEx>;
+  /** открытые на биржах сделки: статус на каждой бирже (pending / opening / open / closing …) */
+  trades: { time: number; side: 'long' | 'short'; ex: Record<string, string>; closed: boolean }[];
+  /** тикер инструмента на каждой бирже (null — на бирже его нет) */
+  tickers: Record<string, string | null>;
+}
+export interface TradfiAutoEx { open: boolean; base: 'config' | 'account'; trade_pct: number | null; leverage: number | null }
+export interface TradfiExchange { name: string; label: string; connected: boolean; testnet: boolean; net: string | null }
+export interface TradfiTickerCheck { ok: boolean | null; symbol?: string; price?: number | null; max_leverage?: number | null; note?: string }
+export interface TradfiTickers {
+  exchanges: TradfiExchange[];
+  rows: { instrument: string; coin: string; ex: Record<string, { ticker: string | null; check: TradfiTickerCheck | null }> }[];
 }
 export interface TradfiSignals {
   enabled: boolean;
@@ -508,6 +521,9 @@ export interface TradfiSignals {
   max: number;
   errors: string[];
   subs: TradfiSignalSub[];
+  /** автоторговля не выключена на сервере (TRADFI_AUTOTRADE) */
+  auto_enabled: boolean;
+  exchanges: TradfiExchange[];
 }
 
 export interface TradfiNow {
