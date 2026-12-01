@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { addTradfiSignal, exampleTradfiSignal, getTradfiSignals, pauseTradfiSignal, removeTradfiSignal, testTradfiSignals } from '../api';
+import { addTradfiSignal, exampleTradfiSignal, getTradfiSignals, getTradfiTickers, pauseTradfiSignal, removeTradfiSignal, setTradfiAuto, testTradfiSignals } from '../api';
 import { fmtUsd } from '../format';
 import { HELP } from '../helpTexts';
-import type { Params, TradfiInstrument, TradfiSignals, TradfiSignalSub } from '../types';
+import type { Params, TradfiAutoEx, TradfiExchange, TradfiInstrument, TradfiSignals, TradfiSignalSub, TradfiTickers } from '../types';
 import Help from './Help';
 import { Label } from './fields';
 
@@ -15,6 +15,7 @@ export function useTradfiSignals() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [tickers, setTickers] = useState<TradfiTickers | null>(null);
   const alive = useRef(true);
   const load = useCallback(() => {
     getTradfiSignals().then((d) => alive.current && setData(d)).catch((e) => alive.current && setError(message(e)));
@@ -29,29 +30,52 @@ export function useTradfiSignals() {
     };
   }, [load]);
   /** Действие с одним сообщением об итоге: ошибка сервера показывается как есть (в ней причина). */
-  const act = useCallback(async (key: string, run: () => Promise<TradfiSignals>, done: string | ((d: TradfiSignals) => string)): Promise<boolean> => {
-    setBusy(key);
-    setError(null);
-    setNotice(null);
-    try {
-      const d = await run();
-      if (!alive.current) return true;
-      setData(d);
-      setNotice(typeof done === 'function' ? done(d) : done);
-      return true;
-    } catch (e) {
-      if (alive.current) setError(message(e));
-      load();
-      return false;
-    } finally {
-      if (alive.current) setBusy(null);
-    }
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const act = useCallback((key: string, run: () => Promise<TradfiSignals>, done: string | ((d: TradfiSignals) => string)): Promise<boolean> => {
+    // действия идут строго по очереди: ответы быстрых подряд правок (доля, затем плечо) не должны обгонять друг друга и подменять свежие данные старыми
+    const one = async (): Promise<boolean> => {
+      setBusy(key);
+      setError(null);
+      setNotice(null);
+      try {
+        const d = await run();
+        if (!alive.current) return true;
+        setData(d);
+        setNotice(typeof done === 'function' ? done(d) : done);
+        return true;
+      } catch (e) {
+        if (alive.current) setError(message(e));
+        load();
+        return false;
+      } finally {
+        if (alive.current) setBusy(null);
+      }
+    };
+    const result = chain.current.then(one);
+    chain.current = result.catch(() => undefined);
+    return result;
   }, [load]);
   return {
     data, error, notice, busy,
     watch: (name: string, params: Params) => act('watch', () => addTradfiSignal(name, params), `Сигналы по конфигу «${name}» включены — в Telegram пришло сообщение с настройками.`),
     pause: (s: TradfiSignalSub) => act(`pause${s.id}`, () => pauseTradfiSignal(s.id, !s.paused), s.paused ? `«${s.name}»: сигналы снова идут.` : `«${s.name}»: на паузе.`),
-    remove: (s: TradfiSignalSub) => act(`remove${s.id}`, () => removeTradfiSignal(s.id), `«${s.name}»: сигналы выключены.`),
+    remove: (s: TradfiSignalSub) => act(`remove${s.id}`, () => removeTradfiSignal(s.id, true), `«${s.name}»: сигналы выключены.`),
+    setAuto: (s: TradfiSignalSub, exchange: string, patch: { open?: boolean; base?: 'config' | 'account'; trade_pct?: number | null; leverage?: number | null }, done: string) =>
+      act(`auto${s.id}${exchange}`, () => setTradfiAuto(s.id, { exchange, ...patch }), done),
+    tickers,
+    /** Таблица тикеров по биржам; check — ещё и спросить у подключённых счетов, есть ли такие контракты. */
+    checkTickers: async (check: boolean) => {
+      setBusy('tickers');
+      setError(null);
+      try {
+        const t = await getTradfiTickers(check);
+        if (alive.current) setTickers(t);
+      } catch (e) {
+        if (alive.current) setError(message(e));
+      } finally {
+        if (alive.current) setBusy(null);
+      }
+    },
     example: (s: TradfiSignalSub) => act(`example${s.id}`, () => exampleTradfiSignal(s.id), (d) => `«${s.name}»: пример отправлен в Telegram${(d as TradfiSignals & { sent?: number }).sent === 2 ? ' (вход и итог)' : ''}.`),
     test: () => act('test', testTradfiSignals, 'Проверочное сообщение отправлено в Telegram.'),
   };
@@ -60,8 +84,52 @@ export type SignalsApi = ReturnType<typeof useTradfiSignals>;
 
 const money = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmtUsd(Math.abs(v), Math.abs(v) >= 1000 ? 0 : 2)}`;
 
+const STATUS_TEXT: Record<string, string> = { pending: 'ждёт входа', opening: 'входит…', open: 'открыта', closing: 'закрывается', closed: 'закрыта', skipped: 'пропущена', failed: 'вход не удался', unknown: 'проверьте счёт' };
+const num = (v: string): number | null => {
+  const n = Number(v.replace(',', '.'));
+  return v.trim() !== '' && Number.isFinite(n) && n > 0 ? n : null;
+};
+
+/** Одна биржа в автоторговле конфига: «открывать», тикер, база размера, своя доля и плечо. */
+function AutoRow({ s, ex, api }: { s: TradfiSignalSub; ex: TradfiExchange; api: SignalsApi }) {
+  const a: TradfiAutoEx = s.auto[ex.name] ?? { open: false, base: 'config', trade_pct: null, leverage: null };
+  const ticker = s.tickers[ex.name];
+  const [pct, setPct] = useState(a.trade_pct == null ? '' : String(a.trade_pct));
+  const [lev, setLev] = useState(a.leverage == null ? '' : String(a.leverage));
+  useEffect(() => setPct(a.trade_pct == null ? '' : String(a.trade_pct)), [a.trade_pct]);
+  useEffect(() => setLev(a.leverage == null ? '' : String(a.leverage)), [a.leverage]);
+  const live = s.trades.map((t) => t.ex[ex.name]).filter((x): x is string => !!x && !['closed', 'skipped', 'failed'].includes(x));
+  const mode = ex.connected ? (ex.testnet ? 'тестовая сеть' : 'боевой счёт') : 'симуляция: счёт не подключён';
+  return (
+    <div className="tf-auto-row" data-testid={`tf-auto-${s.id}-${ex.name}`}>
+      <label className="check">
+        <input type="checkbox" checked={a.open} disabled={!!api.busy || !ticker || !api.data?.auto_enabled} data-testid={`tf-auto-open-${s.id}-${ex.name}`}
+          onChange={(e) => void api.setAuto(s, ex.name, { open: e.target.checked }, `«${s.name}»: на ${ex.label} ${e.target.checked ? 'позиции будут открываться по сигналам' : 'открытие по сигналам выключено'}.`)} />
+        <b> {ex.label}</b> <span className="muted">· {ticker ?? 'тикера нет'} · {mode}</span>
+      </label>
+      {live.length > 0 && <div className="src-info">{live.map((x) => STATUS_TEXT[x] ?? x).join(', ')}</div>}
+      {a.open && (
+        <div className="tf-auto-size">
+          <select value={a.base} onChange={(e) => void api.setAuto(s, ex.name, { base: e.target.value as 'config' | 'account' }, `«${s.name}»: база размера на ${ex.label} изменена.`)} aria-label={`${ex.label}: от чего считать размер`}>
+            <option value="config">от депозита конфига</option>
+            <option value="account">от капитала счёта</option>
+          </select>
+          <span className="input-wrap"><input type="text" inputMode="decimal" className="tf-in" placeholder="доля как в конфиге" value={pct} onChange={(e) => setPct(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} aria-label={`${ex.label}: доля на сделку`}
+            onBlur={() => num(pct) !== a.trade_pct && void api.setAuto(s, ex.name, { trade_pct: num(pct) }, `«${s.name}»: доля на сделку для ${ex.label} сохранена.`)} /><em>%</em></span>
+          <span className="input-wrap"><input type="text" inputMode="decimal" className="tf-in" placeholder="плечо как в конфиге" value={lev} onChange={(e) => setLev(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} aria-label={`${ex.label}: плечо`}
+            onBlur={() => num(lev) !== a.leverage && void api.setAuto(s, ex.name, { leverage: num(lev) }, `«${s.name}»: плечо для ${ex.label} сохранено.`)} /><em>×</em></span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Sub({ s, api }: { s: TradfiSignalSub; api: SignalsApi }) {
   const [confirm, setConfirm] = useState(false);
+  const [auto, setAuto] = useState(false);
+  const exchanges = api.data?.exchanges ?? [];
+  const on = exchanges.filter((e) => s.auto[e.name]?.open);
+  const openPositions = s.trades.filter((t) => Object.values(t.ex).some((x) => ['open', 'opening', 'closing'].includes(x))).length;
   return (
     <div className={`tf-sub${s.paused ? ' paused' : ''}`} data-testid={`tf-sub-${s.id}`}>
       <div className="tf-sub-head">
@@ -73,7 +141,11 @@ function Sub({ s, api }: { s: TradfiSignalSub; api: SignalsApi }) {
       </div>
       {s.problem && <div className="src-info warn-text" data-testid={`tf-sub-problem-${s.id}`}>сигналов не будет: {s.problem}</div>}
       {s.error && <div className="src-info bad-text">{s.error}</div>}
+      <div className="src-info" data-testid={`tf-sub-auto-summary-${s.id}`}>
+        🤖 {on.length ? `торгует: ${on.map((e) => e.label).join(', ')}` : 'автоторговля выключена'}{openPositions ? ` · позиций на биржах: ${openPositions}` : ''}
+      </div>
       <div className="add-asset-row tf-sub-actions">
+        <button type="button" className="ghost" onClick={() => setAuto(!auto)} aria-expanded={auto} data-testid={`tf-sub-auto-toggle-${s.id}`}>{auto ? '▾' : '▸'} 🤖 Автоторговля</button>
         <button type="button" className="ghost" disabled={!!api.busy} onClick={() => void api.pause(s)} data-testid={`tf-sub-pause-${s.id}`}>{s.paused ? '▶ Снять с паузы' : '⏸ Пауза'}</button>
         <button type="button" className="ghost" disabled={!!api.busy} onClick={() => void api.example(s)} data-testid={`tf-sub-example-${s.id}`} title={HELP.tradfi_signals_example}>Пример</button>
         {confirm ? (
@@ -85,6 +157,40 @@ function Sub({ s, api }: { s: TradfiSignalSub; api: SignalsApi }) {
           <button type="button" className="ghost" disabled={!!api.busy} onClick={() => setConfirm(true)} data-testid={`tf-sub-delete-${s.id}`} aria-label={`Выключить сигналы «${s.name}»`}>✕</button>
         )}
       </div>
+      {confirm && openPositions > 0 && <div className="src-info warn-text">по конфигу открыты позиции на биржах: после удаления бот перестанет их вести (безубыток, закрытие по развороту и перед выходными). Стоп и тейки на бирже останутся.</div>}
+      {auto && (
+        <div className="tf-auto" data-testid={`tf-auto-block-${s.id}`}>
+          <div className="src-info">Автоторговля <Help text={HELP.tradfi_autotrade} /> · размер <Help text={HELP.tradfi_autotrade_size} /> · «открывать» <Help text={HELP.tradfi_autotrade_open} /></div>
+          {!api.data?.auto_enabled && <div className="src-info warn-text">автоторговля TradFi выключена на сервере (TRADFI_AUTOTRADE=false)</div>}
+          {exchanges.map((e) => <AutoRow key={e.name} s={s} ex={e} api={api} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Тикеры инструментов на биржах и проверка по подключённым счетам (кнопка «Проверить тикеры»). */
+function TickersCheck({ api }: { api: SignalsApi }) {
+  const t = api.tickers;
+  return (
+    <div className="tf-tickers" data-testid="tf-tickers">
+      <div className="add-asset-row">
+        <button type="button" className="ghost" disabled={!!api.busy} onClick={() => void api.checkTickers(true)} data-testid="tf-tickers-check">Проверить тикеры</button>
+        <Help text={HELP.tradfi_autotrade_tickers} />
+      </div>
+      {t && t.rows.map((r) => (
+        <div className="src-info" key={r.instrument} data-testid={`tf-tickers-${r.instrument}`}>
+          <b>{r.instrument.toUpperCase()}</b>:{' '}
+          {t.exchanges.map((e) => {
+            const x = r.ex[e.name];
+            if (!x || !x.ticker) return <span key={e.name} className="muted">{e.label}: нет · </span>;
+            const c = x.check;
+            const mark = c == null ? '' : c.ok === true ? ' ✓' : c.ok === false ? ' ✗' : ' ?';
+            const extra = c && c.ok ? [c.price != null ? `цена ${c.price}` : '', c.max_leverage ? `до ${c.max_leverage}×` : ''].filter(Boolean).join(', ') : c?.note ?? '';
+            return <span key={e.name} className={c?.ok === false ? 'bad-text' : ''}>{e.label}: {x.ticker}{mark}{extra ? ` (${extra})` : ''} · </span>;
+          })}
+        </div>
+      ))}
     </div>
   );
 }
@@ -118,6 +224,7 @@ export default function TradfiSignalsSection({ p, instrument, api }: { p: Params
       </div>
       {full && <div className="src-info warn-text">отслеживается максимум {d?.max}: удалите ненужные</div>}
       {d && d.subs.length > 0 && <div className="tf-subs">{d.subs.map((s) => <Sub key={s.id} s={s} api={api} />)}</div>}
+      <TickersCheck api={api} />
       {d && !d.subs.length && !off && <div className="src-info">пока ничего не отслеживается</div>}
       {api.notice && <div className="src-info pos" data-testid="tf-signals-notice">{api.notice}</div>}
       {api.error && <div className="src-info bad-text" data-testid="tf-signals-error">{api.error}</div>}

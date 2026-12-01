@@ -174,7 +174,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
   };
   const toMonitor = async () => {
     if (coin || deepCoin || dual || tf) {
-      setCfgMsg(tf ? 'Режим «TradFi» работает только в бэктесте: в мониторинг и автоторговлю его добавить нельзя (сигналы в Telegram включаются в разделе «Сигналы в Telegram»).' : 'Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
+      setCfgMsg(tf ? 'Режим «TradFi» в мониторинг и общую автоторговлю не добавляется: сигналы в Telegram и автоторговля по нему включаются в разделе «Сигналы в Telegram» панели TradFi.' : 'Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
       setTimeout(() => setCfgMsg(null), 9000);
       return;
     }

@@ -5,6 +5,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Optional
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -17,6 +18,7 @@ from .db import Database, DbError
 from .core import backtest
 from .data import UI_TIMEFRAMES, DataStore
 from .tradfi import presets as tradfi_presets
+from .tradfi.autotrade import AutoTrader
 from .tradfi.notify import Refused as SignalRefused, TradfiNotifier
 from .tradfi.schema import symbol_of
 from .tradfi.sync import TradfiSync
@@ -119,7 +121,8 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
 
     db = Database(s.db_file)
     if tradfi_notifier is None:
-        tradfi_notifier = TradfiNotifier(db, store.tradfi, s.defaults, Telegram(lambda: s.signalbot_token or "", base=s.telegram_api), lock_path=str(Path(s.db_file).parent / "tradfi_signals.lock"), max_subs=s.tradfi_signals_max)
+        tradfi_notifier = TradfiNotifier(db, store.tradfi, s.defaults, Telegram(lambda: s.signalbot_token or "", base=s.telegram_api), lock_path=str(Path(s.db_file).parent / "tradfi_signals.lock"), max_subs=s.tradfi_signals_max,
+                                         auto=AutoTrader(db, lambda uid, ex: adapter_for(db, uid, ex)))
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -227,6 +230,13 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
     class SignalPauseIn(BaseModel):
         paused: bool
 
+    class SignalAutoIn(BaseModel):
+        exchange: str = Field(description="биржа: hyperliquid (и hyperliquid2…), bybit, upscale")
+        open: Optional[bool] = Field(None, description="открывать позиции по сигналам этого конфига на бирже")
+        base: Optional[str] = Field(None, description="от чего считать размер: config (депозит конфига) или account (капитал счёта)")
+        trade_pct: Optional[float] = Field(None, description="своя доля капитала на сделку для этой биржи, % (пусто — как в конфиге)")
+        leverage: Optional[float] = Field(None, description="своё плечо для этой биржи (пусто — как в конфиге)")
+
     def signal_call(action, *args):
         try:
             return action(*args)
@@ -254,11 +264,28 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         return tradfi_notifier.status(request.state.user)
 
     @app.delete("/api/tradfi/signals/{sub_id}")
-    def tradfi_signals_remove(sub_id: int, request: Request):
-        """Выключает сигналы по конфигу; открытые позиции по нему больше не отслеживаются."""
-        if not db.remove_tradfi_sub(request.state.user["id"], sub_id):
+    def tradfi_signals_remove(sub_id: int, request: Request, force: bool = Query(False, description="убрать, даже если по конфигу открыты позиции на биржах")):
+        """Выключает сигналы по конфигу. Если по нему открыты позиции на биржах, нужен force=true: без конфига бот перестаёт их вести (безубыток, закрытие по развороту и перед выходными)."""
+        user = request.state.user
+        if not force:
+            why = signal_call(tradfi_notifier.removal_blocker, user, sub_id)
+            if why:
+                raise HTTPException(409, why)
+        if not db.remove_tradfi_sub(user["id"], sub_id):
             raise HTTPException(404, "Такого конфига в списке нет")
+        return tradfi_notifier.status(user)
+
+    @app.put("/api/tradfi/signals/{sub_id}/auto")
+    def tradfi_signals_auto(sub_id: int, body: SignalAutoIn, request: Request):
+        """Автоторговля конфига на одной бирже: включить / выключить «открывать по сигналам», база размера, своя доля и плечо. Без подключённого счёта действия только пишутся в журнал (симуляция)."""
+        patch = {k: v for k, v in body.model_dump().items() if k != "exchange" and k in body.model_fields_set}
+        signal_call(tradfi_notifier.set_auto, request.state.user, sub_id, body.exchange, patch)
         return tradfi_notifier.status(request.state.user)
+
+    @app.get("/api/tradfi/tickers")
+    def tradfi_tickers(request: Request, check: bool = Query(False, description="спросить у подключённых счетов, есть ли такие контракты")):
+        """Тикеры инструментов TradFi на биржах (по таблице и TRADFI_TICKERS); check=true — проверка по живым спискам рынков подключённых счетов."""
+        return tradfi_notifier.tickers_report(request.state.user, check)
 
     @app.post("/api/tradfi/signals/test")
     def tradfi_signals_test(request: Request):

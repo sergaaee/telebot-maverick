@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS tradfi_subs (
     state TEXT NOT NULL,
     paused INTEGER NOT NULL DEFAULT 0,
     created REAL NOT NULL,
+    auto TEXT,
     UNIQUE (user_id, name)
 );
 CREATE INDEX IF NOT EXISTS idx_autolog_user ON auto_log(user_id, id);
@@ -232,6 +233,8 @@ class Database:
                 c.execute("ALTER TABLE users ADD COLUMN digest TEXT")
             if "digest_ts" not in ucols:     # когда сводка последний раз отправлена
                 c.execute("ALTER TABLE users ADD COLUMN digest_ts REAL")
+            if "auto" not in {r["name"] for r in c.execute("PRAGMA table_info(tradfi_subs)")}:      # автоторговля по конфигу TradFi: JSON {биржа: {open, base, trade_pct, leverage}}; NULL = выключена везде
+                c.execute("ALTER TABLE tradfi_subs ADD COLUMN auto TEXT")
             cols = {r["name"] for r in c.execute("PRAGMA table_info(configs)")}
             if "auto" not in cols:           # автомод: JSON {"open": bool, "manage": bool}; NULL = выключен
                 c.execute("ALTER TABLE configs ADD COLUMN auto TEXT")
@@ -575,6 +578,13 @@ class Database:
         names = EXCHANGES if exchange is None else (exchange,)
         n = 0
         with self.conn() as c:
+            for row in c.execute("SELECT id, auto FROM tradfi_subs WHERE user_id=?", (user_id,)).fetchall():            # конфиги TradFi: открытие по сигналам выключается там же
+                auto = self.tradfi_auto(row["auto"])
+                if any(auto[x]["open"] for x in names):
+                    for x in names:
+                        auto[x]["open"] = False
+                    c.execute("UPDATE tradfi_subs SET auto=? WHERE id=?", (json.dumps(auto, ensure_ascii=False), row["id"]))
+                    n += 1
             for row in c.execute("SELECT * FROM configs WHERE user_id=?", (user_id,)).fetchall():
                 cfg = self._cfg(row)
                 if any(cfg["ex"][x]["open"] or cfg["ex"][x]["manage"] for x in names):
@@ -797,12 +807,39 @@ class Database:
     # ---------------- сигналы TradFi в Telegram ----------------
     # Подписка — копия настроек бэктеста режима TradFi (params) на момент включения, поэтому правки в интерфейсе её не меняют. state ведёт и читает только уведомитель
     # (app/tradfi/notify.py): с каких пор слать входы, открытые позиции, неотправленные сообщения, итоги по подписке.
+    AUTO_BASES = ("config", "account")
+
+    @staticmethod
+    def tradfi_auto(raw):
+        """Настройки автоторговли подписки по всем биржам: {биржа: {open, base ('config' — от депозита конфига, 'account' — от капитала на бирже), trade_pct, leverage}}.
+        trade_pct и leverage — свои доля и плечо для этой биржи поверх настроек конфига (None — как в конфиге)."""
+        data = json.loads(raw) if isinstance(raw, str) and raw else (raw if isinstance(raw, dict) else {})
+        out = {}
+        for name in EXCHANGES:
+            x = data.get(name) if isinstance(data.get(name), dict) else {}
+            out[name] = {"open": bool(x.get("open")), "base": x.get("base") if x.get("base") in Database.AUTO_BASES else "config",
+                         "trade_pct": x.get("trade_pct") if isinstance(x.get("trade_pct"), (int, float)) and x.get("trade_pct") > 0 else None,
+                         "leverage": x.get("leverage") if isinstance(x.get("leverage"), (int, float)) and x.get("leverage") > 0 else None}
+        return out
+
     @staticmethod
     def _sub(row):
         if row is None:
             return None
         return {"id": row["id"], "user_id": row["user_id"], "name": row["name"], "instrument": row["instrument"], "params": json.loads(row["params"]),
-                "state": json.loads(row["state"]), "paused": bool(row["paused"]), "created": row["created"]}
+                "state": json.loads(row["state"]), "paused": bool(row["paused"]), "created": row["created"], "auto": Database.tradfi_auto(row["auto"])}
+
+    def set_tradfi_auto(self, user_id, sub_id, exchange, **patch):
+        """Меняет настройки автоторговли подписки на одной бирже (open, base, trade_pct, leverage). -> новые настройки биржи или None, если подписки нет."""
+        with self.conn() as c:
+            c.execute("BEGIN IMMEDIATE")            # чтение и запись одной транзакцией под замком: два быстрых изменения подряд (доля, плечо) не затирают друг друга
+            row = c.execute("SELECT auto FROM tradfi_subs WHERE id=? AND user_id=?", (sub_id, user_id)).fetchone()
+            if row is None:
+                return None
+            auto = self.tradfi_auto(row["auto"])
+            auto[exchange] = {**auto[exchange], **patch}
+            c.execute("UPDATE tradfi_subs SET auto=? WHERE id=?", (json.dumps(auto, ensure_ascii=False), sub_id))
+            return auto[exchange]
 
     def tradfi_subs(self, user_id):
         with self.conn() as c:

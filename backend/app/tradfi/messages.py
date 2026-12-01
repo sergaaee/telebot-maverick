@@ -226,3 +226,45 @@ def hello():
     return ("✅ <b>Сигналы TradFi подключены</b>\nСюда будут приходить входы по отмеченным конфигам режима TradFi (с картинкой, "
             "тейками и стопом) и итоги по ним.")
 
+
+
+# ---------- автоторговля ----------
+def auto_head(coin, preset, exchange):
+    return f"🤖 <b>Автоторговля · {escape(coin)} · {escape(exchange)}</b>\n{title(preset)}"
+
+
+def auto_opened(t, rec, coin, preset, exchange, ticker, note=""):
+    """Вход выполнен (или, в симуляции, был бы выполнен)."""
+    side = 1 if t["side"] == "long" else -1
+    dot, upper, _ = SIDES[side]
+    sim = rec.get("dry")
+    lines = [auto_head(coin, preset, exchange), "",
+             f"{dot} <b>{upper}</b> {'(симуляция: ордер не отправлялся)' if sim else 'открыт по рынку'} · <code>{escape(ticker)}</code>",
+             f"Вход ≈ <code>{price(rec['entry'])}</code> · объём {money(rec['notional'])} · плечо {number(rec['leverage'])}x · маржа {money(rec['margin'])}"]
+    if rec.get("stop"):
+        lines.append(f"🛑 Стоп: <code>{price(rec['stop'])}</code>")
+    elif t["stop_pct"] >= t["liq_pct"]:
+        lines.append("🛑 Стоп не ставится: ликвидация наступает раньше (как в расчёте)")
+    for i, (level, share) in enumerate(rec.get("takes") or [], 1):
+        lines.append(f"🎯 Тейк{'' if len(rec['takes']) == 1 else f' {i}'}: <code>{price(level)}</code> · {percent(share)} позиции")
+    if t["breakeven"]:
+        lines.append("↪️ После тейка 1 стоп переедет в безубыток")
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
+
+
+def auto_skipped(coin, preset, exchange, reason, failed=False):
+    return f"{auto_head(coin, preset, exchange)}\n\n{'⚠️ Вход не выполнен' if failed else '⏭ Вход пропущен'}: {escape(reason)}"
+
+
+def auto_moved(coin, preset, exchange, stop, sim=False):
+    return f"{auto_head(coin, preset, exchange)}\n\n↪️ Стоп перенесён в безубыток <code>{price(stop)}</code>{' (симуляция)' if sim else ''}"
+
+
+def auto_closed(coin, preset, exchange, why, sim=False):
+    return f"{auto_head(coin, preset, exchange)}\n\n🔒 Позиция закрыта по рынку{' (симуляция)' if sim else ''}: {escape(why)}"
+
+
+def auto_alert(coin, preset, exchange, text):
+    return f"{auto_head(coin, preset, exchange)}\n\n🚨 {escape(text)}"

@@ -74,7 +74,7 @@ def validate(params, defaults):
         raise ConfigError("Неверные параметры — " + "; ".join(msgs)) from None
     eff = effective_params(defaults, p)
     if eff.get("entry_mode") == "tradfi":
-        raise ConfigError("Режим «TradFi» работает только в бэктесте: в мониторинг, в бота и в автоторговлю его добавить нельзя (сигналы в Telegram по нему включаются в панели TradFi, раздел «Сигналы в Telegram») (поставьте другой режим входа)")
+        raise ConfigError("Режим «TradFi» работает только в бэктесте и в собственных сигналах панели TradFi: в мониторинг и в общего бота его добавить нельзя; сигналы в Telegram и автоторговля по нему включаются в разделе «Сигналы в Telegram» (поставьте другой режим входа)")
     if eff.get("entry_mode") in ("coin_index", "deep_coin", "dual_source"):
         raise ConfigError("Режимы входа «Coin Index монеты», «Deep + Coin Index» и «Два источника» пока работают только в бэктесте: в мониторинг и автоторговлю такой конфиг добавить нельзя (поставьте режим «Deep»)")
     # tps в effective_params уже списки словарей; null допустим только у необязательных параметров

@@ -15,13 +15,14 @@ import threading
 import time
 import uuid
 
-from ..db import DbError
+from ..db import EXCHANGES, DbError, is_hl
 from ..schemas import BacktestParams
 from ..service import ParamError, effective_params
-from . import chart, messages, signals
+from . import autotrade, chart, messages, signals, tickers
 from .schema import instrument_of
 from .service import SOURCE_LABELS, fee_percent, saved_settings
 from .telegram import TelegramError
+from ..trading import EXCHANGE_LABELS
 
 log = logging.getLogger("tradfi.signals")
 PERIOD = 10             # сек между проходами
@@ -44,13 +45,14 @@ class Refused(Exception):
 
 def new_state(latest, now):
     """Начальное состояние подписки: входы присылаются только после включения."""
-    return {"since": latest or now, "processed": latest or 0, "positions": [], "outbox": [], "sent": [], "turns": {}, "closed": 0, "wins": 0, "pnl": 0.0,
+    return {"since": latest or now, "processed": latest or 0, "positions": [], "outbox": [], "sent": [], "turns": {}, "trades": [], "closed": 0, "wins": 0, "pnl": 0.0,
             "problem": None, "fault": None, "error": None, "retry_at": 0}
 
 
 class TradfiNotifier:
-    def __init__(self, db, store, defaults, api, lock_path=None, render=chart.render, clock=time.time, pause=time.sleep, max_subs=10, period=PERIOD):
+    def __init__(self, db, store, defaults, api, lock_path=None, render=chart.render, clock=time.time, pause=time.sleep, max_subs=10, period=PERIOD, auto=None):
         self.db, self.store, self.defaults, self.api = db, store, defaults, api
+        self.auto = auto                                # автоторговля по сигналам (autotrade.AutoTrader); None — только сообщения
         self.lock_path, self.render, self.clock, self.pause = lock_path, render, clock, pause
         self.max_subs, self.period = max_subs, period
         self.lock = threading.RLock()
@@ -163,23 +165,31 @@ class TradfiNotifier:
         minute, latest = status["candles_until"], status["book_until"].get(source)
         if minute is None:
             return
+        managed = bool(autotrade.AutoTrader.live(st.get("trades") or []))              # по конфигу есть позиции на бирже: вести их надо и без Telegram, и на паузе
         if not chat:
-            # писать некуда: считать нечего, а когда чат появится, прошлые входы не нужны
+            # писать некуда: новых входов нет, а когда чат появится, прошлые входы не нужны
             st["problem"] = NO_CHAT
-            st["since"], st["processed"] = latest or st["since"], latest or st["processed"]
-            return self.save(sub)
-        if st.get("problem") == NO_CHAT:
+            if not managed:
+                st["since"], st["processed"] = latest or st["since"], latest or st["processed"]
+                return self.save(sub)
+        elif st.get("problem") == NO_CHAT:
             st["problem"] = None
-        paused = sub["paused"]
-        if paused and not st["positions"]:
+        paused = sub["paused"] or not chat
+        if paused and not st["positions"] and not managed:
             st["since"], st["processed"] = latest or st["since"], latest or st["processed"]
             return self.save(sub)
         new = latest is not None and minute >= latest and latest > st["processed"]
-        if new:
-            self.full(sub, setup, minute, latest, paused)
-        else:
-            self.track(sub, setup, minute, st["processed"])
+        news = self.full(sub, setup, minute, latest, paused) if new else self.track(sub, setup, minute, st["processed"])
+        self.run_auto(sub, setup, news)
         self.save(sub)
+
+    def run_auto(self, sub, setup, news):
+        """Автоторговля: исполнения расчёта -> действия на биржах, входы по новым сигналам, сверка закрытых по расчёту позиций."""
+        st = sub["state"]
+        if self.auto is None or not (news or st.get("trades")):
+            return
+        m = self.store.minutes(setup[0])
+        self.auto.step(sub, st, news or [], m.c[-1] if len(m) else None, self.coin(setup[0]), lambda text: self.queue(st, text), checkpoint=lambda: self.save(sub))
 
     def full(self, sub, setup, minute, latest, paused):
         """Новый снимок стакана: полный расчёт конфига — новые входы и позиции по ним, свежие моменты разворотов для открытых позиций."""
@@ -194,7 +204,7 @@ class TradfiNotifier:
         if paused:
             st["since"] = latest
         if found["problem"]:
-            return
+            return []
         st["turns"] = found["turns"]
         for signal in found["signals"]:
             key = f"{signal['side']}|{signal['time']}"
@@ -207,14 +217,17 @@ class TradfiNotifier:
             spec = {"coin": coin, **{k: signal[k] for k in ("side", "entry", "takes", "stop", "candles")}}
             self.queue(st, messages.entry({**signal, "source": source}, coin, sub["name"], current=found["price"]), chart=spec,
                        expires=signal["time"] + FRESH_ENTRY, position=position["id"])
-        self.track(sub, setup, minute, found["latest"] or latest)
+            trade = self.auto.new_trade(sub, position, signal, self.store.info(instrument)["max_leverage"], found["price"]) if self.auto else None
+            if trade:
+                st.setdefault("trades", []).append(trade)
+        return self.track(sub, setup, minute, found["latest"] or latest)
 
     def track(self, sub, setup, minute, known):
         """Досчитывает позиции, о которых сообщено, по минутным свечам: исполнения превращаются в сообщения об итогах."""
         st = sub["state"]
         due = [p for p in st["positions"] if p["checked"] < minute]
         if not due:
-            return
+            return []
         m = self.store.minutes(setup[0])
         results = [signals.follow(m, p, st["turns"], self.clock(), known) for p in due]
         by_id = {p["id"]: p for p in st["positions"]}
@@ -245,6 +258,7 @@ class TradfiNotifier:
         else:
             for item in news:
                 self.queue(st, messages.result(item, coin, sub["name"], st), position=item["position"]["id"])
+        return news
 
     # ---------- очередь ----------
     def queue(self, st, text, chart=None, expires=None, position=None):
@@ -261,7 +275,11 @@ class TradfiNotifier:
                     return
                 item = st["outbox"][0]
                 if item["expires"] and self.clock() > item["expires"]:
-                    # опоздавший вход не присылается, а значит, и итогов по нему не будет
+                    # опоздавший вход не присылается, а значит, и итогов по нему не будет; если по позиции торгуют на бирже, её расчёт ведётся дальше (безубыток, закрытие по развороту)
+                    if any(t["id"] == item["position"] for t in autotrade.AutoTrader.live(st.get("trades") or [])):
+                        st["outbox"] = [o for o in st["outbox"] if o["id"] != item["id"]]
+                        self.save(sub)
+                        continue
                     st["positions"] = [p for p in st["positions"] if p["id"] != item["position"]]
                     st["outbox"] = [o for o in st["outbox"] if o["id"] != item["id"] and o["position"] != item["position"]]
                     self.save(sub)
@@ -384,6 +402,92 @@ class TradfiNotifier:
         self.api.send(self.chat_of(user), messages.hello())
         self.errors.pop("отправка", None)
 
+    # ---------- автоторговля: настройки и проверки со страницы ----------
+    def exchanges_of(self, user):
+        """Биржи для страницы: подключён ли счёт (без него автоторговля — симуляция в журнале), боевой он или тестовый. Дополнительные счета Hyperliquid — только подключённые."""
+        accounts = {a["exchange"]: a for a in self.db.list_exchange_accounts(user["id"])}
+        out = []
+        for name in EXCHANGES:
+            acc = accounts.get(name)
+            if acc is None and is_hl(name) and name != "hyperliquid":
+                continue
+            out.append({"name": name, "label": EXCHANGE_LABELS.get(name, name), "connected": acc is not None, "testnet": bool(acc and acc.get("testnet")), "net": (acc or {}).get("net")})
+        return out
+
+    def trades_of(self, sub):
+        """Открытые по конфигу сделки на биржах: что сейчас происходит с позицией на каждой бирже."""
+        return [{"time": t["time"], "side": t["side"], "ex": {ex: r["status"] for ex, r in t["ex"].items()}, "closed": t["closed_at"] is not None}
+                for t in autotrade.AutoTrader.live(sub["state"].get("trades") or [])]
+
+    def set_auto(self, user, sub_id, exchange, patch):
+        """Настройки автоторговли конфига на одной бирже: open (открывать по сигналам), base ('config' | 'account'), trade_pct и leverage (своё для биржи; None — как в конфиге)."""
+        sub = self.sub_of(user, sub_id)
+        if exchange not in EXCHANGES:
+            raise Refused(422, "Неизвестная биржа")
+        clean = {}
+        if "base" in patch:
+            if patch["base"] not in self.db.AUTO_BASES:
+                raise Refused(422, "База размера: «config» (депозит конфига) или «account» (капитал счёта)")
+            clean["base"] = patch["base"]
+        for key, top in (("trade_pct", 100.0), ("leverage", 100.0)):
+            if key in patch:
+                v = patch[key]
+                if v is not None and not (isinstance(v, (int, float)) and 0 < v <= top):
+                    raise Refused(422, f"{'Доля сделки' if key == 'trade_pct' else 'Плечо'}: число больше 0 и не больше {top:g} (пусто — как в конфиге)")
+                clean[key] = v
+        if patch.get("open"):
+            if not autotrade.enabled():
+                raise Refused(409, "Автоторговля TradFi выключена на сервере (TRADFI_AUTOTRADE=false)")
+            if not self.db.get_user(user["id"]).get("telegram_id"):
+                raise Refused(409, "Автоторговля присылает сообщения о каждом действии в Telegram: " + NO_CHAT)
+            try:
+                tickers.trade_symbol(sub["instrument"], exchange)
+            except tickers.NoTicker as e:
+                raise Refused(422, f"{e}: на {EXCHANGE_LABELS.get(exchange, exchange)} торговать этим инструментом нельзя")
+            clean["open"] = True
+        elif "open" in patch:
+            clean["open"] = False
+        new = self.db.set_tradfi_auto(user["id"], sub_id, exchange, **clean)
+        log.info("автоторговля TradFi: пользователь %s, конфиг «%s», %s: %s", user["id"], sub["name"], exchange, new)
+        return new
+
+    def removal_blocker(self, user, sub_id):
+        """Почему конфиг нельзя убрать без подтверждения: по нему открыты позиции на биржах, и без конфига их некому вести (безубыток, закрытие по развороту и перед выходными)."""
+        sub = self.sub_of(user, sub_id)
+        live = [(ex, r["status"]) for t in autotrade.AutoTrader.live(sub["state"].get("trades") or []) for ex, r in t["ex"].items() if r["status"] in ("open", "closing", "opening")]
+        if not live:
+            return None
+        names = ", ".join(sorted({EXCHANGE_LABELS.get(ex, ex) for ex, _ in live}))
+        return f"По конфигу открыты позиции на биржах ({names}): без конфига бот перестанет вести их — переносить стоп в безубыток и закрывать по развороту и перед выходными. Стоп и тейки на бирже останутся."
+
+    def tickers_report(self, user, check=False):
+        """Таблица тикеров инструментов по биржам; check=True — ещё и спрашивает рынки у подключённых счетов (есть ли контракт, цена, максимум плеча)."""
+        exchanges = [e for e in self.exchanges_of(user) if e["connected"] or e["name"] in ("hyperliquid", "bybit", "upscale")]
+        table = tickers.table()
+        rows = []
+        for name in table:
+            try:
+                coin = self.coin(name)
+            except (KeyError, FileNotFoundError):
+                coin = name
+            row = {"instrument": name, "coin": coin, "ex": {}}
+            for e in exchanges:
+                ex = e["name"]
+                try:
+                    shown, symbol = tickers.label(name, ex), tickers.trade_symbol(name, ex)
+                except tickers.NoTicker:
+                    row["ex"][ex] = {"ticker": None, "check": None}
+                    continue
+                result = None
+                if check and e["connected"] and self.auto is not None:
+                    try:
+                        result = self.auto.adapter_for(user["id"], ex).check_symbol(symbol)
+                    except Exception as err:                          # одна биржа не отвечает — остальные проверяются
+                        result = {"ok": None, "note": str(err)[:200]}
+                row["ex"][ex] = {"ticker": shown, "check": result}
+            rows.append(row)
+        return {"exchanges": exchanges, "rows": rows}
+
     def status(self, user):
         subs = []
         for sub in self.db.tradfi_subs(user["id"]):
@@ -393,6 +497,14 @@ class TradfiNotifier:
             except (KeyError, FileNotFoundError):
                 coin = sub["instrument"]
             subs.append({"id": sub["id"], "name": sub["name"], "instrument": sub["instrument"], "coin": coin, "paused": sub["paused"], "closed": st["closed"], "wins": st["wins"],
-                         "pnl": st["pnl"], "open": len(st["positions"]), "queued": len(st["outbox"]), "problem": st.get("fault") or st.get("problem"), "error": st.get("error"), "created": sub["created"]})
+                         "pnl": st["pnl"], "open": len(st["positions"]), "queued": len(st["outbox"]), "problem": st.get("fault") or st.get("problem"), "error": st.get("error"), "created": sub["created"],
+                         "auto": sub["auto"], "trades": self.trades_of(sub), "tickers": {ex: self._ticker(sub["instrument"], ex) for ex in EXCHANGES}})
         return {"enabled": not self.off, "problem": self.off or None, "bot": None if self.off else self.bot[0], "telegram": bool((self.db.get_user(user["id"]) or user).get("telegram_id")), "max": self.max_subs,
-                "errors": list(dict.fromkeys(self.errors.values())), "subs": subs}
+                "errors": list(dict.fromkeys(self.errors.values())), "subs": subs, "auto_enabled": self.auto is not None and autotrade.enabled(), "exchanges": self.exchanges_of(user)}
+
+    @staticmethod
+    def _ticker(instrument, exchange):
+        try:
+            return tickers.label(instrument, exchange)
+        except tickers.NoTicker:
+            return None

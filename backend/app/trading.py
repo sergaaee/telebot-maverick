@@ -88,6 +88,18 @@ class ExchangeAdapter:
         """Снимает все стопы позиции (тейки не трогает). -> сколько снято."""
         return 0
 
+    def clear_orders(self, symbol, side):
+        """Снимает ВСЕ висящие reduce-only ордера закрытия позиции side (стопы и тейки). Нужно, когда позиция уже закрыта, а ордера остались. -> сколько снято."""
+        return 0
+
+    def last_price(self, symbol):
+        """Текущая цена контракта на этой бирже (None — не знаем: симуляция)."""
+        return None
+
+    def check_symbol(self, symbol):
+        """Есть ли такой контракт на бирже: {"ok": bool, "price", "max_leverage", "note"}. Ничего не покупает."""
+        return {"ok": None, "note": "счёт не подключён — проверить нечем"}
+
 
 class DryRunAdapter(ExchangeAdapter):
     """Ничего не отправляет: возвращает то, что было бы сделано."""
@@ -155,16 +167,39 @@ class HyperliquidAdapter(ExchangeAdapter):
     def hl_symbol(symbol):
         return f"{symbol.split('/')[0]}/USDC:USDC"
 
+    # Рынки HIP-3 (dex «xyz»: GOLD, SILVER, CL, SP500, XYZ100) ccxt отдаёт только по запросу с именем dex: без него позиции и ордера этих рынков в списках «всех позиций и ордеров» не видны —
+    # а по ним работают сверка перед входом, «аварийная остановка» и страница счёта. Какие dex опрашивать — HL_HIP3_DEXES (через запятую, по умолчанию xyz; пусто — никакие).
+    @staticmethod
+    def hip3_dexes():
+        raw = os.getenv("HL_HIP3_DEXES")
+        return tuple(x.strip() for x in ("xyz" if raw is None else raw).split(",") if x.strip())
+
     # ----- особенности бирж (Bybit переопределяет) -----
     def _set_leverage(self, ex, sym, leverage):
         self._call("плечо", ex.set_leverage, int(max(1, round(leverage))), sym, {"marginMode": "isolated"})
 
     def _open_orders(self, ex, sym=None):
-        """Открытые ордера, включая условные (стопы)."""
-        return self._call("ордера", ex.fetch_open_orders, sym) if sym else self._call("ордера", ex.fetch_open_orders)
+        """Открытые ордера, включая условные (стопы); без символа — и по рынкам HIP-3."""
+        if sym:
+            return self._call("ордера", ex.fetch_open_orders, sym)
+        rows = list(self._call("ордера", ex.fetch_open_orders) or [])
+        for dex in self.hip3_dexes():
+            try:
+                rows += self._call("ордера", ex.fetch_open_orders, None, None, None, {"dex": dex}) or []
+            except ExchangeError as e:                                  # dex недоступен — обычные рынки не страдают
+                self._log("hip3_orders_skipped", "warn", dex=dex, error=str(e)[:200])
+        return rows
 
     def _positions_raw(self, ex, symbols=None):
-        return self._call("позиции", ex.fetch_positions, symbols) if symbols else self._call("позиции", ex.fetch_positions)
+        if symbols:
+            return self._call("позиции", ex.fetch_positions, symbols)
+        rows = list(self._call("позиции", ex.fetch_positions) or [])
+        for dex in self.hip3_dexes():
+            try:
+                rows += self._call("позиции", ex.fetch_positions, None, {"dex": dex}) or []
+            except ExchangeError as e:
+                self._log("hip3_positions_skipped", "warn", dex=dex, error=str(e)[:200])
+        return rows
 
     def _cancel(self, ex, order, sym):
         ex.cancel_order(order["id"], sym)
@@ -375,6 +410,37 @@ class HyperliquidAdapter(ExchangeAdapter):
         self._log("order_ok", kind="clear_stops", symbol=sym, removed=removed)
         return removed
 
+    def last_price(self, symbol):
+        ex = self._x()
+        return self._price(ex, self.hl_symbol(symbol))
+
+    def check_symbol(self, symbol):
+        """Контракт есть на бирже? -> {"ok", "symbol" (как на бирже), "price", "max_leverage", "note"}."""
+        ex = self._x()
+        sym = self.hl_symbol(symbol)
+        m = (getattr(ex, "markets", None) or {}).get(sym)
+        if not m or m.get("active") is False:
+            near = sorted(s for s in (getattr(ex, "markets", None) or {}) if s.split("/")[0].upper().endswith(symbol.split("/")[0].upper().split("-")[-1]))[:5]
+            return {"ok": False, "symbol": sym, "note": f"на {self.label} нет контракта {sym}" + (f" (похожие: {', '.join(near)})" if near else "")}
+        out = {"ok": True, "symbol": sym, "max_leverage": ((m.get("limits") or {}).get("leverage") or {}).get("max"), "price": None, "note": ""}
+        try:
+            out["price"] = self._price(ex, sym)
+        except Exception as e:
+            out["note"] = f"цену получить не удалось: {str(e)[:120]}"
+        return out
+
+    def clear_orders(self, symbol, side):
+        ex = self._x()
+        sym = self.hl_symbol(symbol)
+        exit_side = "sell" if side == "long" else "buy"
+        removed = 0
+        for o in self._open_orders(ex, sym) or []:
+            if o.get("reduceOnly") and o.get("side") == exit_side:
+                self._call("снятие ордера", self._cancel, ex, o, sym)
+                removed += 1
+        self._log("order_ok", kind="clear_orders", symbol=sym, removed=removed)
+        return removed
+
     def close_market(self, symbol, side, share=1.0):
         ex = self._x()
         sym = self.hl_symbol(symbol)
@@ -509,6 +575,10 @@ class BybitAdapter(HyperliquidAdapter):
     @staticmethod
     def hl_symbol(symbol):
         return symbol                   # у Bybit тот же «BTC/USDT:USDT», что и в расчёте
+
+    @staticmethod
+    def hip3_dexes():
+        return ()                       # HIP-3 — только Hyperliquid
 
     def _set_leverage(self, ex, sym, leverage):
         lev = int(max(1, round(leverage)))

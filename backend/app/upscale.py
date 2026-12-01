@@ -235,6 +235,28 @@ class UpscaleAdapter(ExchangeAdapter):
             raise ExchangeError("Upscale: нет текущей цены рынка")
         return p
 
+    def last_price(self, symbol):
+        return self._price(self._market(symbol, closing=True))
+
+    def check_symbol(self, symbol):
+        """Рынок есть на счёте? -> {"ok", "symbol", "price", "max_leverage", "note"}; «на паузе / закрыт» — ok=True с пометкой в note."""
+        base = self.base_of(symbol)
+        try:
+            m = self._market(symbol)
+            note = ""
+        except ExchangeError as e:
+            known = sorted({((x.get("config") or {}).get("baseAsset") or "?") for x in self.markets()})
+            if not any(((x.get("config") or {}).get("baseAsset") or "").upper() == base for x in self.markets()):
+                return {"ok": False, "symbol": base, "note": f"на Upscale нет рынка {base}; доступны: {', '.join(known[:40])}"}
+            m, note = self._market(symbol, closing=True), str(e)
+        try:
+            price = self._price(m)
+        except ExchangeError:
+            price = None
+        raw = ((m.get("settings") or {}).get("maxLeverageByAccount") or {}).get(self.account_id)         # максимум плеча для этого счёта (зависит от фазы счёта)
+        hi = from_fp9(raw) if raw else None
+        return {"ok": True, "symbol": base, "price": price, "max_leverage": hi, "note": note}
+
     def min_order_value(self, symbol=None, price=None):
         """Минимальный объём ордера в документации не указан; для тестовой позиции берём UPSCALE_MIN_NOTIONAL (10 $ по умолчанию) — меньше биржа отклонит с понятным кодом."""
         try:
