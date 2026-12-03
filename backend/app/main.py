@@ -18,6 +18,7 @@ from .db import Database, DbError
 from .core import backtest
 from .data import UI_TIMEFRAMES, DataStore
 from .tradfi import presets as tradfi_presets
+from .tradfi import views as tradfi_views
 from .tradfi.autotrade import AutoTrader
 from .tradfi.notify import Refused as SignalRefused, TradfiNotifier
 from .tradfi.schema import symbol_of
@@ -203,17 +204,44 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         return {"instrument": instrument, "version": t.version(instrument), **t.status(instrument), "sync": tradfi_sync.snapshot(instrument)}
 
     @app.get("/api/tradfi/presets")
-    def tradfi_preset_list(instrument: str = Query(..., description="например gold")):
-        """Наборы tradfi_smart этого инструмента из папки TRADFI_PRESETS (presets/<инструмент>/*.json), свежие первыми."""
+    def tradfi_preset_list(request: Request, instrument: str = Query(..., description="например gold")):
+        """Наборы этого инструмента из папки TRADFI_PRESETS (presets/<инструмент>/*.json), свежие первыми: из tradfi_smart (видны всем) и сохранённые с сайта (видны владельцу)."""
         folder = s.tradfi_presets / instrument
-        return {"dir": str(s.tradfi_presets), "exists": folder.is_dir(), "presets": tradfi_presets.list_presets(s.tradfi_presets, instrument)}
+        return {"dir": str(s.tradfi_presets), "exists": folder.is_dir(), "presets": tradfi_presets.list_presets(s.tradfi_presets, instrument, request.state.user["id"])}
 
     @app.get("/api/tradfi/presets/{instrument}/{file}")
-    def tradfi_preset_get(instrument: str, file: str):
-        data = tradfi_presets.read_preset(s.tradfi_presets, instrument, file)
+    def tradfi_preset_get(instrument: str, file: str, request: Request):
+        data = tradfi_presets.read_preset(s.tradfi_presets, instrument, file, request.state.user["id"])
         if data is None:
             raise HTTPException(404, "Такого набора нет")
         return data
+
+    class PresetSaveIn(BaseModel):
+        name: str = Field(min_length=1, max_length=120, description="имя набора (станет именем файла)")
+        preset: dict = Field(description="набор в формате tradfi_smart: {settings: {...}, results?: {...}}")
+        overwrite: bool = Field(False, description="заменить свой набор с таким именем")
+
+    @app.post("/api/tradfi/presets/{instrument}")
+    def tradfi_preset_save(instrument: str, body: PresetSaveIn, request: Request):
+        """Сохраняет набор с сайта в библиотеку на сервере: presets/<инструмент>/<имя>.json, формат tradfi_smart. Потом он виден в списке «Наборы» и применяется как любой другой."""
+        if instrument not in {i["id"] for i in store.tradfi.instruments()}:
+            raise HTTPException(422, f"Неизвестный инструмент «{instrument}»")
+        uid = request.state.user["id"]
+        try:
+            file = tradfi_presets.save_preset(s.tradfi_presets, instrument, body.name, body.preset, uid, body.overwrite)
+        except tradfi_presets.PresetError as e:
+            raise HTTPException(e.status, str(e)) from None
+        return {"file": file, "dir": str(s.tradfi_presets), "presets": tradfi_presets.list_presets(s.tradfi_presets, instrument, uid)}
+
+    @app.delete("/api/tradfi/presets/{instrument}/{file}")
+    def tradfi_preset_delete(instrument: str, file: str, request: Request):
+        """Удаляет свой набор, сохранённый с сайта (наборы из tradfi_smart и чужие не удаляются)."""
+        uid = request.state.user["id"]
+        try:
+            tradfi_presets.delete_preset(s.tradfi_presets, instrument, file, uid)
+        except tradfi_presets.PresetError as e:
+            raise HTTPException(e.status, str(e)) from None
+        return {"presets": tradfi_presets.list_presets(s.tradfi_presets, instrument, uid)}
 
     @app.post("/api/tradfi/sync/run")
     def tradfi_sync_run():
@@ -516,10 +544,24 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
             entries += [evaluate_entry(store, s.defaults, f"Прогон: {r['name']}", None, r["params"], None, False, available_fn) for r in db.list_runs(uid)
                         if r["params"].get("entry_mode") != "tradfi"]       # режим TradFi только в бэктесте
         ads = _adapters(request, db)
-        return {"entries": entries, "log": db.list_auto_log(uid, 50), "exchange": ads["hyperliquid"].describe(), "bot": watchdog.bot_status(db),
+        subs = db.tradfi_subs(uid)                                    # конфиги TradFi (раздел «Сигналы в Telegram»): расчёт по их настройкам и статусы позиций на биржах
+        return {"entries": entries, "tradfi": [tradfi_views.entry(store, s.defaults, sub, tradfi_notifier.trades_of(sub)) for sub in subs],
+                "log": db.list_auto_log(uid, 50), "exchange": ads["hyperliquid"].describe(), "bot": watchdog.bot_status(db),
                 "account": manage_mod.account_quick(ads["hyperliquid"], uid),
                 "exchanges": {n: a.describe() for n, a in ads.items()}, "accounts": {n: manage_mod.account_quick(a, uid) for n, a in ads.items()},
                 "data": {"source": "Binance (свечи)", "now": int(time.time() * 1000)}}
+
+    @app.get("/api/monitor/tradfi/{sub_id}")
+    def monitor_tradfi_detail(sub_id: int, request: Request):
+        """Подробности конфига TradFi: позиция по расчёту, история сделок, статистика и его записи в журнале автомода."""
+        uid = request.state.user["id"]
+        sub = db.tradfi_sub(uid, sub_id)
+        if sub is None:
+            raise HTTPException(404, "Такого конфига TradFi нет")
+        out = tradfi_views.entry(store, s.defaults, sub, tradfi_notifier.trades_of(sub), detail=True)
+        tag = f"TradFi · {sub['name']}"
+        out["log"] = [x for x in db.list_auto_log(uid, 500) if (x["details"] or {}).get("config") == tag][:30]
+        return out
 
     def _guard(fn, *a, **k):
         try:
@@ -710,7 +752,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         Учитываются сохранённые настройки: отключённые стратегии не входят в расчёты, общий депозит (если задан) заменяет депозиты стратегий."""
         uid = request.state.user["id"]
         prefs = _pf_prefs(uid)
-        rows = portfolio.collect(store, s.defaults, db.list_configs(uid), available_fn)
+        rows = portfolio.collect(store, s.defaults, db.list_configs(uid), available_fn) + [tradfi_views.portfolio_row(store, s.defaults, sub) for sub in db.tradfi_subs(uid)]
         real = None
         for ad in _adapters(request, db).values():                  # реальные счета всех подключённых бирж складываются (Hyperliquid в USDC, Bybit в USDT — оба ≈ доллар)
             if not ad.real:

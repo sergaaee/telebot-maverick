@@ -168,7 +168,7 @@ class MonitorUI:
     def _s_list(self, user, live=False):
         cfgs = self.db.list_configs(user["id"])
         rows, kb = [], []
-        if not cfgs:
+        if not cfgs and not self.db.tradfi_subs(user["id"]):
             return ("📡 <b>Мониторинг</b>\nУ вас пока нет конфигов. Пришлите конфиг сообщением или файлом (кнопка «Скачать конфиг» на сайте) — он появится здесь.", [[("🔄 Обновить", "m"), ("❌ Закрыть позицию", "cl")]])
         total, opened = 0.0, 0
         for c in cfgs[:MAX_BUTTONS]:
@@ -191,7 +191,10 @@ class MonitorUI:
             rows.append(line)
         head = [f"📡 <b>Мониторинг</b> · стратегий: {len(cfgs)} · с позицией: {opened}" + (f" · открытый результат <b>{fm.usd(total)}</b>" if opened else ""), self._exchange_line(user), ""]
         body = "\n".join(head + rows)
-        body += "\n\n<i>Позиции — расчёт по свечам Binance, не данные биржи.</i>"
+        subs = self.db.tradfi_subs(user["id"])
+        if subs:                                                                      # конфиги TradFi: настройки на сайте, здесь — состояние по подписке
+            body += "\n\n" + fm.tradfi_list(subs)
+        body += "\n\n<i>Позиции — расчёт по свечам Binance (TradFi — по базе TradFi), не данные биржи.</i>"
         pair = []
         for c in cfgs[:MAX_BUTTONS]:
             e = self._entry(c)

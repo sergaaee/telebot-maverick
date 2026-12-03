@@ -32,6 +32,9 @@ function SizeInput({ item, field, onCommit }: { item: PfItem; field: 'trade_pct'
 }
 
 /** Портфель стратегий: сравнение, корреляция, суммарный риск, выгрузки и сводка в Telegram. */
+/** Строки конфигов TradFi в портфеле нумеруются от этого числа (сервер: tradfi/views.ID_BASE): у них нет конфига бота, куда можно записать размер. */
+const TRADFI_ROW_BASE = 1_000_000;
+
 export default function PortfolioPanel() {
   const [pf, setPf] = useState<Portfolio | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -241,7 +244,7 @@ export default function PortfolioPanel() {
                       <td className="nowrap"><SizeInput item={i} field="trade_pct" onCommit={(p) => setSize(i.id, p)} /></td>
                       <td className="nowrap"><SizeInput item={i} field="leverage" onCommit={(p) => setSize(i.id, p)} />
                         {i.overridden && <>{' '}<button type="button" className="ghost mini-btn" title="Вернуть размер из конфига" onClick={() => setSize(i.id, { trade_pct: null, leverage: null })} data-testid="pf-size-reset">↺</button>
-                          <button type="button" className="ghost mini-btn" title="Записать этот размер в конфиг (для новых входов автомода)" onClick={() => void toConfig(i)} data-testid="pf-size-save">в конфиг</button></>}
+                          {i.id < TRADFI_ROW_BASE && <button type="button" className="ghost mini-btn" title="Записать этот размер в конфиг (для новых входов автомода)" onClick={() => void toConfig(i)} data-testid="pf-size-save">в конфиг</button>}</>}
                         {i.overridden && i.liq_sim && <span className="warn-text small" title="Модель ликвидации включена: смена плеча не пересчитывает ликвидации"> ⚠</span>}</td>
                       <td className="neg" title={i.max_dd_pct != null ? `по закрытым сделкам: ${i.max_dd_pct.toFixed(1)}%` : undefined}>{i.max_dd_real_pct != null ? `${i.max_dd_real_pct.toFixed(1)}%` : i.max_dd_pct != null ? `${i.max_dd_pct.toFixed(1)}%` : '–'}</td><td>{i.sharpe != null ? i.sharpe.toFixed(2) : '–'}</td>
                     </>

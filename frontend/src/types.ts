@@ -472,6 +472,8 @@ export interface TradfiResult {
 export interface TradfiPresetItem {
   file: string;
   name: string;
+  /** сохранён с сайта этим пользователем (его можно заменить и удалить); иначе — из tradfi_smart */
+  own?: boolean;
   saved_at: string;
   source: TradfiBookSource | null;
   description: string[];
@@ -755,6 +757,15 @@ export interface MonitorPositionSummary {
 export interface MonitorEntry {
   name: string;
   title?: string;
+  /** 'tradfi' — конфиг TradFi (расчёт по его настройкам; управление в панели TradFi), config_id у него null */
+  kind?: 'tradfi';
+  tradfi_id?: number;
+  /** биржи, на которых включена автоторговля конфига TradFi */
+  auto_ex?: string[];
+  /** сделки конфига TradFi на биржах: статус на каждой бирже */
+  exchange_trades?: { time: number; side: 'long' | 'short'; ex: Record<string, string>; closed: boolean }[];
+  /** выход каждой стороны конфига TradFi одной строкой */
+  plan?: { long: string; short: string };
   config_id: number | null;
   symbol: string | null;
   source?: string;
@@ -841,6 +852,8 @@ export interface ExchangeAccount {
 
 export interface MonitorResponse {
   entries: MonitorEntry[];
+  /** конфиги TradFi пользователя (расчёт по их настройкам) */
+  tradfi?: MonitorEntry[];
   log: AutoLogItem[];
   exchange: ExchangeInfo;
   account?: { equity: number | null; free: number | null } | null;

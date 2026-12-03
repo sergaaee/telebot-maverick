@@ -50,6 +50,10 @@ export const getConfig = () => request<AppConfig>('/api/config');
 
 /** Режим TradFi: наборы tradfi_smart инструмента из папки на сервере (TRADFI_PRESETS) и содержимое одного набора. */
 export const getTradfiPresets = (instrument: string) => request<TradfiPresetList>(`/api/tradfi/presets?instrument=${encodeURIComponent(instrument)}`);
+/** Сохранить набор с сайта в библиотеку на сервере (presets/<инструмент>/<имя>.json) и удалить свой набор. */
+export const saveTradfiPreset = (instrument: string, name: string, preset: Record<string, unknown>, overwrite = false) =>
+  request<{ file: string; dir: string; presets: TradfiPresetList['presets'] }>(`/api/tradfi/presets/${encodeURIComponent(instrument)}`, json('POST', { name, preset, overwrite }));
+export const deleteTradfiPreset = (instrument: string, file: string) => request<{ presets: TradfiPresetList['presets'] }>(`/api/tradfi/presets/${encodeURIComponent(instrument)}/${encodeURIComponent(file)}`, { method: 'DELETE' });
 export const getTradfiPreset = (instrument: string, file: string) => request<Record<string, unknown>>(`/api/tradfi/presets/${encodeURIComponent(instrument)}/${encodeURIComponent(file)}`);
 
 /** Режим TradFi: версия данных инструмента и до какого момента дошли свечи и стакан. */
@@ -148,6 +152,7 @@ export const getMonitor = () =>
   request<MonitorResponse>('/api/monitor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
 
 export const getMonitorDetail = (id: number) => request<MonitorEntry>(`/api/monitor/configs/${id}`);
+export const getTradfiMonitorDetail = (id: number) => request<MonitorEntry>(`/api/monitor/tradfi/${id}`);
 
 export const pauseConfig = (id: number, paused: boolean) =>
   request<{ paused: boolean }>(`/api/monitor/configs/${id}/pause`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paused }) });

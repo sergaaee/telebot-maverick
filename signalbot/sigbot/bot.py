@@ -663,6 +663,9 @@ class SignalService:
 
     def cmd_list(self, chat, user, arg):
         self.send(chat, fm.list_message(self.db.list_configs(user["id"])))
+        subs = self.db.tradfi_subs(user["id"])                                       # конфиги TradFi включаются на сайте; здесь только показываются
+        if subs:
+            self.send(chat, fm.tradfi_list(subs))
 
     def cmd_remove(self, chat, user, arg):
         c = self._cfg(chat, user, arg)
@@ -732,14 +735,23 @@ class SignalService:
 
     def cmd_positions(self, chat, user, arg):
         """Открытые позиции по конфигам (без номера — по всем непаузным) и их результат на текущий момент по расчёту бэктеста."""
+        subs = self.db.tradfi_subs(user["id"])
+        if arg.strip().lower() == "tradfi":
+            for sub in subs:
+                self.send(chat, fm.tradfi_positions(sub))
+            if not subs:
+                self.send(chat, "Конфигов TradFi нет: включите их на сайте (панель TradFi → «Сигналы в Telegram»).")
+            return
         if arg.strip():
             c = self._cfg(chat, user, arg.strip())
             cfgs = [c] if c else []
         else:
             cfgs = [c for c in self.db.list_configs(user["id"]) if not c["paused"] and c["baseline"]]
-            if not cfgs:
+            if not cfgs and not subs:
                 self.send(chat, "Нет посчитанных конфигов. /list — список.")
                 return
+            for sub in subs:
+                self.send(chat, fm.tradfi_positions(sub))
         for c in cfgs:
             try:
                 res = self.engine.evaluate(c["params"])

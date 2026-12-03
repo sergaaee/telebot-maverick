@@ -65,3 +65,93 @@ def test_default_folder_is_data_presets(tmp_path, monkeypatch):
     monkeypatch.delenv("TRADFI_PRESETS", raising=False)
     from app import config
     assert config.load_settings().tradfi_presets == (config.BACKEND_DIR / ".." / "data" / "presets").resolve()
+
+
+# ---------- наборы, сохранённые с сайта ----------
+def made(**kw):
+    """Набор, как его собирает страница (paramsToPreset)."""
+    return {"name": "x", "settings": {"signals": [{"color": "up", "on": True, "conditions": []}], "trade": {"fee": "0.018", "deposit": "1000", "share": "10", "leverage": "10"}, "source": "average"}, **kw}
+
+
+def test_a_preset_saved_from_the_site_lands_in_the_library_in_tradfi_smart_format(root):
+    assert P.save_preset(root, "gold", "мой набор 1%", made(), owner=7) == "мой набор 1%"
+    saved = json.loads((root / "gold" / "мой набор 1%.json").read_text(encoding="utf-8"))
+    assert saved["settings"]["trade"]["share"] == "10" and saved["name"] == "мой набор 1%" and saved["maverick_owner"] == 7 and saved["savedAt"]
+    mine = [p for p in P.list_presets(root, "gold", owner=7) if p["file"] == "мой набор 1%"][0]
+    assert mine["own"] is True and mine["source"] == "average"
+    assert P.read_preset(root, "gold", "мой набор 1%", owner=7)["settings"]["signals"] and "maverick_owner" not in P.read_preset(root, "gold", "мой набор 1%", owner=7)
+
+
+def test_a_saved_preset_is_private_to_its_owner_and_tradfi_smart_ones_stay_shared(root):
+    P.save_preset(root, "gold", "личный", made(), owner=7)
+    assert "личный" in [p["file"] for p in P.list_presets(root, "gold", owner=7)]
+    assert "личный" not in [p["file"] for p in P.list_presets(root, "gold", owner=8)] and "личный" not in [p["file"] for p in P.list_presets(root, "gold")]
+    assert P.read_preset(root, "gold", "личный", owner=8) is None
+    assert {"gold_3700apy_noema", "1.5-3 лонг без EMA"} <= {p["file"] for p in P.list_presets(root, "gold", owner=8)}
+    assert all(p["own"] is False for p in P.list_presets(root, "gold", owner=8))
+
+
+def test_names_are_protected_from_overwriting_and_path_tricks(root):
+    P.save_preset(root, "gold", "мой", made(), owner=7)
+    with pytest.raises(P.PresetError) as e:
+        P.save_preset(root, "gold", "мой", made(), owner=7)
+    assert e.value.status == 409 and "уже есть" in str(e.value)
+    P.save_preset(root, "gold", "мой", made(name="новее"), owner=7, overwrite=True)
+    with pytest.raises(P.PresetError) as e:
+        P.save_preset(root, "gold", "мой", made(), owner=8, overwrite=True)                       # чужой набор заменить нельзя даже с overwrite
+    assert e.value.status == 409
+    with pytest.raises(P.PresetError) as e:
+        P.save_preset(root, "gold", "gold_3700apy_noema", made(), owner=7, overwrite=True)        # набор tradfi_smart с сайта не заменяется
+    assert e.value.status == 409 and "tradfi_smart" in str(e.value)
+    for bad in ("../evil", "a/b", ".скрытый", "", "x" * 121, "a\\b"):
+        with pytest.raises(P.PresetError):
+            P.save_preset(root, "gold", bad, made(), owner=7)
+    with pytest.raises(P.PresetError):
+        P.save_preset(root, "../gold", "ok", made(), owner=7)
+    for broken in ({}, {"settings": {}}, {"settings": {"signals": [], "trade": "x"}}, {"settings": {"signals": "x", "trade": {}}}):
+        with pytest.raises(P.PresetError):
+            P.save_preset(root, "gold", "ok", broken, owner=7)
+    assert not any(p.name.startswith(".save-") for p in (root / "gold").iterdir())                # временные файлы не остаются
+
+
+def test_only_the_owner_deletes_a_saved_preset(root):
+    P.save_preset(root, "gold", "удали меня", made(), owner=7)
+    for owner, status in ((8, 403), (None, 403)):
+        with pytest.raises(P.PresetError) as e:
+            P.delete_preset(root, "gold", "удали меня", owner)
+        assert e.value.status == status
+    with pytest.raises(P.PresetError) as e:
+        P.delete_preset(root, "gold", "gold_3700apy_noema", 7)                                    # из tradfi_smart — нельзя
+    assert e.value.status == 403 and (root / "gold" / "gold_3700apy_noema.json").exists()
+    with pytest.raises(P.PresetError) as e:
+        P.delete_preset(root, "gold", "нет такого", 7)
+    assert e.value.status == 404
+    P.delete_preset(root, "gold", "удали меня", 7)
+    assert not (root / "gold" / "удали меня.json").exists()
+
+
+def test_a_folder_the_server_cannot_write_to_is_explained(tmp_path):
+    blocked = tmp_path / "ro"
+    blocked.write_text("файл вместо папки")
+    with pytest.raises(P.PresetError) as e:
+        P.save_preset(blocked, "gold", "x", made(), owner=1)
+    assert e.value.status == 500 and "TRADFI_PRESETS" in str(e.value)
+
+
+def test_api_saves_lists_applies_and_deletes_a_preset(tmp_path, monkeypatch):
+    root = tmp_path / "presets"
+    monkeypatch.setenv("TRADFI_PRESETS", str(root))
+    c = make_client(tmp_path, monkeypatch)
+    r = c.post("/api/tradfi/presets/gold", json={"name": "из браузера", "preset": made()})
+    assert r.status_code == 200 and r.json()["file"] == "из браузера" and (root / "gold" / "из браузера.json").is_file()
+    listed = c.get("/api/tradfi/presets", params={"instrument": "gold"}).json()
+    assert [(p["file"], p["own"]) for p in listed["presets"]] == [("из браузера", True)]
+    assert c.get("/api/tradfi/presets/gold/из браузера").json()["settings"]["trade"]["leverage"] == "10"
+    again = c.post("/api/tradfi/presets/gold", json={"name": "из браузера", "preset": made()})
+    assert again.status_code == 409 and "уже есть" in again.json()["detail"]
+    assert c.post("/api/tradfi/presets/gold", json={"name": "из браузера", "preset": made(), "overwrite": True}).status_code == 200
+    assert c.post("/api/tradfi/presets/nope", json={"name": "x", "preset": made()}).status_code == 422
+    assert c.post("/api/tradfi/presets/gold", json={"name": "../x", "preset": made()}).status_code == 422
+    deleted = c.delete("/api/tradfi/presets/gold/из браузера")
+    assert deleted.status_code == 200 and deleted.json()["presets"] == [] and not (root / "gold" / "из браузера.json").exists()
+    assert c.delete("/api/tradfi/presets/gold/из браузера").status_code == 404
