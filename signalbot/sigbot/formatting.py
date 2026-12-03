@@ -314,6 +314,52 @@ def list_message(configs, latest_by_id=None):
     return "\n".join(rows)
 
 
+# ---------- конфиги TradFi (настраиваются на сайте: панель TradFi → «Сигналы в Telegram») ----------
+EX_NAMES = {"bybit": "Bybit", "upscale": "Upscale"}
+TF_STATUS = {"pending": "ждёт входа", "opening": "входит", "open": "открыта", "closing": "закрывается", "unknown": "проверьте счёт"}
+LIVE = ("pending", "opening", "open", "closing", "unknown")
+
+
+def ex_name(n):
+    return EX_NAMES.get(n) or ("Hyperliquid" if n == "hyperliquid" else f"Hyperliquid {n[len('hyperliquid'):]}" if n.startswith("hyperliquid") else n)
+
+
+def tradfi_list(subs):
+    """Отслеживаемые конфиги TradFi: состояние, итог по сигналам и биржи автоторговли."""
+    rows = ["📈 <b>Конфиги TradFi</b> <i>(настройки — на сайте: панель TradFi → «Сигналы в Telegram»)</i>"]
+    for sub in subs:
+        st = sub["state"]
+        auto = [ex_name(ex) for ex, a in sub["auto"].items() if a["open"]]
+        problem = st.get("fault") or st.get("problem")
+        line = (f"\n<b>{esc(sub['name'])}</b> · {esc(sub['instrument'].upper())} — {'⏸ пауза' if sub['paused'] else '⚠️ не считается' if problem else '🔔 активен'}\n"
+                f"Позиций по сигналам: {len(st['positions'])}; закрыто {st['closed']}, в плюс {st['wins']}, итого {usd(st['pnl'])}\n"
+                f"🤖 Автоторговля: {', '.join(auto) if auto else 'выключена'}")
+        if problem:
+            line += f"\n<i>{esc(str(problem)[:200])}</i>"
+        rows.append(line)
+    return "\n".join(rows)
+
+
+def tradfi_positions(sub):
+    """Позиции конфига TradFi по состоянию подписки (расчёт по сигналам) и что с ними на биржах."""
+    st = sub["state"]
+    lines = [f"📈 <b>TradFi · {esc(sub['name'])}</b> · {esc(sub['instrument'].upper())}"]
+    trades = {t["id"]: t for t in st.get("trades") or []}
+    if not st["positions"]:
+        lines.append("Открытых позиций по сигналам нет.")
+    for p in st["positions"]:
+        side = "🟢 ЛОНГ" if p["side"] == 1 else "🔴 ШОРТ"
+        takes = " / ".join(f"{t['pct']:g}% ({t['share'] * 100:g}%)" for t in p["takes"])
+        when = datetime.fromtimestamp(p["time"], timezone.utc).strftime("%d.%m %H:%M")
+        lines.append(f"{side} вход {p['entry']:.6g} ({when} UTC) · стоп {p['stop_pct']:g}% · тейки {takes}" + (" · безубыток после тейка 1" if p.get("breakeven") else "")
+                     + (f" · исполнений: {p['sent']}" if p.get("sent") else ""))
+        live = [f"{ex_name(ex)} — {TF_STATUS[r['status']]}" for ex, r in (trades.get(p["id"], {}).get("ex") or {}).items() if r["status"] in LIVE]
+        if live:
+            lines.append("   🤖 На биржах: " + "; ".join(live))
+    lines.append("<i>Позиции — расчёт по свечам и стакану из базы TradFi; действия на биржах — в журнале автомода на сайте.</i>")
+    return "\n".join(lines)
+
+
 WELCOME = """🤖 <b>Бот сигналов Maverick</b>
 
 Чтобы пользоваться ботом, привяжите Telegram к своему аккаунту на сайте:
@@ -341,7 +387,7 @@ HELP = """🤖 <b>Бот сигналов Maverick</b>
 /ex &lt;№&gt; [hl|hl2|bybit|upscale …] — настройки конфига отдельно для биржи: доля, плечо, лимитный вход
 /close [hl|hl2|bybit|upscale] — закрыть любую позицию на счёте по рынку (целиком или долей)
 /tradelog [N] — лог автоторговли файлом (решения автомода, запросы к бирже, ошибки)
-/list — ваши конфиги и их состояние
+/list — ваши конфиги (в том числе TradFi) и их состояние
 /stats &lt;№|имя&gt; — свежая статистика конфига
 /get &lt;№|имя&gt; — получить конфиг файлом
 /rename &lt;№|имя&gt; &lt;новое имя&gt;
@@ -349,6 +395,6 @@ HELP = """🤖 <b>Бот сигналов Maverick</b>
 /remove &lt;№|имя&gt;
 /check — проверить новые сигналы сейчас
 /cancel — остановить долгий подсчёт (не посчитанные конфиги встанут на паузу)
-/positions [№|имя] — открытые позиции по конфигам и их текущий результат
+/positions [№|имя|tradfi] — открытые позиции по конфигам и их текущий результат
 /status — состояние данных и подгрузки
 /unlink — отвязать Telegram от аккаунта"""

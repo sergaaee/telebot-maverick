@@ -160,7 +160,7 @@ function Sub({ s, api }: { s: TradfiSignalSub; api: SignalsApi }) {
       {confirm && openPositions > 0 && <div className="src-info warn-text">по конфигу открыты позиции на биржах: после удаления бот перестанет их вести (безубыток, закрытие по развороту и перед выходными). Стоп и тейки на бирже останутся.</div>}
       {auto && (
         <div className="tf-auto" data-testid={`tf-auto-block-${s.id}`}>
-          <div className="src-info">Автоторговля <Help text={HELP.tradfi_autotrade} /> · размер <Help text={HELP.tradfi_autotrade_size} /> · «открывать» <Help text={HELP.tradfi_autotrade_open} /></div>
+          <div className="src-info">Автоторговля <Help text={HELP.tradfi_autotrade} /> · тикеры бирж — кнопка «Проверить тикеры» выше · размер <Help text={HELP.tradfi_autotrade_size} /> · «открывать» <Help text={HELP.tradfi_autotrade_open} /></div>
           {!api.data?.auto_enabled && <div className="src-info warn-text">автоторговля TradFi выключена на сервере (TRADFI_AUTOTRADE=false)</div>}
           {exchanges.map((e) => <AutoRow key={e.name} s={s} ex={e} api={api} />)}
         </div>
@@ -169,16 +169,14 @@ function Sub({ s, api }: { s: TradfiSignalSub; api: SignalsApi }) {
   );
 }
 
-/** Тикеры инструментов на биржах и проверка по подключённым счетам (кнопка «Проверить тикеры»). */
-function TickersCheck({ api }: { api: SignalsApi }) {
+/** Результат проверки тикеров (кнопка «Проверить тикеры» рядом с «Проверить связь»): как каждый инструмент называется на биржах и, если счёт подключён, есть ли такой контракт. */
+function TickersResult({ api }: { api: SignalsApi }) {
   const t = api.tickers;
+  if (!t) return null;
   return (
     <div className="tf-tickers" data-testid="tf-tickers">
-      <div className="add-asset-row">
-        <button type="button" className="ghost" disabled={!!api.busy} onClick={() => void api.checkTickers(true)} data-testid="tf-tickers-check">Проверить тикеры</button>
-        <Help text={HELP.tradfi_autotrade_tickers} />
-      </div>
-      {t && t.rows.map((r) => (
+      <div className="src-info"><b>Тикеры по биржам</b> (✓ — контракт есть на подключённом счёте, ✗ — нет, без отметки — счёт не подключён)</div>
+      {t.rows.map((r) => (
         <div className="src-info" key={r.instrument} data-testid={`tf-tickers-${r.instrument}`}>
           <b>{r.instrument.toUpperCase()}</b>:{' '}
           {t.exchanges.map((e) => {
@@ -221,10 +219,11 @@ export default function TradfiSignalsSection({ p, instrument, api }: { p: Params
         <button type="button" className="ghost" onClick={() => void watch()} disabled={!!api.busy || !shown.trim() || !!off || full} data-testid="tf-signals-watch">🔔 Следить за этими настройками</button>
         <Help text={HELP.tradfi_signals_watch} />
         <button type="button" className="ghost" onClick={() => void api.test()} disabled={!!api.busy || !!off || !d?.telegram} data-testid="tf-signals-test" title={HELP.tradfi_signals_test}>Проверить связь</button>
+        <button type="button" className="ghost" disabled={!!api.busy} onClick={() => void api.checkTickers(true)} data-testid="tf-tickers-check" title={HELP.tradfi_autotrade_tickers}>Проверить тикеры</button>
       </div>
+      <TickersResult api={api} />
       {full && <div className="src-info warn-text">отслеживается максимум {d?.max}: удалите ненужные</div>}
       {d && d.subs.length > 0 && <div className="tf-subs">{d.subs.map((s) => <Sub key={s.id} s={s} api={api} />)}</div>}
-      <TickersCheck api={api} />
       {d && !d.subs.length && !off && <div className="src-info">пока ничего не отслеживается</div>}
       {api.notice && <div className="src-info pos" data-testid="tf-signals-notice">{api.notice}</div>}
       {api.error && <div className="src-info bad-text" data-testid="tf-signals-error">{api.error}</div>}

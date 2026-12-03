@@ -208,7 +208,7 @@ export default function TradfiPanel({ p, onChange, instruments, instrument, onSw
 
       {instrument && (
         <Section title="Наборы tradfi_smart" help="tradfi_library">
-          <TradfiPresets instrument={instrument} onApply={onApplyPreset} onWatch={(text) => onWatchPreset(text, instrument.symbol)} signals={signals} />
+          <TradfiPresets instrument={instrument} p={p} onApply={onApplyPreset} onWatch={(text) => onWatchPreset(text, instrument.symbol)} signals={signals} />
         </Section>
       )}
 

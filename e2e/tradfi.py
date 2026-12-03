@@ -344,7 +344,7 @@ def scenario(pg, base, db_path, errors):
     check("в консоли нет неожиданных ошибок", not errs, "\n".join(errs)[:2000])
 
 
-def signals_scenario(pg, fake, errors):
+def signals_scenario(pg, fake, errors, base, presets_dir):
     """Сигналы в Telegram: проверка связи, включение по настройкам страницы и по набору из библиотеки, пример, пауза, список после перезагрузки, удаление."""
     pg.locator("[data-testid=tf-instrument]").select_option("tradfi:gold")
     pg.wait_for_timeout(3500)
@@ -413,6 +413,29 @@ def signals_scenario(pg, fake, errors):
     pg.locator("[data-testid=tf-sub-pause-1]").click()
     pg.wait_for_selector("[data-testid=tf-sub-pause-1]:has-text('Пауза')", timeout=15000)
 
+    # --- конфиг TradFi на страницах «Стратегии и позиции» и «Портфель и риск»
+    pg.get_by_test_id("nav-monitor").click()
+    pg.get_by_test_id("monitor-page").wait_for(timeout=15000)
+    pg.wait_for_selector("[data-testid=mon-tradfi-card]", timeout=30000)
+    card = pg.locator("[data-testid=mon-tradfi-card]", has_text="золото e2e")
+    check("мониторинг: конфиг TradFi виден карточкой со статусом, планом выхода и автоторговлей", card.count() == 1 and "автоторговля выключена" in card.inner_text() and "SL" in card.inner_text() and "TradFi · GOLD" in card.inner_text(), card.inner_text()[:300])
+    card.locator("[data-testid=mon-tradfi-more]").click()
+    pg.wait_for_selector("[data-testid=mon-tradfi-details] [role=tab]", timeout=20000)
+    tabs = pg.locator("[data-testid=mon-tradfi-details] [role=tab]").all_inner_texts()
+    check("мониторинг: у конфига TradFi подробности — позиция, история, статистика, журнал", tabs == ["Позиция", "История", "Статистика", "Журнал"], str(tabs))
+    pg.locator("[data-testid=mon-tradfi-details] [role=tab]", has_text="История").click()
+    pg.wait_for_selector("[data-testid=mon-history]", timeout=10000)
+    check("мониторинг: в истории TradFi есть закрытые сделки расчёта", pg.locator("[data-testid=mon-history] tbody tr").count() > 3)
+    pg.get_by_test_id("tab-portfolio").click()
+    pg.get_by_test_id("portfolio-page").wait_for(timeout=15000)
+    pg.wait_for_selector("[data-testid=pf-row]", timeout=30000)
+    row = pg.locator("[data-testid=pf-row]", has_text="TradFi · золото e2e")
+    check("портфель: конфиг TradFi — строка таблицы стратегий (бэктест по его настройкам) без кнопки «в конфиг»", row.count() == 1 and "TradFi" in row.inner_text() and pg.locator("[data-testid=pf-size-save]").count() == 0, row.inner_text()[:200])
+    pg.goto(base + "/")
+    pg.wait_for_selector("[data-testid=tf-instrument]", timeout=30000)
+    pg.locator("aside.params button.group-title", has_text="Сигналы в Telegram").click()
+    pg.wait_for_selector("[data-testid=tf-sub-1]", timeout=20000)
+
     # набор из библиотеки включается без применения к странице
     deposit_before = field(pg, "Депозит").first.locator("input").input_value()
     pg.locator("[data-testid=tf-preset-select]").select_option(index=1)
@@ -421,6 +444,30 @@ def signals_scenario(pg, fake, errors):
     check("набор из библиотеки: пришло приветствие с его настройками (плечо 10×, депозит 5 000 $)", preset_welcome is not None and "плечо 10x" in preset_welcome["text"] and "5 000 $" in preset_welcome["text"], str(preset_welcome and preset_welcome["text"][:300]))
     pg.wait_for_selector("[data-testid=tf-sub-2]", timeout=15000)
     check("страница и её настройки набором не изменились", field(pg, "Депозит").first.locator("input").input_value() == deposit_before)
+
+    # свой набор сохраняется в библиотеку на сервере (presets/<инструмент>/<имя>.json) и применяется снова
+    pg.locator("[data-testid=tf-preset-name]").fill("мой набор e2e")
+    pg.locator("[data-testid=tf-preset-save]").click()
+    pg.wait_for_selector("[data-testid=tf-preset-saved]", timeout=15000)
+    saved_file = presets_dir / "gold" / "мой набор e2e.json"
+    check("набор с сайта сохранён файлом в папку наборов в формате tradfi_smart", saved_file.is_file() and "settings" in json.loads(saved_file.read_text(encoding="utf-8")) and json.loads(saved_file.read_text(encoding="utf-8")).get("maverick_owner") is not None)
+    check("в списке набор помечен ★ и выбран", "★ мой набор e2e" in pg.locator("[data-testid=tf-preset-select] option:checked").inner_text(), pg.locator("[data-testid=tf-preset-select] option:checked").inner_text())
+    pg.locator("[data-testid=tf-preset-name]").fill("мой набор e2e")
+    pg.locator("[data-testid=tf-preset-save]").click()                        # то же имя второй раз: подтверждение замены (диалог принимается)
+    pg.wait_for_selector("[data-testid=tf-preset-saved]", timeout=15000)
+    pg.reload()
+    pg.wait_for_selector("[data-testid=tf-instrument]", timeout=30000)
+    pg.wait_for_selector("[data-testid=tf-preset-select]", timeout=15000)
+    pg.wait_for_function("() => document.querySelector('[data-testid=tf-preset-select]') && [...document.querySelector('[data-testid=tf-preset-select]').options].some(o => o.text.includes('мой набор e2e'))", timeout=15000)
+    pg.locator("[data-testid=tf-preset-select]").select_option(label="★ мой набор e2e")
+    pg.locator("[data-testid=tf-preset-apply]").click()
+    pg.wait_for_selector("text=применён набор «мой набор e2e»", timeout=15000)
+    check("сохранённый набор после перезагрузки применяется как любой другой", True)
+    pg.locator("aside.params button.group-title", has_text="Сигналы в Telegram").click()
+    pg.wait_for_selector("[data-testid=tf-sub-1]", timeout=20000)
+    pg.locator("[data-testid=tf-preset-delete]").click()
+    pg.wait_for_function("() => ![...document.querySelector('[data-testid=tf-preset-select]').options].some(o => o.text.includes('мой набор e2e'))", timeout=15000)
+    check("свой набор удаляется кнопкой 🗑: файл исчезает с сервера", not saved_file.exists())
 
     # удаление
     pg.locator("[data-testid=tf-sub-delete-1]").click()
@@ -468,7 +515,7 @@ def main():
             pg.on("console", lambda m: errors.append(f"после «{STEP[0]}»: {m.type}: {m.text}") if m.type in ("error", "warning") else None)
             pg.on("pageerror", lambda e: errors.append(f"после «{STEP[0]}»: pageerror: {e}"))
             scenario(pg, f"http://127.0.0.1:{fp}", db_path, errors)
-            signals_scenario(pg, fake, errors)
+            signals_scenario(pg, fake, errors, f"http://127.0.0.1:{fp}", tmp / "presets")
             b.close()
         # режим выключен, если базы нет
         os.rename(db_path, tmp / "gone.db")

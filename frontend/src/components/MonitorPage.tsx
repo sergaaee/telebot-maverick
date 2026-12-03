@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { autoOffAll, closeExchangePosition, closeTestPosition, panicStop, setCatchup, setSizing, deleteConfig, disconnectExchange, exportBotConfig, getExchangeAccount, getMonitor, getMonitorDetail, openTestPosition, pauseConfig, renameConfig, setAuto, setExchangeOver } from '../api';
+import { autoOffAll, closeExchangePosition, closeTestPosition, panicStop, setCatchup, setSizing, deleteConfig, disconnectExchange, exportBotConfig, getExchangeAccount, getMonitor, getMonitorDetail, getTradfiMonitorDetail, openTestPosition, pauseConfig, renameConfig, setAuto, setExchangeOver } from '../api';
 import { fmtPct, fmtPf, fmtPrice, fmtTs, fmtUsd, signClass } from '../format';
 import { downloadText } from '../tradesCsv';
 import { HELP } from '../helpTexts';
@@ -9,7 +9,7 @@ import Help from './Help';
 import ImportConfigs from './ImportConfigs';
 
 const KIND_NAMES: Record<string, string> = {
-  open: 'вход', add: 'добор', move_stop: 'стоп → БУ', close_weekend: 'закрытие к концу недели', close_reverse: 'закрытие по развороту', close_ds: 'закрытие по DS', close_sl: 'закрытие по стопу расчёта', manual_close: 'ручное закрытие',
+  open: 'вход', close: 'закрытие по рынку', add: 'добор', move_stop: 'стоп → БУ', close_weekend: 'закрытие к концу недели', close_reverse: 'закрытие по развороту', close_ds: 'закрытие по DS', close_sl: 'закрытие по стопу расчёта', manual_close: 'ручное закрытие',
   test_position: 'тестовая позиция', test_close: 'закрытие тестовой', auto_toggle: 'переключение автомода', config_import: 'конфиг добавлен с сайта', auto_off_all: 'автомод выключен везде', pause: 'пауза конфига', resume: 'конфиг возобновлён', config_removed: 'конфиг удалён', exchange_cfg: 'настройки конфига для биржи', exchange_disconnected: 'счёт биржи отключён', exchange_connected: 'счёт биржи подключён', limit_entry: 'лимитный вход', limit_add: 'лимитка добора', cancel_entry: 'снят ожидающий вход', protect: 'стоп и тейки', sl_sync: 'стоп по метрикам (поставить / снять)',
 };
 const STATUS_NAMES: Record<string, string> = { dry_run: 'симуляция', sent: 'отправлено', error: 'ошибка', info: '' };
@@ -447,6 +447,82 @@ function Row2({ e, open, exchange, exchanges, account, accounts, onToggleOpen, o
   );
 }
 
+const TF_STATUS: Record<string, string> = { pending: 'ждёт входа', opening: 'входит…', open: 'открыта', closing: 'закрывается', closed: 'закрыта', skipped: 'пропущена', failed: 'вход не удался', unknown: 'проверьте счёт' };
+
+/** Подробности конфига TradFi: позиция по расчёту, история, статистика и его записи в журнале автомода. */
+function TradfiDetails({ id }: { id: number }) {
+  const [e, setE] = useState<MonitorEntry | null>(null);
+  const [tab, setTab] = useState<Tab>('pos');
+  const [err, setErr] = useState<string | null>(null);
+  const alive = useRef(true);
+  const load = useCallback(async () => {
+    try {
+      const d = await getTradfiMonitorDetail(id);
+      if (alive.current) {
+        setE(d);
+        setErr(null);
+      }
+    } catch (x) {
+      if (alive.current) setErr(x instanceof Error ? x.message : String(x));
+    }
+  }, [id]);
+  useEffect(() => {
+    alive.current = true;
+    void load();
+    const t = setInterval(() => void load(), 30000);
+    return () => {
+      alive.current = false;
+      clearInterval(t);
+    };
+  }, [load]);
+  if (err && !e) return <div className="bad-text small">{err}</div>;
+  if (!e) return <div className="muted small">Загрузка подробностей…</div>;
+  const tabs = TABS.filter(([k]) => k !== 'params');
+  return (
+    <div className="mon-details" data-testid="mon-tradfi-details">
+      <div className="seg-mini mon-tabs" role="tablist">
+        {tabs.map(([k, name]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{name}</button>)}
+      </div>
+      {e.error && <div className="bad-text small">Не удалось посчитать: {e.error}</div>}
+      {tab === 'pos' && <PositionTab e={e} />}
+      {tab === 'hist' && <HistoryTab e={e} />}
+      {tab === 'stats' && <StatsTab e={e} />}
+      {tab === 'log' && <Journal log={e.log ?? []} />}
+    </div>
+  );
+}
+
+/** Строка конфига TradFi: расчётная позиция, на каких биржах включена автоторговля и что там с позицией; управление — в панели TradFi. */
+function TradfiCard({ e }: { e: MonitorEntry }) {
+  const [open, setOpen] = useState(false);
+  const st = statusOf(e);
+  const pos = e.position;
+  const live = (e.exchange_trades ?? []).flatMap((t) => Object.entries(t.ex).filter(([, x]) => !['closed', 'skipped', 'failed'].includes(x)).map(([ex, x]) => `${exLabel(ex)}: ${TF_STATUS[x] ?? x}`));
+  return (
+    <section className="mon-card" data-testid="mon-tradfi-card" data-name={e.title}>
+      <div className="mon-row" data-status={st.cls}>
+        <span className={`mon-dot ${st.cls}`} title={st.text} />
+        <div className="mon-name"><b>{e.title ?? e.name}</b><span className="muted small"> TradFi · {(e.symbol ?? '').replace('tradfi:', '').toUpperCase()}{e.source ? ` · ${e.source}` : ''}</span></div>
+        <div className="mon-state">
+          <span className={st.cls === 'open' ? (pos?.side === 'long' ? 'pos' : 'neg') : 'muted'}>{st.text}</span>
+          {pos && <> · <b className={signClass(pos.pnl_usd)}>{fmtUsd(pos.pnl_usd)}</b> <span className="muted small">{pos.pnl_pct_deposit != null ? fmtPct(pos.pnl_pct_deposit, 2) : ''} · {held(pos.hold_h)}</span></>}
+          {pos?.danger && <span className="bad-text small" title="цена за оценочной ценой ликвидации"> ⚠ ликвидация</span>}
+        </div>
+        <div className="mon-auto-wrap" data-testid="mon-tradfi-auto">
+          <span className="small">🤖 {e.auto_ex && e.auto_ex.length ? `автоторговля: ${e.auto_ex.map(exLabel).join(', ')}` : 'автоторговля выключена'}</span>
+          {live.length > 0 && <span className="muted small" data-testid="mon-tradfi-live"> · на биржах: {live.join('; ')}</span>}
+        </div>
+        {e.plan && <div className="muted small">Лонг: {e.plan.long} · Шорт: {e.plan.short}</div>}
+        <span className="mon-btns">
+          <button type="button" className="ghost" onClick={() => setOpen(!open)} aria-expanded={open} data-testid="mon-tradfi-more">{open ? 'Свернуть ▴' : 'Подробнее ▾'}</button>
+        </span>
+      </div>
+      {e.error && <div className="bad-text small">Не удалось посчитать: {e.error}</div>}
+      {open && e.tradfi_id != null && <TradfiDetails id={e.tradfi_id} />}
+    </section>
+  );
+}
+
 function Journal({ log }: { log: AutoLogItem[] }) {
   if (!log.length) return <p className="note">Журнал действий пока пуст.</p>;
   return (
@@ -773,7 +849,7 @@ export default function MonitorPage() {
         <ExchangeBlock key={n} name={n} state={ex[n] ?? null} error={exErr[n] ?? null} moreHl={n === 'hyperliquid' ? hlSlots - 1 : 0} onDisconnect={() => void disconnect(n)} onClosePosition={(p, share) => void closePos(n, p, share)} />
       ))}
       {!data && !err && <div className="empty">Загрузка…</div>}
-      {data && entries.length === 0 && <div className="empty">У вас пока нет конфигов бота. Добавьте конфиг кнопкой «➕ Добавить конфиг» выше (вставьте JSON или выберите файл) или отправьте его боту в Telegram — он появится здесь.</div>}
+      {data && entries.length === 0 && !(data.tradfi?.length) && <div className="empty">У вас пока нет конфигов бота. Добавьте конфиг кнопкой «➕ Добавить конфиг» выше (вставьте JSON или выберите файл) или отправьте его боту в Telegram — он появится здесь.</div>}
       <div className="mon-list">
         {entries.map((e) => (
           <section key={e.config_id ?? e.name} className="mon-card" data-testid="mon-card" data-name={e.title ?? e.name}>
@@ -784,6 +860,12 @@ export default function MonitorPage() {
           </section>
         ))}
       </div>
+      {data && (data.tradfi?.length ?? 0) > 0 && (
+        <>
+          <h3>Конфиги TradFi <Help text={HELP.monitor_tradfi} /></h3>
+          <div className="mon-list" data-testid="mon-tradfi-list">{data.tradfi!.map((e) => <TradfiCard key={e.tradfi_id} e={e} />)}</div>
+        </>
+      )}
       {data && (
         <>
           <h3>Общий журнал действий</h3>
