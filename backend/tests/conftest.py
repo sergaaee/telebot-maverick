@@ -19,8 +19,9 @@ def _isolated_db(tmp_path, monkeypatch):
 def _fresh_tradfi_caches():
     """Результаты конфигов TradFi кешируются на уровне модуля по настройкам и версии данных: у разных тестов разные базы — кеш не должен переходить из теста в тест."""
     try:
-        from app.tradfi import views
+        from app.tradfi import shared, views
     except ImportError:
         return
     views._results.clear()
     views._candles.clear()
+    shared.clear()

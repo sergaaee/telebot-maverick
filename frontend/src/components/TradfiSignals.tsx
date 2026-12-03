@@ -3,6 +3,7 @@ import { addTradfiSignal, exampleTradfiSignal, getTradfiSignals, getTradfiTicker
 import { fmtUsd } from '../format';
 import { HELP } from '../helpTexts';
 import type { Params, TradfiAutoEx, TradfiExchange, TradfiInstrument, TradfiSignals, TradfiSignalSub, TradfiTickers } from '../types';
+import { visibleInterval } from '../visibleInterval';
 import Help from './Help';
 import { Label } from './fields';
 
@@ -23,10 +24,10 @@ export function useTradfiSignals() {
   useEffect(() => {
     alive.current = true;
     load();
-    const t = window.setInterval(load, REFRESH_MS);
+    const stop = visibleInterval(load, REFRESH_MS);
     return () => {
       alive.current = false;
-      window.clearInterval(t);
+      stop();
     };
   }, [load]);
   /** Действие с одним сообщением об итоге: ошибка сервера показывается как есть (в ней причина). */

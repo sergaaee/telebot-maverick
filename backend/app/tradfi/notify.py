@@ -17,6 +17,7 @@ import uuid
 
 from ..db import EXCHANGES, DbError, is_hl
 from ..schemas import BacktestParams
+from ..timing import timings
 from ..service import ParamError, effective_params
 from . import autotrade, chart, messages, signals, tickers
 from .schema import instrument_of
@@ -117,7 +118,8 @@ class TradfiNotifier:
                 if off:
                     continue
                 try:
-                    self.process(sub, chat)
+                    with timings.measure("tradfi.notify.process", config=sub["name"]):
+                        self.process(sub, chat)
                     done += 1
                 except Exception as e:         # сломанная подписка не мешает остальным
                     text = str(e.args[0] if isinstance(e, KeyError) and e.args else e) or type(e).__name__
@@ -125,7 +127,8 @@ class TradfiNotifier:
                         log.warning("сигналы TradFi, «%s»: %s", sub["name"], text, exc_info=not isinstance(e, (ParamError, KeyError, FileNotFoundError)))
                     sub["state"]["fault"] = text
                     self.save(sub)
-            self.flush()
+            with timings.measure("tradfi.notify.flush"):
+                self.flush()
         return done
 
     def save(self, sub):
@@ -355,7 +358,7 @@ class TradfiNotifier:
         except FileNotFoundError as e:
             raise Refused(409, f"База TradFi недоступна: {e}") from None
         instrument, source, saved, fee = setup
-        found = signals.evaluate(self.store, instrument, saved, source, fee)       # заодно проверка, что по настройкам вообще бывают входы
+        found = signals.evaluate(self.store, instrument, saved, source, fee, since=float("inf"))       # заодно проверка настроек и сводка для приветствия; описывать входы прошлого не нужно
         if found["problem"]:
             raise Refused(422, found["problem"])
         latest = self.store.status(instrument)["book_until"].get(source)

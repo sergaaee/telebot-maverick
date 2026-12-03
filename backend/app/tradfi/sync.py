@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 
+from ..timing import timings
 from . import bookmath as B
 from .oxarchive import HL_MAX, Archive, Stop, hyperliquid_candles
 
@@ -199,7 +200,8 @@ class TradfiSync:
             try:
                 for name in names:
                     try:
-                        self.update_instrument(con, name)
+                        with timings.measure("tradfi.sync", instrument=name):
+                            self.update_instrument(con, name)
                     except Exception as e:                       # сбой одного инструмента не должен останавливать остальные и поток
                         self.state.setdefault(name, {})["error"] = f"{type(e).__name__}: {e}"[:300]
             finally:

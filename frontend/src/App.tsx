@@ -20,6 +20,7 @@ import { downloadText, tradesCsv, tradesCsvName } from './tradesCsv';
 import { fmtDate, fmtPrice, metricsStr, fmtTs, fmtUsd, signClass, tfLabel, tfSeconds } from './format';
 import { HELP } from './helpTexts';
 import { askNotificationPermission, isActive, notifyBrowser, useJobs } from './jobs';
+import { visibleInterval } from './visibleInterval';
 import { BOOK_SOURCE_NAMES, TRADFI_PREFIX, defaultTradfi, isTradfiSymbol, normalizeTradfi } from './tradfi';
 import type { AppConfig, BacktestResult, EntryMode, Job, LatestSource, Params, PendingSignal, SavedRun, Signal, SyncStatus, TfMode, Trade, TradfiStatus, UiState } from './types';
 
@@ -275,8 +276,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   }, [pollTradfi]);
   useEffect(() => {
     void pollMetrics();
-    const t = setInterval(() => void pollMetrics(), 20000);
-    return () => clearInterval(t);
+    return visibleInterval(() => void pollMetrics(), 20000);              // в скрытой вкладке не опрашиваем; вернулись — сразу обновляем
   }, [pollMetrics]);
   useEffect(() => {
     if (params?.entry_mode === 'tradfi') void pollTradfi();       // сразу показать, до какого момента дошли данные нового инструмента

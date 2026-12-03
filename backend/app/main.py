@@ -19,6 +19,7 @@ from .core import backtest
 from .data import UI_TIMEFRAMES, DataStore
 from .tradfi import presets as tradfi_presets
 from .tradfi import views as tradfi_views
+from .timing import TimingMiddleware, timings
 from .tradfi.autotrade import AutoTrader
 from .tradfi.notify import Refused as SignalRefused, TradfiNotifier
 from .tradfi.schema import symbol_of
@@ -154,8 +155,19 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
 
     limiter = LoginLimiter()
     app = FastAPI(title="telebot-maverick backtest viewer", lifespan=lifespan, dependencies=[Depends(make_dependency(db, s))])
+    app.add_middleware(TimingMiddleware)             # сколько занимает каждый запрос: медленные — в журнал, счётчики — GET /api/timings
     app.add_middleware(CORSMiddleware, allow_origins=s.cors_origins, allow_methods=["*"], allow_headers=["*"])
     app.state.settings, app.state.store, app.state.jobs, app.state.sync = s, store, jobs, sync
+
+    @app.get("/api/timings")
+    def api_timings(request: Request, reset: bool = Query(False, description="обнулить счётчики после чтения")):
+        """Где тратится время сервера: по каждому запросу и тяжёлому проходу — сколько раз, суммарно, в среднем и максимум; последние медленные (дольше SLOW_LOG_SEC). Только администратору."""
+        if s.auth_enabled and not request.state.user["is_admin"]:
+            raise HTTPException(403, "Только администратору")
+        out = timings.snapshot()
+        if reset:
+            timings.reset()
+        return out
 
     @app.get("/api/health")
     def health():

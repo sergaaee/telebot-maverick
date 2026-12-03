@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from ..core import backtest
 from ..schemas import TradfiParams
 from . import engine as E
+from . import shared
 from .now import now_values
 from .schema import instrument_of
 from .store import Minutes
@@ -120,7 +121,7 @@ def run_tradfi(store, eff, now_ms=None):
         raise _ParamError("В выбранном диапазоне дат нет свечей")
 
     fee_pct = fee_percent(eff["fee"])
-    comp = E.compute(saved_settings(eff, source), snaps, info["depths"], trend_meta, m, info["max_leverage"], source, fee=fee_pct, rows=("total",))
+    comp = shared.compute(store.tradfi, instrument, saved_settings(eff, source), snaps, info["depths"], trend_meta, m, info["max_leverage"], source, fee=fee_pct, rows=("total",))
     if comp.params is None or not comp.scanner.active:
         raise _ParamError(" ".join(comp.problems) or "Настройки заполнены неверно")
     if comp.first_time is None:

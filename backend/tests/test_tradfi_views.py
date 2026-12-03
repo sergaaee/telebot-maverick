@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from test_tradfi_api import SYM
+from test_tradfi_api import SYM, params
 from test_tradfi_autotrade import add_sub, web  # noqa: F401  (web — фикстура приложения с заглушками Telegram и биржи)
 from app.tradfi import views
 
@@ -131,3 +131,44 @@ def test_strategies_are_not_recalculated_every_minute_only_with_a_new_half_hour(
     client.post("/api/monitor", json={})
     client.post("/api/portfolio")
     assert len(calls) == 2                                                       # пересчитано один раз на обе страницы
+
+
+def test_one_calculation_serves_the_notifier_the_pages_and_the_backtest_together(web, monkeypatch):
+    """Конфиг на одних и тех же данных считается один раз: общий кеш E.compute используют уведомитель сигналов, мониторинг, портфель и страница бэктеста."""
+    from app.tradfi import engine, shared
+    client, notifier, db, fakes = web
+    add_sub(client)
+    shared.clear()
+    views._results.clear()
+    calls = []
+    original = engine.compute
+    monkeypatch.setattr(shared.E, "compute", lambda *a, **k: calls.append(1) or original(*a, **k))
+    r = client.post("/api/backtest", json=params())                                    # страница бэктеста
+    assert r.status_code == 200 and len(calls) == 1
+    client.post("/api/monitor", json={})                                                 # мониторинг и портфель
+    client.post("/api/portfolio")
+    assert len(calls) == 1
+    sub = db.tradfi_subs(db.get_user("local")["id"])[0]
+    instrument, source, saved, fee = notifier.setup_of(sub["params"])
+    from app.tradfi import signals
+    found = signals.evaluate(notifier.store, instrument, saved, source, fee)
+    assert found["problem"] is None and len(calls) == 1                                  # уведомитель взял тот же расчёт
+    other = client.post("/api/backtest", json=params(leverage=5))                        # другие настройки — другой расчёт
+    assert other.status_code == 200 and len(calls) == 2
+
+
+def test_the_shared_cache_can_be_turned_off_and_keeps_its_size(web, monkeypatch):
+    from app.tradfi import engine, shared
+    client, notifier, db, fakes = web
+    monkeypatch.setenv("TRADFI_COMPUTE_CACHE", "0")
+    calls = []
+    original = engine.compute
+    monkeypatch.setattr(shared.E, "compute", lambda *a, **k: calls.append(1) or original(*a, **k))
+    client.post("/api/backtest", json=params())
+    client.post("/api/backtest", json=params())
+    assert len(calls) == 2                                                               # кеш выключен — каждый запрос считает сам
+    monkeypatch.setenv("TRADFI_COMPUTE_CACHE", "2")
+    shared.clear()
+    for lev in (3, 4, 5, 6):
+        client.post("/api/backtest", json=params(leverage=lev))
+    assert len(shared._cache) == 2

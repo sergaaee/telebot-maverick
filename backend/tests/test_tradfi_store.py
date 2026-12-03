@@ -76,7 +76,7 @@ def test_minute_candles_extend_from_the_tail_and_pick_up_a_revised_last_candle(t
     con.commit()
     second = s.minutes("gold")
     assert second is not first and len(second) == 120 and second.c[99] == 999.0 and len(first) == 100 and first.c[99] != 999.0       # старый объект не меняется
-    assert second.start == sorted(second.start) and len(set(second.start)) == 120
+    assert list(second.start) == sorted(second.start) and len(set(second.start)) == 120
 
 
 def test_book_keeps_only_usable_snapshots_and_flags_reliability_for_averaged_rows(tmp_path):
