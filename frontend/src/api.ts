@@ -62,6 +62,8 @@ export const getTradfiStatus = (instrument: string) => request<TradfiStatus>(`/a
 /** Сигналы TradFi в Telegram: список отслеживаемых конфигов, включение по настройкам бэктеста, пауза, удаление, пример и проверка связи. */
 const json = (method: string, body?: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
 export const getTradfiSignals = () => request<TradfiSignals>('/api/tradfi/signals');
+/** Настройки отслеживаемого конфига TradFi (тело бэктеста): чтобы применить их на странице бэктеста. */
+export const getTradfiSignalConfig = (id: number) => request<{ name: string; instrument: string; params: Record<string, unknown> }>(`/api/tradfi/signals/${id}/config`);
 export const addTradfiSignal = (name: string, params: Params) => request<TradfiSignals & { id: number }>('/api/tradfi/signals', json('POST', { name, params }));
 export const pauseTradfiSignal = (id: number, paused: boolean) => request<TradfiSignals>(`/api/tradfi/signals/${id}`, json('PUT', { paused }));
 export const removeTradfiSignal = (id: number, force = false) => request<TradfiSignals>(`/api/tradfi/signals/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' });

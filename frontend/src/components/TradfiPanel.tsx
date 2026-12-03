@@ -281,7 +281,7 @@ export default function TradfiPanel({ p, onChange, instruments, instrument, onSw
 
       {instrument && (
         <Section title="Сигналы в Telegram" help="tradfi_signals_tg" open={false}>
-          <TradfiSignalsSection p={p} instrument={instrument} api={signals} />
+          <TradfiSignalsSection p={p} instrument={instrument} api={signals} onApply={onApplyPreset} />
         </Section>
       )}
     </>

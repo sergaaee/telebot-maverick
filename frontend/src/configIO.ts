@@ -2,6 +2,10 @@ import { isTradfiPreset, normalizeTradfi, presetToParams } from './tradfi';
 import type { Params, TfMode } from './types';
 
 export const CONFIG_FORMAT = 'maverick-config';
+/** Куда страница мониторинга кладёт конфиг, который нужно открыть на странице бэктеста (sessionStorage, текст конфига Maverick); бэктест применяет его при загрузке и удаляет. */
+export const PENDING_CONFIG_KEY = 'mav-apply-config';
+/** Конфиг Maverick (JSON-текст для onImportConfig) из настроек, как их отдаёт сервер. */
+export const configText = (params: unknown) => JSON.stringify({ format: CONFIG_FORMAT, version: 1, tf: 'auto', params });
 
 /** Полный конфиг для переноса: все параметры (включая источник, актив и ТФ графика) одним JSON. */
 export function exportConfig(p: Params, tf: TfMode): string {

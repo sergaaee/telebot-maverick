@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { addTradfiSignal, exampleTradfiSignal, getTradfiSignals, getTradfiTickers, pauseTradfiSignal, removeTradfiSignal, setTradfiAuto, testTradfiSignals } from '../api';
+import { addTradfiSignal, exampleTradfiSignal, getTradfiSignalConfig, getTradfiSignals, getTradfiTickers, pauseTradfiSignal, removeTradfiSignal, setTradfiAuto, testTradfiSignals } from '../api';
+import { configText } from '../configIO';
 import { fmtUsd } from '../format';
 import { HELP } from '../helpTexts';
 import type { Params, TradfiAutoEx, TradfiExchange, TradfiInstrument, TradfiSignals, TradfiSignalSub, TradfiTickers } from '../types';
@@ -125,9 +126,21 @@ function AutoRow({ s, ex, api }: { s: TradfiSignalSub; ex: TradfiExchange; api: 
   );
 }
 
-function Sub({ s, api }: { s: TradfiSignalSub; api: SignalsApi }) {
+function Sub({ s, api, onApply }: { s: TradfiSignalSub; api: SignalsApi; onApply?: (text: string) => string | null }) {
   const [confirm, setConfirm] = useState(false);
   const [auto, setAuto] = useState(false);
+  const [applyErr, setApplyErr] = useState<string | null>(null);
+  /** Применяет настройки конфига на странице бэктеста (как загрузка набора): страница пересчитывается с ними; сам конфиг и его подписка не меняются. */
+  const apply = async () => {
+    setApplyErr(null);
+    try {
+      const c = await getTradfiSignalConfig(s.id);
+      const err = onApply?.(configText(c.params));
+      if (err) setApplyErr(err);
+    } catch (e) {
+      setApplyErr(message(e));
+    }
+  };
   const exchanges = api.data?.exchanges ?? [];
   const on = exchanges.filter((e) => s.auto[e.name]?.open);
   const openPositions = s.trades.filter((t) => Object.values(t.ex).some((x) => ['open', 'opening', 'closing'].includes(x))).length;
@@ -146,6 +159,7 @@ function Sub({ s, api }: { s: TradfiSignalSub; api: SignalsApi }) {
         🤖 {on.length ? `торгует: ${on.map((e) => e.label).join(', ')}` : 'автоторговля выключена'}{openPositions ? ` · позиций на биржах: ${openPositions}` : ''}
       </div>
       <div className="add-asset-row tf-sub-actions">
+        {onApply && <button type="button" className="ghost" onClick={() => void apply()} data-testid={`tf-sub-apply-${s.id}`} title={HELP.tradfi_signals_apply}>↩ В бэктест</button>}
         <button type="button" className="ghost" onClick={() => setAuto(!auto)} aria-expanded={auto} data-testid={`tf-sub-auto-toggle-${s.id}`}>{auto ? '▾' : '▸'} 🤖 Автоторговля</button>
         <button type="button" className="ghost" disabled={!!api.busy} onClick={() => void api.pause(s)} data-testid={`tf-sub-pause-${s.id}`}>{s.paused ? '▶ Снять с паузы' : '⏸ Пауза'}</button>
         <button type="button" className="ghost" disabled={!!api.busy} onClick={() => void api.example(s)} data-testid={`tf-sub-example-${s.id}`} title={HELP.tradfi_signals_example}>Пример</button>
@@ -158,6 +172,7 @@ function Sub({ s, api }: { s: TradfiSignalSub; api: SignalsApi }) {
           <button type="button" className="ghost" disabled={!!api.busy} onClick={() => setConfirm(true)} data-testid={`tf-sub-delete-${s.id}`} aria-label={`Выключить сигналы «${s.name}»`}>✕</button>
         )}
       </div>
+      {applyErr && <div className="src-info bad-text" data-testid={`tf-sub-apply-error-${s.id}`}>{applyErr}</div>}
       {confirm && openPositions > 0 && <div className="src-info warn-text">по конфигу открыты позиции на биржах: после удаления бот перестанет их вести (безубыток, закрытие по развороту и перед выходными). Стоп и тейки на бирже останутся.</div>}
       {auto && (
         <div className="tf-auto" data-testid={`tf-auto-block-${s.id}`}>
@@ -195,7 +210,7 @@ function TickersResult({ api }: { api: SignalsApi }) {
 }
 
 /** Секция «Сигналы в Telegram»: включить сигналы по текущим настройкам, список отслеживаемых конфигов с итогами, пауза, пример, проверка связи. */
-export default function TradfiSignalsSection({ p, instrument, api }: { p: Params; instrument: TradfiInstrument; api: SignalsApi }) {
+export default function TradfiSignalsSection({ p, instrument, api, onApply }: { p: Params; instrument: TradfiInstrument; api: SignalsApi; onApply?: (text: string) => string | null }) {
   const today = new Date().toISOString().slice(5, 10).split('-').reverse().join('.');
   const [name, setName] = useState('');
   const shown = name || `${instrument.label} ${today}`;
@@ -224,7 +239,7 @@ export default function TradfiSignalsSection({ p, instrument, api }: { p: Params
       </div>
       <TickersResult api={api} />
       {full && <div className="src-info warn-text">отслеживается максимум {d?.max}: удалите ненужные</div>}
-      {d && d.subs.length > 0 && <div className="tf-subs">{d.subs.map((s) => <Sub key={s.id} s={s} api={api} />)}</div>}
+      {d && d.subs.length > 0 && <div className="tf-subs">{d.subs.map((s) => <Sub key={s.id} s={s} api={api} onApply={onApply} />)}</div>}
       {d && !d.subs.length && !off && <div className="src-info">пока ничего не отслеживается</div>}
       {api.notice && <div className="src-info pos" data-testid="tf-signals-notice">{api.notice}</div>}
       {api.error && <div className="src-info bad-text" data-testid="tf-signals-error">{api.error}</div>}

@@ -479,3 +479,15 @@ def test_the_entry_after_a_reversal_waits_while_the_exchange_still_lists_the_clo
     aw.clock_value += 20
     aw.notifier.run_once()
     assert [c[0] for c in ex.calls][-1] == "open" and ex.calls[-1][2] == "short"
+
+
+def test_api_returns_the_tracked_config_so_it_can_be_applied_in_the_backtest(web):
+    client, notifier, db, fakes = web
+    sub_id = add_sub(client)
+    r = client.get(f"/api/tradfi/signals/{sub_id}/config")
+    assert r.status_code == 200 and r.json()["name"] == "золото" and r.json()["instrument"] == "gold"
+    saved = r.json()["params"]
+    assert saved["entry_mode"] == "tradfi" and saved["symbol"] == "tradfi:gold" and saved["tradfi"]["exits"]["long"]["stop"] == "1"
+    back = client.post("/api/backtest", json=saved)                                      # то, что вернулось, годится как тело бэктеста
+    assert back.status_code == 200 and back.json()["tradfi"]["instrument"] == "gold"
+    assert client.get("/api/tradfi/signals/99/config").status_code == 404
