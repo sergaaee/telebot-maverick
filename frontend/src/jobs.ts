@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ackJob, getJobs } from './api';
+import { visibleInterval } from './visibleInterval';
 import type { Job } from './types';
 
 export interface Toast {
@@ -74,8 +75,7 @@ export function useJobs(onFinished: (job: Job, restored: boolean) => void) {
     void poll();
   }, [poll]);
   useEffect(() => {
-    const t = setInterval(() => void poll(), hasActive ? 2000 : 20000);
-    return () => clearInterval(t);
+    return visibleInterval(() => void poll(), hasActive ? 2000 : 20000, hasActive);       // идёт загрузка — опрос и в скрытой вкладке (придёт уведомление), иначе только в видимой
   }, [hasActive, poll]);
 
   const push = useCallback((t: Omit<Toast, 'id'>) => {

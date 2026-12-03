@@ -7,6 +7,7 @@ import type { AutoLogItem, ExchangeAccount, ExchangeInfo, ExchangeName, Exchange
 import { Card as StatCard } from './StatsPanel';
 import Help from './Help';
 import ImportConfigs from './ImportConfigs';
+import { visibleInterval } from '../visibleInterval';
 
 const KIND_NAMES: Record<string, string> = {
   open: 'вход', close: 'закрытие по рынку', add: 'добор', move_stop: 'стоп → БУ', close_weekend: 'закрытие к концу недели', close_reverse: 'закрытие по развороту', close_ds: 'закрытие по DS', close_sl: 'закрытие по стопу расчёта', manual_close: 'ручное закрытие',
@@ -180,10 +181,10 @@ function Details({ id, onChanged, exchange }: { id: number; onChanged: () => voi
   useEffect(() => {
     alive.current = true;
     void load();
-    const t = setInterval(() => void load(), 30000);
+    const stop = visibleInterval(() => void load(), 30000);                // скрытая вкладка сервер не нагружает
     return () => {
       alive.current = false;
-      clearInterval(t);
+      stop();
     };
   }, [load]);
 
@@ -469,10 +470,10 @@ function TradfiDetails({ id }: { id: number }) {
   useEffect(() => {
     alive.current = true;
     void load();
-    const t = setInterval(() => void load(), 30000);
+    const stop = visibleInterval(() => void load(), 30000);                // скрытая вкладка сервер не нагружает
     return () => {
       alive.current = false;
-      clearInterval(t);
+      stop();
     };
   }, [load]);
   if (err && !e) return <div className="bad-text small">{err}</div>;
@@ -693,10 +694,10 @@ export default function MonitorPage() {
   useEffect(() => {
     alive.current = true;
     void load();
-    const t = setInterval(() => void load(), 30000);
+    const stop = visibleInterval(() => void load(), 30000);                // скрытая вкладка сервер не нагружает
     return () => {
       alive.current = false;
-      clearInterval(t);
+      stop();
     };
   }, [load]);
 

@@ -501,6 +501,31 @@ def signals_scenario(pg, fake, errors, base, presets_dir):
     check("в консоли после сигналов нет неожиданных ошибок", not errs, "\n".join(errs)[:2000])
 
 
+def hidden_tab_scenario(b, base):
+    """Скрытая вкладка не опрашивает сервер (время страницы ускоряется часами Playwright), а при возвращении обновляется сразу."""
+    ctx = b.new_context(viewport={"width": 1500, "height": 900})
+    ctx.clock.install()
+    pg = ctx.new_page()
+    hits = []
+    pg.on("request", lambda r: hits.append(r.url) if "/api/tradfi/status" in r.url else None)
+    pg.goto(base + "/")
+    pg.wait_for_selector("[data-testid=tf-instrument]", timeout=30000)
+    pg.wait_for_timeout(1500)
+    before = len(hits)
+    pg.clock.run_for(25000)
+    pg.wait_for_timeout(1500)
+    visible = len(hits)
+    check("видимая вкладка опрашивает состояние данных (раз в 20 с)", visible > before, f"{before} -> {visible}")
+    pg.evaluate("() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); }")
+    pg.clock.run_for(70000)
+    pg.wait_for_timeout(1500)
+    check("скрытая вкладка за 70 секунд страницы не сделала ни одного опроса", len(hits) == visible, f"{visible} -> {len(hits)}")
+    pg.evaluate("() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange')); }")
+    pg.wait_for_timeout(2000)
+    check("вернулись на вкладку — данные обновились сразу, не дожидаясь таймера", len(hits) > visible, f"{visible} -> {len(hits)}")
+    ctx.close()
+
+
 def main():
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="maverick-tradfi-e2e-"))
@@ -539,6 +564,7 @@ def main():
             pg.on("pageerror", lambda e: errors.append(f"после «{STEP[0]}»: pageerror: {e}"))
             scenario(pg, f"http://127.0.0.1:{fp}", db_path, errors)
             signals_scenario(pg, fake, errors, f"http://127.0.0.1:{fp}", tmp / "presets")
+            hidden_tab_scenario(b, f"http://127.0.0.1:{fp}")
             b.close()
         # режим выключен, если базы нет
         os.rename(db_path, tmp / "gone.db")

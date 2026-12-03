@@ -367,7 +367,7 @@ def run_js(sc):
     task = {
         "saved": sc["saved"], "source": "average", "maxLeverage": MAX_LEVERAGE, "depths": DEPTHS, "trend": TREND_META, "fee": sc["fee"],
         "book": [{"time": s.time, "ratios": s.ratios, "ok": s.ok, "trend": s.trend} for s in sc["book"]],
-        "minutes": {"end": m.end, "open": m.o, "high": m.h, "low": m.l, "close": m.c}, "probes": sc["probes"],
+        "minutes": {"end": list(m.end), "open": list(m.o), "high": list(m.h), "low": list(m.l), "close": list(m.c)}, "probes": sc["probes"],
     }
     done = subprocess.run([NODE, "run.mjs"], input=json.dumps(task), capture_output=True, text=True, cwd=REF, timeout=300)
     assert done.returncode == 0, done.stderr

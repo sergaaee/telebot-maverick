@@ -7,6 +7,7 @@ from bisect import bisect_left
 from types import SimpleNamespace
 
 from . import engine as E
+from . import shared
 from .bookmath import HALF
 from .store import Minutes
 from .week import next_weekend_start
@@ -76,7 +77,7 @@ def evaluate(store, instrument, saved, source, fee, since=None, example=False):
     if not len(m) or not snaps:
         out["problem"] = "в базе нет свечей или стакана этого источника"
         return out
-    comp = E.compute(saved, snaps, info["depths"], meta, m, info["max_leverage"], source, fee=fee, rows=("total",))
+    comp = shared.compute(store, instrument, saved, snaps, info["depths"], meta, m, info["max_leverage"], source, fee=fee, rows=("total",))
     if comp.params is None or not comp.scanner.active:
         out["problem"] = " ".join(comp.problems) or "настройки заполнены неверно"
         return out

@@ -10,6 +10,7 @@
 а кеши сбрасываются по отметкам meta (rev:<инструмент> — изменились последние данные, rev_past:<инструмент> — изменились данные в прошлом).
 """
 import json
+from array import array
 import sqlite3
 import threading
 import time
@@ -78,12 +79,27 @@ class Snapshot:
         self.time, self.ratios, self.ok, self.trend = time_, ratios, ok, None
 
 
+def _ints(seq):
+    """Колонка времён в int64 (в 4 раза компактнее списка Python)."""
+    try:
+        return array("q", seq)
+    except TypeError:
+        return array("q", [int(x) for x in seq])
+
+
+def _floats(seq):
+    """Колонка цен в float64."""
+    return array("d", seq)
+
+
 class Minutes:
-    """Минутные свечи колонками (секунды Unix): start — открытие, end — закрытие. После создания не меняется: обновление строит новый объект."""
+    """Минутные свечи колонками (секунды Unix): start — открытие, end — закрытие. Колонки — массивы array (int64 и float64), а не списки Python: год минут одного инструмента
+    занимает десятки мегабайт вместо сотен, а срезы, bisect, len и индексы работают так же. После создания не меняется: обновление строит новый объект."""
     __slots__ = ("start", "end", "o", "h", "l", "c", "_ms")
 
     def __init__(self, start=None, end=None, o=None, h=None, l=None, c=None):
-        self.start, self.end, self.o, self.h, self.l, self.c = start or [], end or [], o or [], h or [], l or [], c or []
+        self.start, self.end = _ints(start if start is not None else ()), _ints(end if end is not None else ())
+        self.o, self.h, self.l, self.c = (_floats(x if x is not None else ()) for x in (o, h, l, c))
         self._ms = None
 
     def __len__(self):
@@ -92,7 +108,7 @@ class Minutes:
     def ms(self):
         """Времена открытия в мс (для окна графика); считаются один раз."""
         if self._ms is None:
-            self._ms = [t * 1000 for t in self.start]
+            self._ms = array("q", (t * 1000 for t in self.start))
         return self._ms
 
 
@@ -104,6 +120,7 @@ class TrendBase:
         self.seen = {}                                        # (таймфрейм, интервал) -> последнее виденное открытие
         self.latest = {frame: 0 for frame in TREND_FRAMES}    # самое позднее закрытие среди свечей, ушедших в таймфрейм
         self.frames = {}                                      # таймфрейм -> (концы, [EMA по периодам])
+        self.stamp = None                                     # отметка данных, по которым посчитано: не менялась — пересчитывать нечего
 
 
 def _bucket_sql(frame):
@@ -265,16 +282,20 @@ class TradfiStore:
             old = cached[1] if cached else None
             keep = max(0, len(old) - 3) if old else 0          # последние свечи могли быть пересчитаны: перечитываются
             since = old.start[keep] if old and len(old) else 0
-            rows = con.execute("SELECT open_ts, close_ts, open, high, low, close FROM candles WHERE instrument = ? AND interval = '1m' AND open_ts >= ? ORDER BY open_ts",
-                               (name, since)).fetchall()
-        new = Minutes(old.start[:keep], old.end[:keep], old.o[:keep], old.h[:keep], old.l[:keep], old.c[:keep]) if old else Minutes()
-        for opened, closed, o, h, l, c in rows:
-            new.start.append(opened)
-            new.end.append(closed)
-            new.o.append(o)
-            new.h.append(h)
-            new.l.append(l)
-            new.c.append(c)
+            cursor = con.execute("SELECT open_ts, close_ts, open, high, low, close FROM candles WHERE instrument = ? AND interval = '1m' AND open_ts >= ? ORDER BY open_ts",
+                                 (name, since))
+            new = Minutes(old.start[:keep], old.end[:keep], old.o[:keep], old.h[:keep], old.l[:keep], old.c[:keep]) if old else Minutes()
+            while True:                                         # порциями: все полмиллиона строк разом (кортежи Python) на пике занимали бы сотни мегабайт
+                rows = cursor.fetchmany(20_000)
+                if not rows:
+                    break
+                for opened, closed, o, h, l, c in rows:
+                    new.start.append(opened)
+                    new.end.append(closed)
+                    new.o.append(o)
+                    new.h.append(h)
+                    new.l.append(l)
+                    new.c.append(c)
         with self._lock:
             self._minutes[name] = (stamp, new)
         return new
@@ -326,6 +347,9 @@ class TradfiStore:
             base = self._trend.get(name)
             if base is None:
                 base = self._trend[name] = TrendBase()
+        stamp = (self._meta(con, f"rev:{name}"), con.execute("SELECT MAX(open_ts) FROM candles WHERE instrument = ? AND interval = '1m'", (name,)).fetchone()[0])
+        if base.stamp == stamp:                                # свечи не менялись с прошлого раза: 80 запросов и пересчёт EMA не нужны
+            return base
         for frame in TREND_FRAMES:
             frame_s, bucket = FRAME_SECONDS[frame], _bucket_sql(frame)
             for rank, (interval, step) in enumerate(CANDLE_INTERVALS.items()):
@@ -349,6 +373,7 @@ class TradfiStore:
             ends = [end for end, _ in series]
             closes = [close for _, close in series]
             base.frames[frame] = (ends, [ema(closes, period) for period in TREND_PERIODS])
+        base.stamp = stamp
         return base
 
     def trend_for(self, name, moments):
@@ -406,12 +431,17 @@ class TradfiStore:
         info = self.info(name)
         if source not in info["sources"]:
             raise FileNotFoundError(f"В базе нет стакана «{source}» для {name}")
-        depths = [float(d) for d in json.loads(self._depths_json(name))]
         with self._con() as con:
             past = self._drop_if_past_changed(con, name)
             key = (name, source)
             with self._lock:
                 cached = self._book.get(key)
+            # ничего не менялось (отметка записи, последняя минутная свеча и последняя получасовка прежние) — тот же список, без запросов к стакану и пересчёта тренда
+            stamp = (self._meta(con, f"rev:{name}"), con.execute("SELECT MAX(open_ts) FROM candles WHERE instrument = ? AND interval = '1m'", (name,)).fetchone()[0],
+                     con.execute("SELECT ts FROM book WHERE instrument = ? AND kind = ? ORDER BY ts DESC LIMIT 1", (name, kind)).fetchone())
+            if cached and cached[0] == past and cached[2] == stamp:
+                return cached[1], cached[3]
+            depths = [float(d) for d in json.loads(self._depths_json(name))]
             old = cached[1] if cached and cached[0] == past else None
             keep = max(0, len(old) - 3) if old else 0
             since = old[keep].time if old else 0
@@ -421,7 +451,7 @@ class TradfiStore:
         for snapshot, row in zip(merged[keep:], flags):
             snapshot.trend = row
         with self._lock:
-            self._book[key] = (past, merged)
+            self._book[key] = (past, merged, stamp, meta)
         return merged, meta
 
     def _depths_json(self, name):
@@ -435,7 +465,8 @@ class TradfiStore:
     def status(self, name):
         """Когда закончились свечи и стакан инструмента (для строки состояния на странице)."""
         with self._con() as con:
-            last_candle = con.execute("SELECT MAX(close_ts) FROM candles WHERE instrument = ? AND interval = '1m'", (name,)).fetchone()[0]
+            row = con.execute("SELECT close_ts FROM candles WHERE instrument = ? AND interval = '1m' ORDER BY open_ts DESC LIMIT 1", (name,)).fetchone()      # по индексу, а не перебором всех свечей
+            last_candle = row[0] if row else None
             books = {}
             for source, kind in BOOK_KINDS.items():
                 row = con.execute("SELECT ts FROM book WHERE instrument = ? AND kind = ? ORDER BY ts DESC LIMIT 1", (name, kind)).fetchone()
