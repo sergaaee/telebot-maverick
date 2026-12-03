@@ -151,6 +151,30 @@ def test_nothing_is_started_without_a_bot_token(world):
     assert n.status(world.user)["enabled"] is False
 
 
+# ---------- что и когда пересчитывается ----------
+def test_the_whole_config_is_recalculated_only_with_a_new_half_hour_but_positions_follow_every_minute(world, monkeypatch):
+    world.subscribe()
+    world.notifier.run_once()
+    full, follow = [], []
+    evaluate, track = notify.signals.evaluate, notify.signals.follow
+    monkeypatch.setattr(notify.signals, "evaluate", lambda *a, **k: full.append(1) or evaluate(*a, **k))
+    monkeypatch.setattr(notify.signals, "follow", lambda *a, **k: follow.append(1) or track(*a, **k))
+    world.feed(121, 4)                                                         # новый снимок стакана (4-й): полный расчёт, вход по нему
+    world.notifier.run_once()
+    assert len(full) == 1
+    full.clear()
+    for minute in range(122, 130):                                              # дальше только минутные свечи: стратегия не пересчитывается
+        world.feed(minute, 4)
+        world.notifier.run_once()
+        world.notifier.run_once()
+    assert full == []
+    assert 1 <= len(follow) <= 6                                              # открытая позиция досчитывается по минутным свечам (дёшево) и только пока она открыта; закрылась на 125-й минуте — дальше следить не за чем
+    world.feed(310, 10)                                                         # новая получасовка — снова полный расчёт, один на получасовку
+    world.notifier.run_once()
+    world.notifier.run_once()
+    assert len(full) == 1
+
+
 # ---------- вход, слежение, итоги ----------
 def test_entries_are_sent_with_a_picture_and_results_follow_until_totals(world):
     sub_id = world.subscribe()

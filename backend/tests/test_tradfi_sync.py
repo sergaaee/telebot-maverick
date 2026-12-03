@@ -116,7 +116,7 @@ def test_minute_book_rows_are_appended_exactly_as_tradfi_smart_builds_them_and_r
     until = START + 3600
     h = Harness(tmp_path, until)
     store = TradfiStore(h.path)
-    v0 = store.version(NAME)
+    v0, s0 = store.version(NAME), store.stamp(NAME)
     st = h.tick(until + 300)
     assert st["depth_error"] is None and st["added"] == 5
     mine = rows_of(h, "1m", after=until)
@@ -124,7 +124,8 @@ def test_minute_book_rows_are_appended_exactly_as_tradfi_smart_builds_them_and_r
     assert len(mine) == len(want) == 5 and [r["snapshot_ts"] for r in mine] == [r["snapshot_ts"] for r in want]
     for a, b in zip(mine, want):
         assert norm(a) == norm(b)
-    assert store.version(NAME) != v0 and len(store.minutes(NAME)) == 60 + 3                                              # свечи дошли вместе со стаканом
+    assert store.stamp(NAME) != s0 and len(store.minutes(NAME)) == 60 + 3                                                # свечи дошли вместе со стаканом
+    assert store.version(NAME) != v0                                                                                     # из минутных строк собралась новая получасовка — вот теперь стратегии пересчитываются
     h.tick()
     assert len(rows_of(h, "1m", after=until)) == 5                                                                       # повторный проход ничего не задваивает
 

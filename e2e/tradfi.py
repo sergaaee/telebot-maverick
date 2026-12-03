@@ -99,6 +99,21 @@ def append_data(path, name="gold"):
     con.close()
 
 
+def append_candles(path, name="gold"):
+    """Дописывает только минутные свечи (час) без новой получасовки стакана — как идёт обновление между получасовками."""
+    from tradfi_fixture import add_candles, bump, connect
+    import sqlite3
+    con = sqlite3.connect(str(path))
+    last = con.execute("SELECT MAX(close_ts) FROM candles WHERE instrument = ? AND interval = '1m'", (name,)).fetchone()[0]
+    price = con.execute("SELECT close FROM candles WHERE instrument = ? AND interval = '1m' AND close_ts = ?", (name, last)).fetchone()[0]
+    con.close()
+    con = connect(path)
+    add_candles(con, name, "1m", last, 20, 60, price=price, drift=0.0001)
+    bump(con, name)
+    con.commit()
+    con.close()
+
+
 def make_regular(d: Path):
     """Минимальные обычные данные (BTC и отчёты), чтобы страница открывалась и обычный режим работал рядом с TradFi."""
     M = 60_000
@@ -319,6 +334,14 @@ def scenario(pg, base, db_path, errors):
     pg.locator("[data-testid=tf-stale] button").click()
     pg.wait_for_selector("[data-testid=tf-stale]", state="detached", timeout=30000)
     check("«пересчитать» убирает подсказку", pg.locator("[data-testid=tf-stale]").count() == 0)
+    # минутные свечи без новой получасовки: график подтягивает их, но стратегию страница не пересчитывает и «есть новые данные» не говорит
+    runs = []
+    pg.on("request", lambda r: runs.append(r.url) if r.url.endswith("/api/backtest") and r.method == "POST" else None)
+    chips = pg.locator("[data-testid=tf-chips]").inner_text()
+    append_candles(db_path)
+    pg.wait_for_function("(prev) => document.querySelector('[data-testid=tf-chips]').innerText !== prev", arg=chips, timeout=60000)
+    pg.wait_for_timeout(2500)
+    check("минутные свечи без новой получасовки: свечи в шапке обновились, пересчёта нет и подсказки «есть новые данные» нет", len(runs) == 0 and pg.locator("[data-testid=tf-stale]").count() == 0, f"расчётов: {len(runs)}")
 
     # --- другой инструмент и возврат в обычный режим
     pg.locator("[data-testid=tf-instrument]").select_option("tradfi:sp500")

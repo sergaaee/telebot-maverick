@@ -222,13 +222,24 @@ def test_version_changes_with_data_and_a_replaced_database_file_is_noticed(tmp_p
     add_book(con, "gold", "30m_avg", [{"ts": T0 + 1800, "ratios": [1] * 4}])
     con.commit()
     s = TradfiStore(path)
-    v1 = s.version("gold")
-    add_candles(con, "gold", "1m", T0 + 600, 1, 60)
+    v1, st1 = s.version("gold"), s.stamp("gold")
+    add_candles(con, "gold", "1m", T0 + 600, 1, 60)                        # новая минутная свеча: данные изменились (stamp), но пересчитывать стратегии рано (version)
     con.commit()
-    assert s.version("gold") != v1
+    assert s.stamp("gold") != st1 and s.version("gold") == v1
     bump(con, "gold")
     con.commit()
-    assert len(s.minutes("gold")) == 11
+    assert s.version("gold") == v1 and len(s.minutes("gold")) == 11
+    add_book(con, "gold", "30m", [{"ts": T0 + 1800, "ratios": [1] * 4}])      # получасовой снимок любого вида — новая версия
+    con.commit()
+    v2 = s.version("gold")
+    assert v2 != v1
+    add_book(con, "gold", "30m_avg", [{"ts": T0 + 3600, "ratios": [1] * 4}])
+    con.commit()
+    v3 = s.version("gold")
+    assert v3 != v2
+    bump(con, "gold", past=True)                                            # прошлое пересобрано (пропуски, пересчитанные получасовки) — тоже новая версия
+    con.commit()
+    assert s.version("gold") != v3
     # файл заменили целиком (rsync новой выгрузки): другая отметка created_utc — кеши сбрасываются, хотя rev не изменился
     new = connect(tmp_path / "new.db", created="b")
     add_instrument(new)

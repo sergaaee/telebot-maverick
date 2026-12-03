@@ -219,7 +219,7 @@ export interface TradfiConfig {
   instruments: TradfiInstrument[];
 }
 
-/** Состояние данных инструмента: по version страница понимает, что пришли новые свечи или стакан. */
+/** Состояние данных инструмента: по version (меняется с новой получасовкой стакана, не с минутными свечами) страница понимает, что пора пересчитать; candles_until — до какой минуты дошли свечи. */
 export interface TradfiStatus {
   instrument: string;
   version: string;
@@ -591,7 +591,7 @@ export interface UiState {
   /** последние выбранные связки в обычных режимах и в режиме TradFi: по ним переключается «Вход по» */
   last_regular?: { source?: string; symbol?: string };
   last_tradfi?: { source?: string; symbol?: string };
-  /** пересчитывать страницу автоматически, когда в базу пришли новые свечи и стакан (режим TradFi) */
+  /** пересчитывать страницу автоматически, когда в базу пришла новая получасовка стакана (режим TradFi) */
   tradfi_auto?: boolean;
   profiles?: Record<string, Profile>;
 }

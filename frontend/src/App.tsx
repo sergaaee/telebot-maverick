@@ -111,6 +111,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   const ready = useRef(false);
   const runSeq = useRef(0);
   const paramsRef = useRef<Params | null>(null);
+  const tradfiCandles = useRef<{ symbol: string; until: number | null } | null>(null);   // до какой минуты дошли свечи в прошлый опрос: изменились — график перечитывается без пересчёта
   const tradfiVersion = useRef<string | null>(null);   // версия данных, по которым посчитан показанный результат
   const autoRef = useRef(true);
   const loadingRef = useRef(false);
@@ -215,7 +216,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
 
   // ---------- текущие метрики и подгрузка истории ----------
   const syncSeen = useRef<Map<string, number> | null>(null);
-  /** Режим TradFi: узнаём, не пришли ли в базу новые свечи или стакан; пришли — пересчитываем (если включено) или говорим об этом. */
+  /** Режим TradFi: узнаём, не пришли ли в базу новые получасовые данные стакана (раз в 30 минут); пришли — пересчитываем (если включено) или говорим об этом. Минутные свечи только обновляют график. */
   const pollTradfi = useCallback(async () => {
     const p = paramsRef.current;
     if (!p || p.entry_mode !== 'tradfi') return;
@@ -224,12 +225,17 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
       if (paramsRef.current?.symbol !== p.symbol) return;            // пока ждали ответ, выбрали другой инструмент
       setTradfiStatus(st);
       const known = tradfiVersion.current;
+      const candles = tradfiCandles.current;
+      tradfiCandles.current = { symbol: p.symbol, until: st.candles_until };
+      if (known && st.version === known && candles && candles.symbol === p.symbol && candles.until !== st.candles_until && !loadingRef.current) {
+        setRefreshKey((k) => k + 1);                                  // пришли минутные свечи: график подтягивает их, а стратегию пересчитывать рано — вход возможен только на новой получасовке
+      }
       if (known && st.version !== known && !loadingRef.current) {
         if (autoRef.current) {
           tradfiVersion.current = st.version;                          // чтобы следующий опрос не запустил второй расчёт, пока идёт этот
           setRefreshKey((k) => k + 1);
           void runRef.current?.(p, true);
-          jobsApi.current?.push({ kind: 'info', autoCloseMs: 6000, text: 'В базе TradFi появились новые данные — расчёт и график обновлены.' });
+          jobsApi.current?.push({ kind: 'info', autoCloseMs: 6000, text: 'Пришла новая получасовка стакана — расчёт и график обновлены.' });
         } else {
           setTradfiStale(true);
         }
@@ -636,7 +642,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
               <span className="chip" title="Последний снимок стакана в базе">стакан ({BOOK_SOURCE_NAMES[result.tradfi.source]}) до {fmtTs(tradfiStatus.book_until[result.tradfi.source]! * 1000)}</span>
             )}
             {tradfiStale && (
-              <span className="chip warn" data-testid="tf-stale" title="В базе появились новые свечи или стакан, а автопересчёт выключен">
+              <span className="chip warn" data-testid="tf-stale" title="В базе появилась новая получасовка стакана, а автопересчёт выключен">
                 есть новые данные <button type="button" className="link" onClick={() => params && void run(params, true)}>пересчитать</button>
               </span>
             )}
