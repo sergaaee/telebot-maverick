@@ -13,3 +13,14 @@ def _isolated_db(tmp_path, monkeypatch):
     """Тесты не трогают настоящую базу; вход выключен (его проверяют отдельные тесты, включая AUTH_ENABLED=true)."""
     monkeypatch.setenv("DB_FILE", str(tmp_path / "test.db"))
     monkeypatch.setenv("AUTH_ENABLED", "false")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_tradfi_caches():
+    """Результаты конфигов TradFi кешируются на уровне модуля по настройкам и версии данных: у разных тестов разные базы — кеш не должен переходить из теста в тест."""
+    try:
+        from app.tradfi import views
+    except ImportError:
+        return
+    views._results.clear()
+    views._candles.clear()

@@ -223,14 +223,21 @@ class TradfiStore:
 
     # ---------- отметки изменений ----------
     def version(self, name):
-        """Строка, которая меняется, когда меняются данные инструмента: страница по ней понимает, что пора пересчитать."""
+        """Строка, которая меняется, когда в базе появились НОВЫЕ ПОЛУЧАСОВЫЕ данные стакана (снимок, среднее за 30 минут, L4) или пересобрано прошлое / заменён файл базы: по ней страница
+        и страницы мониторинга и портфеля решают, пора ли пересчитывать стратегии. Минутные свечи и минутный стакан на неё не влияют — вход по перекосу возможен только на новой
+        получасовке, поэтому раз в минуту ничего пересчитывать не нужно (позиции по сигналам досчитываются отдельно, по свечам, это дёшево)."""
         with self._con() as con:
-            rev = self._meta(con, f"rev:{name}") or "0"
             past = f"{self._meta(con, f'rev_past:{name}') or '0'}.{self._meta(con, 'created_utc') or ''}"
-            last = con.execute("SELECT MAX(open_ts) FROM candles WHERE instrument = ? AND interval = '1m'", (name,)).fetchone()[0]
             books = [con.execute("SELECT ts FROM book WHERE instrument = ? AND kind = ? ORDER BY ts DESC LIMIT 1", (name, kind)).fetchone()
                      for kind in BOOK_KINDS.values()]
-        return "-".join([rev, past, str(last), *[str(b[0]) if b else "0" for b in books]])
+        return "-".join([past, *[str(b[0]) if b else "0" for b in books]])
+
+    def stamp(self, name):
+        """Отметка ЛЮБОГО изменения данных инструмента, в том числе новых минутных свечей (version — только получасовые данные и пересборка прошлого)."""
+        with self._con() as con:
+            rev = self._meta(con, f"rev:{name}") or "0"
+            last = con.execute("SELECT MAX(open_ts) FROM candles WHERE instrument = ? AND interval = '1m'", (name,)).fetchone()[0]
+        return f"{rev}-{last}-{self.version(name)}"
 
     def _drop_if_past_changed(self, con, name):
         """Данные в прошлом изменились (пересобраны получасовые строки, заменён файл базы): кеши инструмента сбрасываются."""

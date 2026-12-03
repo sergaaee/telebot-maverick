@@ -11,7 +11,8 @@ from ..service import ParamError, effective_params
 from .service import run_tradfi
 
 ID_BASE = 1_000_000                      # номера строк портфеля: у конфигов TradFi — ID_BASE + номер подписки (с номерами крипто-конфигов не пересекаются)
-TTL = 600.0                              # сек: ключ кеша содержит версию данных (меняется, когда база дописана), поэтому устаревший результат не отдаётся; страницы опрашивают раз в ~30 с — не считать заново
+TTL = 3 * 3600.0                         # сек: ключ кеша содержит версию данных (store.version): она меняется только с новыми получасовыми данными стакана, а не каждую минуту — поэтому расчёт
+                                         # по конфигу повторяется раз в полчаса (и при смене настроек), страницы опрашивают раз в ~30 с и берут готовый результат
 CANDLE_STEP = {"fine": 60, "coarse": 300}
 ERRORS = (ParamError, FileNotFoundError, KeyError, ValueError)
 
@@ -37,14 +38,14 @@ def result_of(store, defaults, sub):
 
 def candles_of(store, instrument, lo_ms, hi_ms):
     """Свечи [(мс, o, h, l, c)] для просадки по рынку в портфеле: минутные, а на периоде дольше 30 суток — пятиминутные (результат не меняется, память — в 5 раз меньше)."""
-    m = store.tradfi.minutes(instrument)
     span = hi_ms - lo_ms
     step = CANDLE_STEP["fine" if span <= 30 * 86_400_000 else "coarse"]
-    key = (instrument, len(m), m.end[-1] if len(m) else 0, lo_ms, hi_ms, step)
+    key = (instrument, store.tradfi.version(instrument), lo_ms, hi_ms, step)               # как и результат: пересобирается только с новыми получасовыми данными
     with _lock:
         hit = _candles.get(key)
     if hit is not None:
         return hit
+    m = store.tradfi.minutes(instrument)
     out, cur = [], None
     for i in range(len(m)):
         ts = m.start[i] * 1000

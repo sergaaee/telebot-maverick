@@ -8,6 +8,13 @@ from test_tradfi_autotrade import add_sub, web  # noqa: F401  (web — фикс�
 from app.tradfi import views
 
 
+@pytest.fixture(autouse=True)
+def fresh_caches():
+    """Результаты расчёта кешируются на уровне модуля (ключ — настройки и версия данных): между тестами с разными базами кеш сбрасывается."""
+    views._results.clear()
+    views._candles.clear()
+
+
 def test_monitor_lists_tradfi_configs_with_their_calculated_position_state(web):
     client, notifier, db, fakes = web
     sub_id = add_sub(client)
@@ -90,3 +97,37 @@ def test_exit_text_reads_the_saved_exit_shape():
     assert views.exit_text({"takeCount": "2", "take": "0.5", "take2": "1.5", "stop": "1", "breakeven": True, "shares": {"1": ["100"], "2": ["60", "40"]}}) == "SL 1% · TP 0.5%×60% / 1.5%×40% · БУ после TP1"
     assert views.exit_text({"takeCount": "1", "take": "2", "stop": "1", "shares": {"1": ["100"]}}) == "SL 1% · TP 2%×100%"
     assert views.exit_text({"takeCount": "x"}) == "выход задан неверно"
+
+
+def test_strategies_are_not_recalculated_every_minute_only_with_a_new_half_hour(web, monkeypatch):
+    """Минутные свечи не пересчитывают конфиги TradFi (ни в мониторе, ни в портфеле): расчёт повторяется, когда в базе появилась новая получасовка стакана или изменились настройки."""
+    from tradfi_fixture import add_book, add_candles, bump, connect
+    from test_tradfi_api import S0, SNAP
+    client, notifier, db, fakes = web
+    add_sub(client)
+    calls = []
+    original = views.run_tradfi
+    monkeypatch.setattr(views, "run_tradfi", lambda store, eff, **kw: calls.append(1) or original(store, eff, **kw))
+    client.post("/api/monitor", json={})
+    client.post("/api/portfolio")
+    client.post("/api/monitor", json={})
+    assert len(calls) == 1                                                       # один расчёт на монитор и портфель вместе, второй запрос — из кеша
+
+    con = connect(notifier.store.path)
+    last = con.execute("SELECT MAX(close_ts) FROM candles WHERE instrument='gold' AND interval='1m'").fetchone()[0]
+    for _ in range(5):                                                           # пять минут новых свечей
+        add_candles(con, "gold", "1m", last, 1, 60, price=96.5)
+        last += 60
+        bump(con, "gold")
+        con.commit()
+        client.post("/api/monitor", json={})
+        client.post("/api/portfolio")
+    assert len(calls) == 1                                                       # свечи пришли, а стратегии не пересчитаны
+
+    add_book(con, "gold", "30m_avg", [{"ts": S0 + SNAP * 145, "ratios": [1.0, 1.0, 1.0, 1.0]}])        # новая получасовка
+    bump(con, "gold")
+    con.commit()
+    con.close()
+    client.post("/api/monitor", json={})
+    client.post("/api/portfolio")
+    assert len(calls) == 2                                                       # пересчитано один раз на обе страницы
