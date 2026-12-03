@@ -315,6 +315,14 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
             raise HTTPException(404, "Такого конфига в списке нет")
         return tradfi_notifier.status(user)
 
+    @app.get("/api/tradfi/signals/{sub_id}/config")
+    def tradfi_signals_config(sub_id: int, request: Request):
+        """Настройки отслеживаемого конфига в виде конфига Maverick (то же тело, что у /api/backtest): их можно применить на странице бэктеста — кнопкой «В бэктест» у конфига."""
+        sub = db.tradfi_sub(request.state.user["id"], sub_id)
+        if sub is None:
+            raise HTTPException(404, "Такого конфига в списке нет")
+        return {"name": sub["name"], "instrument": sub["instrument"], "params": sub["params"]}
+
     @app.put("/api/tradfi/signals/{sub_id}/auto")
     def tradfi_signals_auto(sub_id: int, body: SignalAutoIn, request: Request):
         """Автоторговля конфига на одной бирже: включить / выключить «открывать по сигналам», база размера, своя доля и плечо. Без подключённого счёта действия только пишутся в журнал (симуляция)."""

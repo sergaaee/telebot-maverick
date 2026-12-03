@@ -15,7 +15,7 @@ import UserMenu from './components/UserMenu';
 import TopPanel from './components/TopPanel';
 import TradfiNowBar from './components/TradfiNowBar';
 import TradesTable from './components/TradesTable';
-import { CONFIG_FORMAT, LEGACY_OFF, parseConfig } from './configIO';
+import { CONFIG_FORMAT, LEGACY_OFF, PENDING_CONFIG_KEY, parseConfig } from './configIO';
 import { downloadText, tradesCsv, tradesCsvName } from './tradesCsv';
 import { fmtDate, fmtPrice, metricsStr, fmtTs, fmtUsd, signClass, tfLabel, tfSeconds } from './format';
 import { HELP } from './helpTexts';
@@ -445,6 +445,23 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
       return e instanceof Error ? e.message : String(e);
     }
   };
+
+  /** Конфиг, который страница мониторинга велела открыть в бэктесте («В бэктест» у конфига TradFi): применяется один раз, когда страница загрузилась. */
+  const pendingApplied = useRef(false);
+  useEffect(() => {
+    if (!config || !params || pendingApplied.current) return;
+    pendingApplied.current = true;
+    let text: string | null = null;
+    try {
+      text = sessionStorage.getItem(PENDING_CONFIG_KEY);
+      sessionStorage.removeItem(PENDING_CONFIG_KEY);
+    } catch {
+      /* sessionStorage недоступен — ничего не применяем */
+    }
+    if (!text) return;
+    const err = onImportConfig(text);
+    if (err) jobsApi.current?.push({ kind: 'error', autoCloseMs: 15000, text: `Не удалось применить конфиг: ${err}` });
+  }, [config, params]);                                              // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Набор tradfi_smart из библиотеки -> параметры бэктеста для сигналов в Telegram, без применения к странице. Инструмент — выбранный, плечо не выше максимума инструмента. */
   const watchPresetParams = (text: string, symbol: string): { params: Params; name: string | null } => {

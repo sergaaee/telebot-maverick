@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { autoOffAll, closeExchangePosition, closeTestPosition, panicStop, setCatchup, setSizing, deleteConfig, disconnectExchange, exportBotConfig, getExchangeAccount, getMonitor, getMonitorDetail, getTradfiMonitorDetail, openTestPosition, pauseConfig, renameConfig, setAuto, setExchangeOver } from '../api';
+import { autoOffAll, closeExchangePosition, closeTestPosition, panicStop, setCatchup, setSizing, deleteConfig, disconnectExchange, exportBotConfig, getExchangeAccount, getMonitor, getMonitorDetail, getTradfiMonitorDetail, getTradfiSignalConfig, openTestPosition, pauseConfig, renameConfig, setAuto, setExchangeOver } from '../api';
+import { PENDING_CONFIG_KEY, configText } from '../configIO';
 import { fmtPct, fmtPf, fmtPrice, fmtTs, fmtUsd, signClass } from '../format';
 import { downloadText } from '../tradesCsv';
 import { HELP } from '../helpTexts';
@@ -496,6 +497,19 @@ function TradfiDetails({ id }: { id: number }) {
 /** Строка конфига TradFi: расчётная позиция, на каких биржах включена автоторговля и что там с позицией; управление — в панели TradFi. */
 function TradfiCard({ e }: { e: MonitorEntry }) {
   const [open, setOpen] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  /** Открывает настройки конфига на странице бэктеста: текст кладётся в sessionStorage, страница бэктеста применяет его при загрузке и сразу пересчитывает. */
+  const toBacktest = async () => {
+    if (e.tradfi_id == null) return;
+    setErr(null);
+    try {
+      const c = await getTradfiSignalConfig(e.tradfi_id);
+      sessionStorage.setItem(PENDING_CONFIG_KEY, configText(c.params));
+      window.location.href = '/';
+    } catch (x) {
+      setErr(x instanceof Error ? x.message : String(x));
+    }
+  };
   const st = statusOf(e);
   const pos = e.position;
   const live = (e.exchange_trades ?? []).flatMap((t) => Object.entries(t.ex).filter(([, x]) => !['closed', 'skipped', 'failed'].includes(x)).map(([ex, x]) => `${exLabel(ex)}: ${TF_STATUS[x] ?? x}`));
@@ -515,10 +529,12 @@ function TradfiCard({ e }: { e: MonitorEntry }) {
         </div>
         {e.plan && <div className="muted small">Лонг: {e.plan.long} · Шорт: {e.plan.short}</div>}
         <span className="mon-btns">
+          <button type="button" className="ghost" onClick={() => void toBacktest()} data-testid="mon-tradfi-apply" title={HELP.tradfi_signals_apply}>↩ В бэктест</button>
           <button type="button" className="ghost" onClick={() => setOpen(!open)} aria-expanded={open} data-testid="mon-tradfi-more">{open ? 'Свернуть ▴' : 'Подробнее ▾'}</button>
         </span>
       </div>
       {e.error && <div className="bad-text small">Не удалось посчитать: {e.error}</div>}
+      {err && <div className="bad-text small">{err}</div>}
       {open && e.tradfi_id != null && <TradfiDetails id={e.tradfi_id} />}
     </section>
   );
