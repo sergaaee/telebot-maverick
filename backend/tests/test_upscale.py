@@ -416,3 +416,39 @@ def test_leverage_below_the_minimum_is_raised_limit_orders_too_and_hopeless_case
     with pytest.raises(ExchangeError, match="плечо вне допустимых границ"):
         c.open_market("BTC/USDT:USDT", "long", 1000.0, 10.0)
     assert len(entries(c.fake)) == 1
+
+
+# ---------- несколько позиций по одному тикеру: только свои ордера и свой объём ----------
+def test_own_orders_of_two_entries_on_one_position_are_managed_independently():
+    a = adapter()
+    one = a.open_own("BTC/USDT:USDT", "long", 1000.0, 5.0, stop=95000.0, takes=[(103000.0, 50), (106000.0, 50)])
+    two = a.open_own("BTC/USDT:USDT", "long", 500.0, 5.0, stop=96000.0, takes=[(104000.0, 100)])
+    assert len(a.fake.positions) == 1 and one["amount"] > two["amount"] > 0
+    assert [(o["kind"], o["amount"]) for o in two["orders"]] == [("stop", pytest.approx(two["amount"])), ("take", pytest.approx(two["amount"]))]
+    ids_one, ids_two = {o["id"] for o in one["orders"]}, {o["id"] for o in two["orders"]}
+    assert a.live_order_ids("BTC/USDT:USDT") == ids_one | ids_two
+    stop = a.own_stop("BTC/USDT:USDT", "long", one["amount"] / 2, 99000.0)
+    created = [o for o in a.fake.orders if o["id"] == stop["id"]][0]
+    assert created["type"] == "stop" and from_fp9(created["amount"]) == pytest.approx(one["amount"] / 2, abs=1e-8) and created["triggerPrice"] == fp(99000.0)      # размер задан, а не вся позиция
+    old = [o["id"] for o in one["orders"] if o["kind"] == "stop"]
+    assert a.cancel_ids("BTC/USDT:USDT", old + ["нет-такого"]) == 1
+    assert a.live_order_ids("BTC/USDT:USDT") == (ids_one | ids_two | {stop["id"]}) - set(old)                       # снят только указанный; остальные (и вторая позиция) на месте
+    n = len(writes(a.fake))
+    r = a.close_amount("BTC/USDT:USDT", "long", one["amount"] / 2)
+    close = writes(a.fake)[-1]["body"]
+    assert r["status"] == "sent" and len(writes(a.fake)) == n + 1 and close["type"] == "take" and close["triggerPrice"] == "0" and from_fp9(close["amount"]) == pytest.approx(one["amount"] / 2, abs=1e-8)
+    assert a.fake.positions[0]["status"] == "opened" and from_fp9(a.fake.positions[0]["size"]) == pytest.approx(one["amount"] / 2 + two["amount"], abs=1e-8)
+    assert a.live_order_ids("BTC/USDT:USDT") == (ids_one | ids_two | {stop["id"]}) - set(old)                       # закрытие части не сняло чужих ордеров
+    assert a.close_amount("BTC/USDT:USDT", "short", 1.0)["status"] == "skipped"
+
+
+def test_open_own_that_cannot_protect_closes_only_its_own_amount_and_removes_only_its_own_orders():
+    a = adapter()
+    one = a.open_own("BTC/USDT:USDT", "long", 1000.0, 5.0, stop=95000.0, takes=[(103000.0, 100)])
+    before = a.live_order_ids("BTC/USDT:USDT")
+    a.fake.close_orders_fail = True                                                                              # стоп второго входа не встанет
+    with pytest.raises(ExchangeError, match="стоп/тейки не поставлены.*закрыта по рынку"):
+        a.open_own("BTC/USDT:USDT", "long", 500.0, 5.0, stop=95000.0)
+    pos = a.fake.positions[0]
+    assert pos["status"] == "opened" and from_fp9(pos["size"]) == pytest.approx(one["amount"], abs=1e-8)            # позиция первого входа цела
+    assert a.live_order_ids("BTC/USDT:USDT") == before

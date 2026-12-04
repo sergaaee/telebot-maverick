@@ -276,6 +276,8 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         base: Optional[str] = Field(None, description="от чего считать размер: config (депозит конфига) или account (капитал счёта)")
         trade_pct: Optional[float] = Field(None, description="своя доля капитала на сделку для этой биржи, % (пусто — как в конфиге)")
         leverage: Optional[float] = Field(None, description="своё плечо для этой биржи (пусто — как в конфиге)")
+        stack: Optional[int] = Field(None, description="сколько позиций конфига держать по одному тикеру на этой бирже: 1 — одна (по умолчанию), больше — каждый новый сигнал открывает свою позицию "
+                                                       "со своим объёмом, стопом и тейками (предел задаёт TRADFI_AUTO_MAX_STACK)")
 
     def signal_call(action, *args):
         try:
@@ -327,7 +329,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
 
     @app.put("/api/tradfi/signals/{sub_id}/auto")
     def tradfi_signals_auto(sub_id: int, body: SignalAutoIn, request: Request):
-        """Автоторговля конфига на одной бирже: включить / выключить «открывать по сигналам», база размера, своя доля и плечо. Без подключённого счёта действия только пишутся в журнал (симуляция)."""
+        """Автоторговля конфига на одной бирже: включить / выключить «открывать по сигналам», база размера, своя доля и плечо, число позиций по тикеру. Без подключённого счёта действия только пишутся в журнал (симуляция)."""
         patch = {k: v for k, v in body.model_dump().items() if k != "exchange" and k in body.model_fields_set}
         signal_call(tradfi_notifier.set_auto, request.state.user, sub_id, body.exchange, patch)
         return tradfi_notifier.status(request.state.user)

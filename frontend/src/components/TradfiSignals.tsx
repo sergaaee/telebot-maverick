@@ -62,7 +62,7 @@ export function useTradfiSignals() {
     watch: (name: string, params: Params) => act('watch', () => addTradfiSignal(name, params), `Сигналы по конфигу «${name}» включены — в Telegram пришло сообщение с настройками.`),
     pause: (s: TradfiSignalSub) => act(`pause${s.id}`, () => pauseTradfiSignal(s.id, !s.paused), s.paused ? `«${s.name}»: сигналы снова идут.` : `«${s.name}»: на паузе.`),
     remove: (s: TradfiSignalSub) => act(`remove${s.id}`, () => removeTradfiSignal(s.id, true), `«${s.name}»: сигналы выключены.`),
-    setAuto: (s: TradfiSignalSub, exchange: string, patch: { open?: boolean; base?: 'config' | 'account'; trade_pct?: number | null; leverage?: number | null }, done: string) =>
+    setAuto: (s: TradfiSignalSub, exchange: string, patch: { open?: boolean; base?: 'config' | 'account'; trade_pct?: number | null; leverage?: number | null; stack?: number }, done: string) =>
       act(`auto${s.id}${exchange}`, () => setTradfiAuto(s.id, { exchange, ...patch }), done),
     tickers,
     /** Таблица тикеров по биржам; check — ещё и спросить у подключённых счетов, есть ли такие контракты. */
@@ -94,10 +94,12 @@ const num = (v: string): number | null => {
 
 /** Одна биржа в автоторговле конфига: «открывать», тикер, база размера, своя доля и плечо. */
 function AutoRow({ s, ex, api }: { s: TradfiSignalSub; ex: TradfiExchange; api: SignalsApi }) {
-  const a: TradfiAutoEx = s.auto[ex.name] ?? { open: false, base: 'config', trade_pct: null, leverage: null };
+  const a: TradfiAutoEx = s.auto[ex.name] ?? { open: false, base: 'config', trade_pct: null, leverage: null, stack: 1 };
   const ticker = s.tickers[ex.name];
   const [pct, setPct] = useState(a.trade_pct == null ? '' : String(a.trade_pct));
   const [lev, setLev] = useState(a.leverage == null ? '' : String(a.leverage));
+  const [stack, setStack] = useState(String(a.stack ?? 1));
+  useEffect(() => setStack(String(a.stack ?? 1)), [a.stack]);
   useEffect(() => setPct(a.trade_pct == null ? '' : String(a.trade_pct)), [a.trade_pct]);
   useEffect(() => setLev(a.leverage == null ? '' : String(a.leverage)), [a.leverage]);
   const live = s.trades.map((t) => t.ex[ex.name]).filter((x): x is string => !!x && !['closed', 'skipped', 'failed'].includes(x));
@@ -120,6 +122,13 @@ function AutoRow({ s, ex, api }: { s: TradfiSignalSub; ex: TradfiExchange; api: 
             onBlur={() => num(pct) !== a.trade_pct && void api.setAuto(s, ex.name, { trade_pct: num(pct) }, `«${s.name}»: доля на сделку для ${ex.label} сохранена.`)} /><em>%</em></span>
           <span className="input-wrap"><input type="text" inputMode="decimal" className="tf-in" placeholder="плечо как в конфиге" value={lev} onChange={(e) => setLev(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} aria-label={`${ex.label}: плечо`}
             onBlur={() => num(lev) !== a.leverage && void api.setAuto(s, ex.name, { leverage: num(lev) }, `«${s.name}»: плечо для ${ex.label} сохранено.`)} /><em>×</em></span>
+          <span className="input-wrap" title="Сколько позиций этого конфига держать по одному тикеру на бирже: 1 — одна, больше — каждый новый сигнал открывает свою позицию со своим объёмом, стопом и тейками">
+            <input type="text" inputMode="numeric" className="tf-in tf-in-n" value={stack} onChange={(e) => setStack(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} aria-label={`${ex.label}: позиций по тикеру`} data-testid={`tf-auto-stack-${s.id}-${ex.name}`}
+              onBlur={() => {
+                const n = Number(stack);
+                if (!Number.isInteger(n) || n < 1) return setStack(String(a.stack ?? 1));
+                if (n !== (a.stack ?? 1)) void api.setAuto(s, ex.name, { stack: n }, `«${s.name}»: позиций по тикеру на ${ex.label} — ${n}.`);
+              }} /><em>поз. по тикеру</em><Help text={HELP.tradfi_autotrade_stack} /></span>
         </div>
       )}
     </div>

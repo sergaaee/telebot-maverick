@@ -552,7 +552,12 @@ class RisexAdapter(ExchangeAdapter):
             if (price - ref) * d <= 0:
                 raise ExchangeError(f"Тейк {price:g} не по ту сторону от цены RISEx {ref:g} — вход не выполнен.")
 
-    def open_market(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
+    stackable = True
+
+    def open_own(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
+        return self.open_market(symbol, side, notional, leverage, stop, takes, own=True)
+
+    def open_market(self, symbol, side, notional, leverage=1.0, stop=None, takes=None, own=False):
         self._check_size(notional)
         m = self._market(symbol)
         cfg = self._cfg(m)
@@ -596,7 +601,7 @@ class RisexAdapter(ExchangeAdapter):
         if filled < size * Decimal("0.999"):
             self._log("partial_fill", "warn", symbol=symbol, wanted=float(size), filled=float(filled))
             out["note"] = f"исполнено {float(filled):g} из {float(size):g} {base} (частично, остальное в стакане не нашлось)"
-        out["orders"], warns = self._protect(m, symbol, side, filled, stop, takes)
+        out["orders"], warns = self._protect(m, symbol, side, filled, stop, takes, own=own)
         if warns:
             out["warn"] = "; ".join(warns)
         return out
@@ -622,13 +627,14 @@ class RisexAdapter(ExchangeAdapter):
         res = c.post("/v1/orders/tpsl", c.signed_body("PlaceTpslOrder", T_TPSL, message, body), what="стоп" if kind == "STOP_LOSS" else "тейк") or {}
         return res.get("order_id")
 
-    def _protect(self, m, symbol, side, size, stop, takes):
-        """Стоп (на всю позицию) и тейки (долями размера входа). -> (поставленные ордера, предупреждения). Не встали — позицию без защиты не оставляем: закрываем по рынку."""
+    def _protect(self, m, symbol, side, size, stop, takes, own=False):
+        """Стоп (на всю позицию; own — на объём size, позиция одна из нескольких по тикеру) и тейки (долями размера входа). -> (поставленные ордера, предупреждения).
+        Не встали — позицию без защиты не оставляем: закрываем по рынку (own — снимаются только поставленные сейчас ордера и закрывается только объём size)."""
         cfg = self._cfg(m)
         placed, warns = [], []
         try:
             if stop:
-                placed.append({"kind": "stop", "id": self._tpsl(m, side, "STOP_LOSS", size, stop, percent=True), "price": stop})
+                placed.append({"kind": "stop", "id": self._tpsl(m, side, "STOP_LOSS", size, stop, percent=not own), "price": stop, "amount": float(size)})
             left = Decimal(str(size))
             plan = [(p, Decimal(str(sh))) for p, sh in (takes or [])]
             for i, (price, share) in enumerate(plan):
@@ -641,12 +647,16 @@ class RisexAdapter(ExchangeAdapter):
                         self._log("take_skipped", "warn", symbol=symbol, price=price, part=float(part), min=float(cfg["min_size"]))
                         warns.append(f"тейк {price:g} пропущен: его доля {float(part):g} меньше минимального ордера RISEx {float(cfg['min_size']):g}")
                     continue
-                placed.append({"kind": "take", "id": self._tpsl(m, side, "TAKE_PROFIT", part, price), "price": price, "share": float(share)})
+                placed.append({"kind": "take", "id": self._tpsl(m, side, "TAKE_PROFIT", part, price), "price": price, "share": float(share), "amount": float(part)})
                 left -= part
         except Exception as e:
             trade_error("order_fail", e, user=self.user_id, kind="stop_or_takes", symbol=symbol, side=side, note="после входа защита не встала — закрываем позицию")
             try:
-                self.close_market(symbol, side, 1.0)
+                if own:
+                    self.cancel_ids(symbol, [x["id"] for x in placed if x.get("id") is not None])
+                    self.close_amount(symbol, side, float(size))
+                else:
+                    self.close_market(symbol, side, 1.0)
                 closed = "позиция закрыта по рынку"
             except Exception as e2:
                 closed = f"закрыть не удалось: {e2}"
@@ -663,6 +673,32 @@ class RisexAdapter(ExchangeAdapter):
         placed, warns = self._protect(m, symbol, side, size, stop, takes)
         self._log("order_ok", kind="protect", symbol=symbol, orders=placed)
         return {"status": "sent", "symbol": symbol, "orders": placed, **({"warn": "; ".join(warns)} if warns else {})}
+
+    def live_order_ids(self, symbol):
+        m = self._market(symbol, closing=True)
+        return {str(o.get("order_id")) for o in self._tpsl_orders(m) if o.get("order_id") is not None}
+
+    def own_stop(self, symbol, side, amount, price):
+        m = self._market(symbol, closing=True)
+        pos = self._position(m, side)
+        if pos is None:
+            raise ExchangeError("позиции на RISEx нет — стоп не поставлен")
+        size = min(Decimal(str(amount)), pos["size"])
+        self._log("order_request", kind="own_stop", symbol=symbol, side=side, amount=float(size), stop=price)
+        oid = self._tpsl(m, side, "STOP_LOSS", size, price, percent=False)             # фиксированный объём: не «на всю позицию», иначе стоп задел бы чужие входы по тикеру
+        self._log("order_ok", kind="own_stop", symbol=symbol, stop=price, amount=float(size), order=oid)
+        return {"status": "sent", "id": oid, "amount": float(size), "price": price}
+
+    def cancel_ids(self, symbol, ids):
+        want = {str(i) for i in ids if i is not None}
+        if not want:
+            return 0
+        n = 0
+        for oid in want & self.live_order_ids(symbol):
+            self._cancel_tpsl(oid)
+            n += 1
+        self._log("order_ok", kind="cancel_ids", symbol=symbol, asked=len(want), removed=n)
+        return n
 
     def _stops(self, m, side):
         want = "BUY" if side == "short" else "SELL"
@@ -731,13 +767,25 @@ class RisexAdapter(ExchangeAdapter):
         cfg = self._cfg(m)
         part = min(1.0, max(0.0, float(share)))
         want = pos["size"] if part >= 0.999 else round_step(pos["size"] * Decimal(str(part)), cfg["step"], ROUND_DOWN)
+        return self._reduce(m, symbol, side, pos, want, f"share={part:g}")
+
+    def close_amount(self, symbol, side, amount):
+        m = self._market(symbol, closing=True)
+        pos = self._position(m, side)
+        if pos is None:
+            return {"status": "skipped", "note": "позиции на RISEx нет — закрывать нечего", "symbol": symbol}
+        want = round_step(min(Decimal(str(amount)), pos["size"]), self._cfg(m)["step"], ROUND_DOWN)
+        return self._reduce(m, symbol, side, pos, want, "amount")
+
+    def _reduce(self, m, symbol, side, pos, want, how):
+        """Закрытие по рынку (reduce-only) объёма want: сначала с обычной границей цены, остаток — с предельной (выход важнее проскальзывания). Чужие ордера не трогает."""
+        cfg = self._cfg(m)
         steps = int((want / cfg["step"]).to_integral_value(rounding=ROUND_DOWN))
         if steps <= 0:
             return {"status": "skipped", "note": "закрываемая часть слишком мала", "symbol": symbol}
         ref = self._fresh_mark(m)
-        self._log("order_request", kind="close", symbol=symbol, side=side, size=float(pos["size"]), share=part)
+        self._log("order_request", kind="close", symbol=symbol, side=side, size=float(pos["size"]), want=float(want), how=how)
         done, order = Decimal(0), None
-        # сначала с обычной границей цены, остаток — с предельной (выход важнее проскальзывания)
         for slip in (max(self.slippage_pct(), 1.0), cfg["band"] * 100 * 0.9):
             left = steps - int((done / cfg["step"]).to_integral_value(rounding=ROUND_DOWN))
             if left <= 0:

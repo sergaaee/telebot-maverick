@@ -380,7 +380,12 @@ class UpscaleAdapter(ExchangeAdapter):
             self._log("order_status_unexpected", "warn", what=what, status=status)
         return order
 
-    def open_market(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
+    stackable = True
+
+    def open_own(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
+        return self.open_market(symbol, side, notional, leverage, stop, takes, own=True)
+
+    def open_market(self, symbol, side, notional, leverage=1.0, stop=None, takes=None, own=False):
         self._check_size(notional)
         m = self._market(symbol)
         price = self._price(m)
@@ -400,26 +405,31 @@ class UpscaleAdapter(ExchangeAdapter):
                "position": pos.get("idx"), "orders": []}
         if abs(lev_used - lev) > 1e-9:
             res.update(leverage_requested=lev, leverage_clamped=True)
-        res["orders"] = self._protect(symbol, side, pos.get("idx"), filled, stop, takes)
+        res["orders"] = self._protect(symbol, side, pos.get("idx"), filled, stop, takes, own=own)
         return res
 
-    def _protect(self, symbol, side, position_id, size, stop, takes):
-        """Стоп и тейки на позицию (размер size — доля позиции, которую закрывает этот набор). Не встали — позицию без защиты не оставляем: закрываем по рынку."""
+    def _protect(self, symbol, side, position_id, size, stop, takes, own=False):
+        """Стоп и тейки на позицию (размер size — доля позиции, которую закрывает этот набор). Не встали — позицию без защиты не оставляем: закрываем по рынку (own — одну из нескольких
+        позиций по тикеру: снимаются только поставленные сейчас ордера и закрывается только объём size)."""
         m = self._market(symbol, closing=True)
         placed = []
         try:
             if stop:
                 o = self._call("POST", "/orders", body=self._close_body(m, side, position_id, "stop", size, stop), what="стоп")
-                placed.append({"kind": "stop", "id": o.get("id"), "price": stop})
+                placed.append({"kind": "stop", "id": o.get("id"), "price": stop, "amount": size})
             for tp_price, share in (takes or []):
                 part = size * float(share) / 100
                 if part > 0:
                     o = self._call("POST", "/orders", body=self._close_body(m, side, position_id, "take", part, tp_price), what="тейк")
-                    placed.append({"kind": "take", "id": o.get("id"), "price": tp_price, "share": share})
+                    placed.append({"kind": "take", "id": o.get("id"), "price": tp_price, "share": share, "amount": part})
         except Exception as e:
             trade_error("order_fail", e, user=self.user_id, kind="stop_or_takes", symbol=symbol, side=side, note="после входа защита не встала — закрываем позицию")
             try:
-                self.close_market(symbol, side, 1.0)
+                if own:
+                    self.cancel_ids(symbol, [x["id"] for x in placed if x.get("id") is not None])
+                    self.close_amount(symbol, side, size)
+                else:
+                    self.close_market(symbol, side, 1.0)
                 closed = "позиция закрыта по рынку"
             except Exception as e2:
                 closed = f"закрыть не удалось: {e2}"
@@ -460,6 +470,45 @@ class UpscaleAdapter(ExchangeAdapter):
         self._call("DELETE", f"/orders/{order_id}", what="отмена ордера")
         self._log("order_ok", kind="cancel_entry", order=order_id)
         return {"status": "sent", "order_id": order_id}
+
+    def live_order_ids(self, symbol):
+        return {str(o.get("id")) for o in self._raw_orders() if o.get("status") == "active" and o.get("id") is not None}
+
+    def own_stop(self, symbol, side, amount, price):
+        pos = self._find_position(symbol, side)
+        if pos is None:
+            raise ExchangeError("позиции на Upscale нет — стоп не поставлен")
+        m = self._market(symbol, closing=True)
+        size = min(float(amount), from_fp9(pos.get("size")))
+        self._log("order_request", kind="own_stop", symbol=symbol, side=side, amount=size, stop=price)
+        o = self._call("POST", "/orders", body=self._close_body(m, side, pos.get("idx"), "stop", size, price), what="стоп")
+        self._log("order_ok", kind="own_stop", symbol=symbol, stop=price, amount=size, order=o.get("id"))
+        return {"status": "sent", "id": o.get("id"), "amount": size, "price": price}
+
+    def cancel_ids(self, symbol, ids):
+        want = {str(i) for i in ids if i is not None}
+        if not want:
+            return 0
+        n = 0
+        for oid in want & self.live_order_ids(symbol):
+            self._call("DELETE", f"/orders/{oid}", what="снятие ордера")
+            n += 1
+        self._log("order_ok", kind="cancel_ids", symbol=symbol, asked=len(want), removed=n)
+        return n
+
+    def close_amount(self, symbol, side, amount):
+        pos = self._find_position(symbol, side)
+        if pos is None:
+            return {"status": "skipped", "note": "позиции на Upscale нет — закрывать нечего", "symbol": symbol}
+        m = self._market(symbol, closing=True)
+        raw = to_fp9(min(float(amount), from_fp9(pos.get("size"))))
+        if int(raw) <= 0:
+            return {"status": "skipped", "note": "закрываемый объём слишком мал", "symbol": symbol}
+        body = {"accountId": self.account_id, "marketId": m["id"], "type": "take", "direction": side, "positionId": pos.get("idx"), "amount": raw, "triggerPrice": "0"}
+        self._log("order_request", kind="close_amount", symbol=symbol, side=side, size=pos.get("size"), amount=from_fp9(raw))
+        o = self._order_ok(self._call("POST", "/orders", body=body, what="закрытие"), "закрытие")
+        self._log("order_ok", kind="close_amount", symbol=symbol, order=o.get("id"))
+        return {"status": "sent", "symbol": symbol, "closed": from_fp9(raw), "order": o.get("id")}
 
     def _stops_of(self, position_id):
         return [o for o in self._raw_orders() if o.get("positionId") == position_id and o.get("type") in ("stop", "trailing_stop") and o.get("status") == "active"]
