@@ -28,6 +28,11 @@ FAMILIES = ("hyperliquid", "bybit", "upscale")
 BYBIT_NAMES = {"XAU": "XAUUSDT", "XAG": "XAGUSDT", "CL": "CLUSDT", "SPY": "SPYUSDT"}
 
 
+# Где цена контракта того же масштаба, что у Hyperliquid xyz (их можно сравнивать): золото, серебро, нефть — везде; SP500 — на HL и Upscale (у Bybit SPY — ETF, примерно 1/10 индекса);
+# XYZ100 — только на HL (масштаб NAS100 на Upscale не подтверждён). Там, где сравнивать нельзя, проверка расхождения цен перед входом не делается.
+SAME_SCALE = {"gold": FAMILIES, "silver": FAMILIES, "cl": FAMILIES, "sp500": ("hyperliquid", "upscale"), "xyz100": ("hyperliquid",)}
+
+
 class NoTicker(ValueError):
     """На этой бирже у инструмента нет тикера."""
 
@@ -84,3 +89,8 @@ def label(instrument, exchange, overrides=None):
     if fam == "bybit":
         return BYBIT_NAMES.get(base, f"{base}USDT")
     return base
+
+
+def comparable(instrument, exchange):
+    """Можно ли сравнивать цену контракта на бирже с ценой Hyperliquid xyz (один масштаб)."""
+    return family(exchange) in SAME_SCALE.get(instrument, ())
