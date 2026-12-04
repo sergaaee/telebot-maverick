@@ -14,7 +14,7 @@ TRADE_EXCHANGE=dry-run принудительно включает симуля�
 import os
 import re
 
-from .db import HL_SLOTS, hl_slot
+from .db import EXCHANGES, HL_SLOTS, TRADFI_ONLY, hl_slot
 from .secrets_store import SecretError, decrypt
 from .tradelog import trade_error, trade_log
 
@@ -786,7 +786,7 @@ def _verify_bybit(api_key, secret, net, exchange, user_id):
 
 _cache = {}
 EXCHANGE_LABELS = {name: ("Hyperliquid" if name == "hyperliquid" else f"Hyperliquid {hl_slot(name)}") for name in HL_SLOTS}
-EXCHANGE_LABELS.update({"bybit": "Bybit", "upscale": "Upscale"})
+EXCHANGE_LABELS.update({"bybit": "Bybit", "upscale": "Upscale", "risex": "RISEx"})             # RISEx — только для TradFi (db.TRADFI_ONLY)
 
 
 def adapter_for(db, user_id, exchange="hyperliquid"):
@@ -813,6 +813,9 @@ def adapter_for(db, user_id, exchange="hyperliquid"):
     elif exchange == "upscale":
         from .upscale import UpscaleAdapter                      # wallet — идентификатор счёта Upscale, ключ — личный API-ключ, net — тип счёта (demo / real / tournament)
         a = UpscaleAdapter(key, acc["wallet"], acc.get("net") or ("demo" if acc["testnet"] else "real"))
+    elif exchange == "risex":
+        from .risex import RisexAdapter                          # wallet — основной адрес счёта RISEx (публичный), ключ — приватный ключ API-подписанта, net — mainnet / testnet
+        a = RisexAdapter(acc["wallet"], key, acc.get("net") or ("testnet" if acc["testnet"] else "mainnet"))
     else:
         a = HyperliquidAdapter(acc["wallet"], key, acc["testnet"], slot=exchange)
     a.user_id = user_id
@@ -820,9 +823,9 @@ def adapter_for(db, user_id, exchange="hyperliquid"):
     return a
 
 
-def adapters_for(db, user_id):
-    """{биржа: адаптер} по всем поддерживаемым биржам (без подключённого счёта — симуляция)."""
-    return {name: adapter_for(db, user_id, name) for name in EXCHANGE_LABELS}
+def adapters_for(db, user_id, tradfi=False):
+    """{биржа: адаптер} по всем биржам крипто-автомода (без подключённого счёта — симуляция). tradfi=True — добавить биржи только для TradFi (RISEx): нужно аварийной остановке и закрытию позиций."""
+    return {name: adapter_for(db, user_id, name) for name in EXCHANGES + (TRADFI_ONLY if tradfi else ())}
 
 
 def forget_adapter(user_id, exchange=None):

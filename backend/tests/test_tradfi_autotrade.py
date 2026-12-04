@@ -313,6 +313,57 @@ def test_two_exchanges_trade_their_own_tickers_and_failures_do_not_interfere(tmp
     assert {ex: r["status"] for t in aw.trades() for ex, r in t["ex"].items()} == {"hyperliquid": "open", "bybit": "failed", "upscale": "open"}
 
 
+def test_risex_trades_its_own_ticker_is_labelled_and_a_skipped_take_is_reported(tmp_path, monkeypatch):
+    class Risex(FakeExchange):
+        def open_market(self, *a, **kw):
+            return {**super().open_market(*a, **kw), "warn": "тейк 101 пропущен: его доля 0.05 меньше минимального ордера RISEx 0.1"}
+    aw = AutoWorld(tmp_path, monkeypatch, exchanges={"risex": Risex("risex", price=100.4)})
+    aw.subscribe()
+    aw.notifier.run_once()
+    aw.api.sent.clear()
+    aw.enable("risex")
+    aw.feed(121, 4)
+    aw.notifier.run_once()
+    ex = aw.fakes["risex"]
+    assert ex.calls[0][:3] == ("open", "XAU/USDT:USDT", "long") and ex.calls[0][5] == pytest.approx(100.4 * 0.99)                  # уровни — от цены RISEx
+    opened = next(t for t in aw.api.texts if t.startswith("🤖 <b>Автоторговля · xyz:GOLD · RISEx</b>"))
+    assert "<code>XAU/USDC</code>" in opened and "⚠️ тейк 101 пропущен" in opened
+    assert aw.trades()[0]["ex"]["risex"]["status"] == "open"
+
+
+def test_risex_is_a_tradfi_exchange_with_its_own_tickers_and_never_a_crypto_one(aw, monkeypatch):
+    from app.db import EXCHANGES, TRADFI_EXCHANGES
+    assert "risex" in TRADFI_EXCHANGES and "risex" not in EXCHANGES
+    assert {n: tickers.trade_symbol(n, "risex") for n in ("gold", "silver", "cl", "sp500", "xyz100")} == {
+        "gold": "XAU/USDT:USDT", "silver": "XAG/USDT:USDT", "cl": "CL/USDT:USDT", "sp500": "SPY/USDT:USDT", "xyz100": "QQQ/USDT:USDT"}
+    assert {n: tickers.label(n, "risex") for n in ("gold", "silver", "cl", "sp500", "xyz100")} == {"gold": "XAU/USDC", "silver": "XAG/USDC", "cl": "CL/USDC", "sp500": "SPY/USDC", "xyz100": "QQQ/USDC"}
+    assert all(tickers.comparable(n, "risex") for n in ("gold", "silver", "cl")) and not tickers.comparable("sp500", "risex") and not tickers.comparable("xyz100", "risex")   # SPY и QQQ — ETF другого масштаба
+    monkeypatch.setenv("TRADFI_TICKERS", "gold:risex=XAUT;cl:risex=")
+    assert tickers.trade_symbol("gold", "risex") == "XAUT/USDT:USDT" and tickers.label("gold", "risex") == "XAUT/USDC"
+    with pytest.raises(tickers.NoTicker):
+        tickers.trade_symbol("cl", "risex")
+    auto = aw.db.tradfi_auto(None)
+    assert list(auto) == list(TRADFI_EXCHANGES) and auto["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None}
+
+
+def test_turning_off_risex_automation_touches_only_tradfi_and_crypto_configs_do_not_know_it(aw):
+    start(aw)
+    aw.enable("risex")
+    uid = aw.user["id"]
+    assert aw.db.tradfi_subs(uid)[0]["auto"]["risex"]["open"] and aw.db.tradfi_subs(uid)[0]["auto"]["bybit"]["open"]
+    assert aw.db.disable_all_auto(uid, "risex") == 1                                                                 # отключение RISEx: выключается только RISEx
+    auto = aw.db.tradfi_subs(uid)[0]["auto"]
+    assert auto["risex"]["open"] is False and auto["bybit"]["open"] is True
+    assert aw.db.disable_all_auto(uid, "risex") == 0
+    cfg, _ = aw.db.add_config(uid, "крипто", {"symbol": "BTCUSDT"})
+    aw.db.set_auto(uid, cfg["id"], open_=True, manage=True, exchange="bybit")
+    aw.db.set_catchup(uid, cfg["id"], on=True, armed=True)
+    assert "risex" not in aw.db.get_config(cfg["id"])["ex"]                                                          # у крипто-конфигов RISEx нет
+    assert aw.db.disable_all_auto(uid, "risex") == 0                                                                 # крипто-автомод и «догнать сигнал» отключение RISEx не трогает
+    c = aw.db.get_config(cfg["id"])
+    assert c["ex"]["bybit"]["open"] and c["ex"]["bybit"]["manage"] and c["catchup"]["armed"] is True
+
+
 def test_the_global_switch_and_the_panic_button_turn_automation_off(aw, monkeypatch):
     start(aw)
     monkeypatch.setenv("TRADFI_AUTOTRADE", "false")
@@ -387,13 +438,16 @@ def test_api_auto_settings_are_validated_and_shown(web, monkeypatch):
     client, notifier, db, fakes = web
     sub_id = add_sub(client)
     status = client.get("/api/tradfi/signals").json()
-    assert status["auto_enabled"] is True and [e["name"] for e in status["exchanges"]] == ["hyperliquid", "bybit", "upscale"]
+    assert status["auto_enabled"] is True and [e["name"] for e in status["exchanges"]] == ["hyperliquid", "bybit", "upscale", "risex"]
+    assert status["subs"][0]["auto"]["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None} and status["subs"][0]["tickers"]["risex"] == "XAU/USDC"
     assert status["subs"][0]["auto"]["bybit"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None}
     assert status["subs"][0]["tickers"]["bybit"] == "XAUUSDT" and status["subs"][0]["tickers"]["upscale"] == "XAU" and status["subs"][0]["tickers"]["hyperliquid"] == "xyz:GOLD"
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "bybit", "open": True, "base": "account", "trade_pct": 5, "leverage": 4})
     assert r.status_code == 200 and r.json()["subs"][0]["auto"]["bybit"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4}
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "bybit", "trade_pct": None})                 # «как в конфиге»
     assert r.json()["subs"][0]["auto"]["bybit"]["trade_pct"] is None and r.json()["subs"][0]["auto"]["bybit"]["open"] is True
+    r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "risex", "open": True, "trade_pct": 3})                      # RISEx — тоже биржа автоторговли TradFi
+    assert r.status_code == 200 and r.json()["subs"][0]["auto"]["risex"]["open"] is True and r.json()["subs"][0]["auto"]["risex"]["trade_pct"] == 3
     for body, code in (({"exchange": "bybit", "base": "wallet"}, 422), ({"exchange": "bybit", "trade_pct": 0}, 422), ({"exchange": "bybit", "leverage": 500}, 422), ({"exchange": "kraken", "open": True}, 422)):
         assert client.put(f"/api/tradfi/signals/{sub_id}/auto", json=body).status_code == code, body
     assert client.put("/api/tradfi/signals/99/auto", json={"exchange": "bybit", "open": True}).status_code == 404
@@ -422,6 +476,7 @@ def test_api_tickers_table_and_live_check(web, monkeypatch):
     row = {r["instrument"]: r for r in plain["rows"]}
     assert row["cl"]["ex"]["upscale"]["ticker"] == "WTI" and row["sp500"]["ex"]["bybit"]["ticker"] == "SPYUSDT" and row["xyz100"]["ex"]["bybit"]["ticker"] is None
     assert row["xyz100"]["ex"]["upscale"]["ticker"] == "NAS100" and row["gold"]["ex"]["hyperliquid"]["check"] is None
+    assert {n: row[n]["ex"]["risex"]["ticker"] for n in row} == {"gold": "XAU/USDC", "silver": "XAG/USDC", "cl": "CL/USDC", "sp500": "SPY/USDC", "xyz100": "QQQ/USDC"}
     checked = {r["instrument"]: r for r in client.get("/api/tradfi/tickers", params={"check": "true"}).json()["rows"]}
     assert checked["gold"]["ex"]["bybit"]["check"]["ok"] is True and checked["silver"]["ex"]["bybit"]["check"]["ok"] is False
     assert checked["gold"]["ex"]["upscale"]["check"]["max_leverage"] == 50 and checked["gold"]["ex"]["hyperliquid"]["check"] is None          # счёт Hyperliquid не подключён

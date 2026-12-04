@@ -3,9 +3,9 @@ import math
 import threading
 import time
 
-from .db import EXCHANGES, EXCHANGE_OVERRIDES, DbError
+from .db import EXCHANGES, EXCHANGE_OVERRIDES, TRADFI_EXCHANGES, TRADFI_ONLY, DbError
 from .tradelog import trade_log
-from .trading import EXCHANGE_LABELS, ExchangeError, NotConfigured, TEST_MAX_USD, forget_adapter, mask_address
+from .trading import EXCHANGE_LABELS, ExchangeError, NotConfigured, TEST_MAX_USD, adapter_for, forget_adapter, mask_address
 
 TEST_SYMBOL = "BTC/USDT:USDT"
 
@@ -23,10 +23,12 @@ def own_config(db, uid, config_id):
     return c
 
 
-def exchange_name(exchange):
+def exchange_name(exchange, tradfi=False):
+    """Имя биржи из запроса. tradfi=True — допустить и биржи только для TradFi (RISEx): им нужны отключение счёта и аварийная остановка, остальным крипто-разделам они не нужны."""
     exchange = (exchange or "hyperliquid").strip().lower()
-    if exchange not in EXCHANGES:
-        raise ManageError("Неизвестная биржа: " + ", ".join(EXCHANGES))
+    allowed = TRADFI_EXCHANGES if tradfi else EXCHANGES
+    if exchange not in allowed:
+        raise ManageError("Неизвестная биржа: " + ", ".join(allowed))
     return exchange
 
 
@@ -310,7 +312,7 @@ def exchange_state(adapter, detail=False):
 def account_info(db, adapter, uid, exchange="hyperliquid"):
     """Подключённый счёт пользователя на бирже для веб-интерфейса: кто и где подключён (без ключа!) и всё, что видно на бирже. Сбой биржи не прячет сведения о подключении — он в поле error.
     wallet — адрес кошелька (Hyperliquid) или API-ключ (Bybit), всегда в усечённом виде."""
-    exchange = exchange_name(exchange)
+    exchange = exchange_name(exchange, tradfi=True)
     acc = db.get_exchange_account(uid, exchange)
     info = {"connected": bool(acc), "exchange": adapter.describe(), "wallet": None, "agent": None, "created": None, "verified": None, "error": None, "net": None,
             "positions": [], "account": {}, "orders": [], "fills": []}
@@ -327,7 +329,7 @@ def account_info(db, adapter, uid, exchange="hyperliquid"):
 def disconnect_account(db, uid, exchange="hyperliquid"):
     """Отключает счёт на бирже: ключ удаляется из базы, автомод на этой бирже у всех конфигов выключается (иначе он молча перешёл бы в симуляцию), ожидающие входы снимаются.
     Позиции и ордера на самой бирже остаются — их закрывает пользователь или «аварийная остановка» (до отключения)."""
-    exchange = exchange_name(exchange)
+    exchange = exchange_name(exchange, tradfi=True)
     removed = db.delete_exchange_account(uid, exchange)
     forget_adapter(uid, exchange)
     n = db.disable_all_auto(uid, exchange)
@@ -366,7 +368,10 @@ def panic(db, adapter, uid):
     """Аварийная остановка: автомод выключается у всех конфигов пользователя на всех биржах (сначала — чтобы бот не открыл позицию заново), затем закрываются все позиции
     и снимаются все ордера на каждой подключённой бирже. adapter — один адаптер или словарь {биржа: адаптер}. Ошибки не прерывают процесс (у одной биржи сбой не мешает другой):
     что не удалось — в errors."""
-    adapters = adapter if isinstance(adapter, dict) else {adapter.name: adapter}
+    adapters = dict(adapter) if isinstance(adapter, dict) else {adapter.name: adapter}
+    for name in TRADFI_ONLY:                                # счета только для TradFi (RISEx) в крипто-списках бирж не бывает: добавляем подключённые, иначе их позиции остались бы открытыми
+        if name not in adapters and db.get_exchange_account(uid, name):
+            adapters[name] = adapter_for(db, uid, name)
     multi = len(adapters) > 1
     off = db.disable_all_auto(uid)
     db.clear_pending_user(uid)                              # ожидающие входы (лимитки и «вход по ходу») снимаются; сами ордера на бирже закрывает close_all
