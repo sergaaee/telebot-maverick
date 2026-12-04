@@ -14,7 +14,13 @@
 Вход лимиткой (в настройках конфига «Вход лимиткой, %»): вместо входа по рынку на бирже встаёт лимитный ордер на тот же уровень, что в расчёте (уровень расчёта в масштабе цены ЭТОЙ биржи), а стоп и тейки
 ставятся после исполнения от реальной цены исполнения. Ордер живёт столько же, сколько в расчёте (срок в часах, не дальше выходных), и снимается, если не исполнился за срок, расчёт отменил его
 (обратный сигнал при «закрывать по обратному сигналу») или закрыл сделку до исполнения, либо автоторговлю на бирже выключили. «По ходу цены» — ордера на бирже нет: бот ждёт, пока цена дойдёт до
-уровня, и входит по рынку. Без подключённого счёта (симуляция) исполнение берётся из расчёта."""
+уровня, и входит по рынку. Без подключённого счёта (симуляция) исполнение берётся из расчёта.
+
+Несколько позиций по одному тикеру («Позиций по тикеру» в настройках автоторговли, по умолчанию 1 — как описано выше): позиция по тикеру на бирже одна (нетто), но каждый новый сигнал
+конфига может открыть СВОЮ позицию. У каждой — свой объём (сколько реально куплено именно этим входом), свои ордера стопа и тейков (на этот объём, их id запоминаются) и свой остаток
+(объём минус исполнившиеся тейки). Бот трогает только своё: стоп переносится заменой собственного ордера, закрытие — по рынку (reduce-only) на остаток этой позиции и снятием её ордеров
+по id; чужие позиции, ордера и ручные сделки по тикеру не задеваются. Пока по тикеру есть позиция в ту же сторону, не принадлежащая этому режиму (ручная, другого конфига, открытая до
+включения режима), новая не открывается; встречная позиция по-прежнему пропускает вход. Работает для входа по рынку и «по ходу цены»; лимитный вход «на откат» остаётся по одной позиции."""
 import logging
 import os
 import time
@@ -49,6 +55,14 @@ def max_basis_pct():
         return 0.5
 
 
+def stack_cap():
+    """Наибольшее число позиций конфига по одному тикеру на бирже, которое можно задать (TRADFI_AUTO_MAX_STACK, по умолчанию 10)."""
+    try:
+        return min(100, max(1, int(float(os.getenv("TRADFI_AUTO_MAX_STACK") or 10))))
+    except ValueError:
+        return 10
+
+
 def enabled():
     """Общий выключатель автоторговли TradFi (TRADFI_AUTOTRADE=false — ни одного ордера)."""
     return os.getenv("TRADFI_AUTOTRADE", "true").strip().lower() not in ("0", "false", "off", "no")
@@ -60,6 +74,7 @@ class AutoTrader:
         self.checkpoint = lambda: None          # уведомитель подставляет сохранение состояния подписки: оно нужно ДО ордера
         self.closed_at = {}                     # (конфиг, биржа) -> когда бот только что закрыл там позицию: список позиций на бирже может отставать на секунды
         self.trades = []                        # сделки обрабатываемой подписки (для проверки «по тикеру уже ждёт другой вход»)
+        self._live = {}                         # (биржа, тикер) -> id ордеров, стоящих на бирже (читается один раз за проход)
 
     # ---------- создание ----------
     def new_trade(self, sub, position, signal, max_leverage, calc_price):
@@ -100,6 +115,7 @@ class AutoTrader:
         self.checkpoint = checkpoint or (lambda: None)
         trades = st.setdefault("trades", [])
         self.trades = trades
+        self._live = {}
         by_id = {t["id"]: t for t in trades}
         for t in trades:
             for ex, rec in t["ex"].items():
@@ -117,6 +133,8 @@ class AutoTrader:
                     self.close(sub, t, ex, rec, rec.get("why", ""), coin, say)
                 elif rec["status"] == "working":
                     self.poll(sub, t, ex, rec, coin, say)
+                elif rec["status"] == "open" and rec.get("own"):
+                    self.stack_sync(sub, t, ex, rec, coin, say)
         for t in trades:
             if t["closed_at"] is not None:
                 self.verify(sub, t, coin, say)
@@ -151,15 +169,18 @@ class AutoTrader:
         rec["symbol"] = symbol
         ad = self.adapter_for(sub["user_id"], ex)
         label = EXCHANGE_LABELS.get(ex, ex)
-        pre = manage.preflight_open(ad, symbol, t["side"], False)
+        stack = self.stack_for(sub, t, ex, ad)                           # сколько позиций по тикеру можно держать (1 — одна, как раньше)
+        pre = self.stack_check(t, ex, rec, ad, symbol, stack) if stack > 1 else manage.preflight_open(ad, symbol, t["side"], False)
         just_closed = self.clock() - self.closed_at.get((sub["id"], ex), -1e9) < RECENT_CLOSE
-        if just_closed and (pre.get("close_first") or "уже есть позиция" in (pre.get("skip") or "")):
+        if just_closed and (pre.get("close_first") or pre.get("foreign") or "уже есть позиция" in (pre.get("skip") or "")):
             return self._later(sub, t, ex, rec, "закрытая только что позиция ещё видна на бирже", coin, say)         # разворот: сначала закрытие, потом вход — даём бирже обновить список позиций
         if pre.get("close_first"):
             return self._skip(sub, t, ex, rec, f"на бирже открыта встречная позиция по {tickers.label(t['instrument'], ex)} — вход пропущен (встречные позиции бот не закрывает)", coin, say)
         if pre.get("skip"):
-            return self._later(sub, t, ex, rec, pre["skip"], coin, say) if pre.get("retry") else self._skip(sub, t, ex, rec, pre["skip"], coin, say)
-        if t.get("limit") and ad.real:
+            hint = " Несколько позиций по тикеру работают при входе по рынку и «по ходу цены»; лимитный вход «на откат» — по одной." if (
+                stack == 1 and self.stack_limit(sub, ex) > 1 and (t.get("limit") or {}).get("dir") == "pullback" and "уже есть позиция" in pre["skip"]) else ""
+            return self._later(sub, t, ex, rec, pre["skip"], coin, say) if pre.get("retry") else self._skip(sub, t, ex, rec, pre["skip"] + hint, coin, say)
+        if t.get("limit") and ad.real and stack == 1:
             try:
                 busy = self.entry_busy(t, ex, ad, symbol)
             except Exception as e:                                       # noqa: BLE001 — не удалось прочитать ордера: до ордера повторим на следующем проходе
@@ -189,10 +210,13 @@ class AutoTrader:
         stop = None if t["stop_pct"] >= t["liq_pct"] else ref * (1 - d * t["stop_pct"] / 100)
         takes = [(ref * (1 + d * x["pct"] / 100), x["share"] * 100) for x in t["takes"]]
         notional, margin, lev = sz["notional"], sz["margin"], sz["leverage"]
+        if stack > 1:
+            rec["stack"] = stack
         rec["status"] = "opening"                                        # метка до ордера: если процесс упадёт посреди входа, при перезапуске вход заново не пробуется
         self.checkpoint()
-        status, res = self._do(sub, t, "open", ex, ad, symbol, lambda: ad.open_market(symbol, t["side"], notional, lev, stop, takes),
-                               {"signal_ts": t["time"], "notional": notional, "margin": margin, "leverage": lev, "size_note": sz["note"], "stop": stop, "takes": takes})
+        opener = ad.open_own if stack > 1 else ad.open_market            # open_own: стоп и тейки на объём ЭТОГО входа, а не на всю позицию по тикеру
+        status, res = self._do(sub, t, "open", ex, ad, symbol, lambda: opener(symbol, t["side"], notional, lev, stop, takes),
+                               {"signal_ts": t["time"], "notional": notional, "margin": margin, "leverage": lev, "size_note": sz["note"], "stop": stop, "takes": takes, **({"stack": stack} if stack > 1 else {})})
         if status == "error":
             rec["status"] = "failed"
             rec["reason"] = res.get("error")
@@ -200,10 +224,16 @@ class AutoTrader:
             return
         rec.update(status="open", dry=status == "dry_run", entry=res.get("price") or ref, amount=res.get("amount"), notional=res.get("notional") or notional, margin=res.get("margin") or margin,
                    leverage=res.get("leverage") or lev, stop=stop, takes=takes, opened=self.clock())
-        real = None if status == "dry_run" else self.real_entry(ad, symbol, t["side"], ref)
-        if real:                                                         # средняя цена из позиции на бирже: от неё безубыток (цена тикера перед ордером от исполнения отличается на проскальзывание)
-            rec["entry_ref"], rec["entry"] = rec["entry"], real
         note = sz["note"] and f"Размер: {sz['note']}"
+        if stack > 1 and status != "dry_run":
+            ok, real = self.stack_opened(sub, t, ex, rec, ad, symbol, res, pre.get("pos"), coin, say)
+            if not ok:
+                return                                                   # объём входа неизвестен — позиция в учёт не взята (сообщение уже ушло)
+            note += self.stack_note(rec, ex, symbol, stack)
+        else:
+            real = None if status == "dry_run" else self.real_entry(ad, symbol, t["side"], ref)
+            if real:                                                     # средняя цена из позиции на бирже: от неё безубыток (цена тикера перед ордером от исполнения отличается на проскальзывание)
+                rec["entry_ref"], rec["entry"] = rec["entry"], real
         if real and abs(real / rec["entry_ref"] - 1) >= 1e-4:
             note += f"\nИсполнено по {real:g} (цена перед ордером {rec['entry_ref']:g})."
         if res.get("leverage_clamped"):
@@ -238,6 +268,11 @@ class AutoTrader:
         except Exception as e:
             pos = None
             log.warning("автоторговля TradFi: не удалось проверить позиции после обрыва входа (%s): %s", ex, e)
+        if rec.get("stack"):                                             # несколько позиций по тикеру: сколько из того, что на бирже, куплено этим входом, неизвестно — чужое не присваиваем
+            rec["status"], rec["reason"] = "unknown", "вход прервался (перезапуск сервера): объём этой позиции неизвестен, а по тикеру может быть несколько позиций"
+            say(messages.auto_alert(coin, sub["name"], label, "вход прервался из-за перезапуска сервера. Режим нескольких позиций по тикеру не может определить, сколько на бирже куплено этим входом, поэтому "
+                                                               "я не веду эту позицию и не повторяю вход: проверьте счёт — если вход прошёл, стоп и тейки могли не встать."))
+            return
         if pos is None:
             rec["status"], rec["reason"] = "unknown", "вход прервался (перезапуск сервера), позиции на бирже нет"
             if t.get("limit"):
@@ -261,6 +296,258 @@ class AutoTrader:
             if (o.get("symbol") or "").split("/")[0] == base and not o.get("reduce_only") and not o.get("trigger"):
                 return f"на бирже уже стоит ордер на вход по {base} ({o.get('side')}, цена {o.get('price')}) — повторный вход пропущен"
         return None
+
+    # ---------- несколько позиций по одному тикеру ----------
+    @staticmethod
+    def stack_limit(sub, ex):
+        """Сколько позиций по тикеру разрешено настройкой конфига на бирже (1 — одна, как раньше); не больше TRADFI_AUTO_MAX_STACK."""
+        try:
+            return max(1, min(int(sub["auto"][ex].get("stack") or 1), stack_cap()))
+        except (KeyError, TypeError, ValueError):
+            return 1
+
+    def stack_for(self, sub, t, ex, ad):
+        """Сколько позиций по тикеру ведём для этой сделки: больше одной — только на настоящем счёте биржи, которая умеет вести ордера каждой позиции отдельно, и не для лимитки «на откат»
+        (её исполнение и объём бот по ордеру биржи не определяет). 1 — одна позиция, как раньше."""
+        n = self.stack_limit(sub, ex)
+        if n <= 1 or not ad.real or not getattr(ad, "stackable", False) or (t.get("limit") or {}).get("dir") == "pullback":
+            return 1
+        return n
+
+    def stack_mine(self, ex, rec, symbol):
+        """Позиции этого режима по тикеру на бирже (кроме rec): открытые и закрывающиеся."""
+        return [r for other in self.trades for r in [other["ex"].get(ex)]
+                if r is not None and r is not rec and r.get("symbol") == symbol and r["status"] in ("open", "closing", "opening") and (r.get("own") or r.get("stack"))]
+
+    def stack_check(self, t, ex, rec, ad, symbol, n):
+        """Сверка с биржей перед входом, когда по тикеру можно держать несколько позиций. -> {"pos": позиция по тикеру до входа или None} (можно), {"skip", "retry", "foreign"} или {"close_first"}."""
+        try:
+            positions = ad.positions()
+        except Exception as e:                                           # noqa: BLE001
+            return {"skip": f"не удалось проверить позиции на бирже ({e}) — ордер не отправлен", "retry": True}
+        base = symbol.split("/")[0]
+        cur = next((p for p in positions if (p.get("symbol") or "").split("/")[0] == base), None)
+        if cur is None:
+            return {"pos": None}
+        if cur["side"] != t["side"]:
+            return {"close_first": cur["side"]}
+        mine = self.stack_mine(ex, rec, symbol)
+        if len(mine) >= n:
+            return {"skip": f"по этому тикеру уже открыто {len(mine)} из {n} позиций конфига — предел из настроек автоторговли («Позиций по тикеру»)"}
+        own = sum(r["own"]["remaining"] for r in mine if r.get("own") and r["status"] in ("open", "closing"))
+        size = float(cur.get("size") or 0)
+        if size - own > max(size * 0.02, 1e-9):
+            return {"skip": f"на бирже по {base} есть позиция {cur['side']} {size:g}, а под управлением этого режима из неё только {own:g}: остальное — ручная сделка, другой конфиг или позиция, открытая "
+                            f"до включения режима. К чужой позиции не добавляю — вход пропущен", "foreign": True}
+        return {"pos": cur}
+
+    def stack_live(self, ad, ex, symbol, fresh=False):
+        """id ордеров по тикеру, стоящих на бирже (за проход читается один раз; fresh — перечитать). Не удалось прочитать — исключение."""
+        key = (ex, symbol)
+        if fresh or key not in self._live:
+            self._live[key] = {str(i) for i in ad.live_order_ids(symbol)}
+        return self._live[key]
+
+    @staticmethod
+    def own_entry(ad, symbol, side, before, amount, fallback):
+        """Цена входа ЭТОЙ позиции. Средняя цена позиции по тикеру складывается из всех входов, поэтому берём разницу «после» и «до» этого входа; не сошлось — цена из ответа биржи."""
+        base = symbol.split("/")[0]
+        try:
+            after = next((p for p in ad.positions() if (p.get("symbol") or "").split("/")[0] == base and p.get("side") == side), None)
+        except Exception as e:                                           # noqa: BLE001
+            log.warning("автоторговля TradFi: позиция после входа %s не прочитана: %s", symbol, e)
+            return fallback
+        if not after:
+            return fallback
+        size0, px0 = float((before or {}).get("size") or 0), float((before or {}).get("entry") or 0)
+        size1, px1 = float(after.get("size") or 0), float(after.get("entry") or 0)
+        if px1 <= 0 or size1 <= size0 or abs((size1 - size0) - amount) > max(amount * 0.05, 1e-9):
+            return fallback
+        px = (px1 * size1 - px0 * size0) / (size1 - size0)
+        return px if px > 0 and abs(px / fallback - 1) < 0.05 else fallback
+
+    def stack_opened(self, sub, t, ex, rec, ad, symbol, res, before, coin, say):
+        """Вход выполнен: запоминаем СВОЁ у позиции — объём, ордера стопа и тейков (id) и цену входа. Всё дальнейшее управление — только по этому. -> (взято ли в учёт, цена входа от биржи или None)."""
+        label = EXCHANGE_LABELS.get(ex, ex)
+        amount = float(res.get("amount") or 0)
+        if amount <= 0:
+            rec["status"], rec["reason"] = "unknown", "биржа не вернула объём входа"
+            say(messages.auto_alert(coin, sub["name"], label, "вход выполнен, но биржа не сообщила его объём, поэтому вести эту позицию отдельно от остальных по тикеру нельзя. Проверьте позицию, стоп и тейки на бирже вручную!"))
+            return False, None
+        orders = res.get("orders") or []
+        stop = next((o for o in orders if o.get("kind") == "stop"), None)
+        rec["own"] = {"amount": amount, "remaining": amount,
+                      "stop": {"id": stop.get("id"), "price": stop.get("price"), "amount": stop.get("amount") or amount} if stop else None,
+                      "takes": [{"id": o.get("id"), "price": o.get("price"), "amount": float(o.get("amount") or 0), "done": False} for o in orders if o.get("kind") == "take"]}
+        rec["amount"] = amount
+        self._live.pop((ex, symbol), None)
+        try:                                                             # ордера позиции должны быть видны в списке биржи: иначе исполнение тейков и пропажу стопа отследить нельзя
+            live = self.stack_live(ad, ex, symbol, fresh=True)
+            ids = [o["id"] for o in ([rec["own"]["stop"]] if stop else []) + rec["own"]["takes"]]
+            blind = any(i is None or str(i) not in live for i in ids)
+        except Exception as e:                                           # noqa: BLE001
+            log.warning("автоторговля TradFi: ордера после входа %s не прочитаны: %s", symbol, e)
+            blind = True
+        if blind:
+            rec["own"]["blind"] = True
+            say(messages.auto_alert(coin, sub["name"], label, "ордера стопа и тейков этой позиции не видны в списке ордеров биржи, поэтому исполнение тейков отслеживаться будет только по расчёту. Проверьте, что они на бирже встали."))
+        entry = self.own_entry(ad, symbol, t["side"], before, amount, rec["entry"])
+        if abs(entry / rec["entry"] - 1) >= 1e-9:
+            rec["entry_ref"], rec["entry"] = rec["entry"], entry
+            return True, entry
+        return True, None
+
+    def stack_note(self, rec, ex, symbol, n):
+        k = len(self.stack_mine(ex, rec, symbol)) + 1
+        return f"\n📚 Позиция {k} из {n} по этому тикеру. Объём {rec['own']['amount']:g}: стоп, тейки и закрытие касаются только его."
+
+    @staticmethod
+    def stack_remaining(own, live):
+        """Остаток объёма ЭТОЙ позиции: вход минус тейки, которых на бирже уже нет (исполнились). Позиция «вслепую» (ордера не видны) — остаток по тейкам расчёта."""
+        if own.get("blind"):
+            own["remaining"] = max(0.0, own["amount"] * (1 - min(1.0, own.get("calc_done", 0.0))))
+            return own["remaining"]
+        for tk in own["takes"]:
+            if not tk["done"] and tk.get("id") is not None and str(tk["id"]) not in live:
+                tk["done"] = True
+        left = own["amount"] - sum(tk["amount"] for tk in own["takes"] if tk["done"])
+        own["remaining"] = left if left > own["amount"] * 1e-6 else 0.0
+        return own["remaining"]
+
+    @staticmethod
+    def stack_ids(own, takes_only=False):
+        """id ещё не исполнившихся ордеров позиции (стоп и тейки) — то, что нужно снять, когда позиция закрыта."""
+        ids = [tk["id"] for tk in own["takes"] if not tk["done"] and tk.get("id") is not None]
+        if not takes_only and own.get("stop") and own["stop"].get("id") is not None:
+            ids.append(own["stop"]["id"])
+        return ids + list(own.get("stale") or [])
+
+    def stack_sync(self, sub, t, ex, rec, coin, say):
+        """Раз в проход сверяет СВОИ ордера позиции с биржей (чужие по тикеру не смотрим): исполнился тейк — остаток меньше, стоп пересаживается на остаток; исполнились все тейки — позиция
+        закрыта; пропал стоп — позиция закрыта стопом на бирже, а её тейки снимаются (иначе они сработали бы за счёт других позиций по тикеру)."""
+        own = rec["own"]
+        if own.get("blind") and not own.get("stopped"):
+            return
+        ad = self.adapter_for(sub["user_id"], ex)
+        symbol, label = rec["symbol"], EXCHANGE_LABELS.get(ex, ex)
+        try:
+            live = self.stack_live(ad, ex, symbol)
+            if own.get("stale"):                                         # старый стоп после переноса не снялся — снимаем (иначе два стопа закрыли бы позицию дважды)
+                ad.cancel_ids(symbol, own["stale"])
+                own["stale"] = []
+                self._live.pop((ex, symbol), None)
+                live = self.stack_live(ad, ex, symbol)
+        except Exception as e:                                           # noqa: BLE001
+            log.warning("автоторговля TradFi: сверка ордеров позиции %s (%s): %s", symbol, ex, e)
+            return
+        left = self.stack_remaining(own, live)
+        stop = own.get("stop")
+        tracked = stop is not None and stop.get("id") is not None
+        if own.get("stopped") or (left > 0 and tracked and str(stop["id"]) not in live):
+            return self.stack_finish(sub, t, ex, rec, ad, "стоп на бирже сработал (ордер стопа исчез)", coin, say, announce=True, takes_only=True)
+        if left <= 0:
+            return self.stack_finish(sub, t, ex, rec, ad, "все тейки исполнены", coin, say)
+        if stop and (stop.get("amount") or 0) > left * (1 + 1e-6):       # тейк исполнился: стоп должен закрывать только остаток этой позиции (иначе он задел бы чужое); не вышло — повторим
+            self.stack_restop(sub, t, ex, rec, ad, stop["price"], {"to": "остаток после тейка"}, coin, say)
+
+    def stack_finish(self, sub, t, ex, rec, ad, why, coin, say, announce=False, takes_only=False):
+        """Позиция закрылась на бирже сама (стопом или тейками): снимаем её оставшиеся ордера по id и закрываем запись."""
+        own = rec["own"]
+        symbol, label = rec["symbol"], EXCHANGE_LABELS.get(ex, ex)
+        ids = self.stack_ids(own, takes_only=takes_only)
+        try:
+            if ids:
+                ad.cancel_ids(symbol, ids)
+        except Exception as e:                                           # noqa: BLE001
+            own["stopped"] = own.get("stopped") or announce              # повторим на следующем проходе: сработавший стоп уже не виден, а тейки остались
+            log.warning("автоторговля TradFi: ордера закрытой позиции %s не сняты: %s", symbol, e)
+            if not rec.get("warned"):
+                rec["warned"] = True
+                say(messages.auto_alert(coin, sub["name"], label, f"позиция закрылась на бирже ({why}), а её оставшиеся ордера снять не удалось: {str(e)[:200]}. Повторю — проверьте ордера на бирже: они закрыли бы чужие позиции по тикеру!"))
+            return
+        self._live.pop((ex, symbol), None)
+        rec["status"] = "closed"
+        self.closed_at[(sub["id"], ex)] = self.clock()
+        self.db.add_auto_log(sub["user_id"], None, "exchange_closed", symbol, t["side"], "info", {"note": why, "amount": own["amount"], "target": ex, "config": f"TradFi · {sub['name']}"})
+        trade_log("auto_exchange_closed", user=sub["user_id"], tradfi=sub["id"], name=sub["name"], symbol=symbol, side=t["side"], reason=why, target=ex)
+        if announce:
+            say(messages.auto_closed(coin, sub["name"], label, why))
+
+    def stack_restop(self, sub, t, ex, rec, ad, price, details, coin, say):
+        """Переносит стоп ЭТОЙ позиции: новый (reduce-only на её остаток) ставится первым, потом снимается старый — ни на миг без стопа. -> удалось ли."""
+        own = rec["own"]
+        symbol, label = rec["symbol"], EXCHANGE_LABELS.get(ex, ex)
+        amount = own["remaining"]
+        old = own.get("stop")
+        status, res = self._do(sub, t, "move_stop", ex, ad, symbol, lambda: ad.own_stop(symbol, t["side"], amount, price), {**details, "price": price, "amount": amount, "own": True})
+        if status == "error":
+            if not own.get("restop_warned"):
+                own["restop_warned"] = True
+                say(messages.auto_alert(coin, sub["name"], label, f"не удалось поставить стоп на остаток этой позиции ({amount:g}): {str(res.get('error'))[:250]}. Старый стоп остаётся; повторю на следующей проверке — проверьте стоп на бирже!"))
+            return False
+        own["restop_warned"] = False
+        own["stop"] = {"id": res.get("id"), "price": price, "amount": res.get("amount") or amount}
+        self._live.pop((ex, symbol), None)
+        if old and old.get("id") is not None:
+            try:
+                ad.cancel_ids(symbol, [old["id"]])
+            except Exception as e:                                       # noqa: BLE001
+                own["stale"] = [*(own.get("stale") or []), old["id"]]
+                log.warning("автоторговля TradFi: старый стоп %s не снят: %s", old["id"], e)
+        return True
+
+    def stack_breakeven(self, sub, t, ex, rec, coin, say):
+        """Безубыток для позиции из нескольких: на ЕЁ цену входа и ЕЁ остаток (по списку ордеров биржи — какие тейки реально исполнились)."""
+        ad = self.adapter_for(sub["user_id"], ex)
+        own = rec["own"]
+        try:
+            self.stack_remaining(own, set() if own.get("blind") else self.stack_live(ad, ex, rec["symbol"], fresh=True))
+        except Exception as e:                                           # noqa: BLE001
+            return say(messages.auto_alert(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), f"не удалось перенести стоп в безубыток: не прочитаны ордера биржи ({str(e)[:200]}). Проверьте стоп на бирже!"))
+        if own["remaining"] <= 0:
+            return                                                       # всё уже закрыто тейками — стоп не нужен (stack_sync закроет запись)
+        price = rec["entry"]
+        if self.stack_restop(sub, t, ex, rec, ad, price, {"to": "безубыток"}, coin, say):
+            rec["be"] = True
+            say(messages.auto_moved(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), price))
+
+    def stack_close(self, sub, t, ex, rec, why, coin, say):
+        """Закрытие ЭТОЙ позиции: по рынку (reduce-only) ровно её остаток, потом снимаются её ордера по id. Чужое по тикеру не задевается. Не вышло — повтор на следующем проходе."""
+        own = rec["own"]
+        ad = self.adapter_for(sub["user_id"], ex)
+        symbol, label = rec["symbol"], EXCHANGE_LABELS.get(ex, ex)
+        sent = False
+        if not own.get("closed"):
+            try:
+                left = self.stack_remaining(own, set() if own.get("blind") else self.stack_live(ad, ex, symbol, fresh=True))
+            except Exception as e:                                       # noqa: BLE001
+                return self.close_failed(sub, ex, rec, why, e, coin, say)
+            if left > 0:
+                status, res = self._do(sub, t, "close", ex, ad, symbol, lambda: ad.close_amount(symbol, t["side"], left), {"reason": why, "amount": left, "own": True})
+                if status == "error":
+                    return self.close_failed(sub, ex, rec, why, res.get("error"), coin, say)
+                sent = status != "skipped"
+            own["closed"] = True                                         # рыночная часть сделана: при повторе только снимаем ордера (закрывать второй раз нельзя)
+            rec["tries"], rec["warned"] = 0, False
+        try:
+            ids = self.stack_ids(own)
+            if ids:
+                ad.cancel_ids(symbol, ids)
+        except Exception as e:                                           # noqa: BLE001
+            rec["tries"] += 1
+            if not rec.get("warned"):
+                rec["warned"] = True
+                say(messages.auto_alert(coin, sub["name"], label, f"позиция закрыта ({why}), а её ордера стопа и тейков снять не удалось: {str(e)[:200]}. Повторю на следующей проверке — проверьте ордера на бирже: "
+                                                                   "оставшись, они закрыли бы чужие позиции по тикеру!"))
+            if rec["tries"] >= CLOSE_TRIES:
+                rec["status"] = "unknown"
+                say(messages.auto_alert(coin, sub["name"], label, "ордера закрытой позиции так и не удалось снять — снимите их на бирже вручную."))
+            return
+        self._live.pop((ex, symbol), None)
+        rec["status"] = "closed"
+        self.closed_at[(sub["id"], ex)] = self.clock()
+        if sent:
+            say(messages.auto_closed(coin, sub["name"], label, why))
 
     def _later(self, sub, t, ex, rec, reason, coin, say):
         """Временное препятствие до ордера (биржа не ответила, не удалось узнать капитал): повторим на следующем проходе, пока сигнал свеж."""
@@ -315,6 +602,8 @@ class AutoTrader:
                     self.sim_fill(sub, t, ex, rec, order["price"], coin, say)          # симуляция: исполнение берётся из расчёта
             if rec["status"] != "open":
                 continue
+            if (rec.get("own") or {}).get("blind"):                       # ордера позиции на бирже не видны — остаток считаем по тейкам расчёта
+                rec["own"]["calc_done"] = sum(f["share"] for f in fills if f["reason"] == "take")
             why = next((f["reason"] for f in fills if f["reason"] in ("reverse", "weekend")), None)
             if why:
                 rec["status"], rec["why"] = "closing", {"reverse": "обратный сигнал", "weekend": "перед выходными"}[why]
@@ -396,25 +685,37 @@ class AutoTrader:
         """Вход «по ходу цены»: цена дошла до уровня — вход по рынку, стоп и тейки от цены входа."""
         d = 1 if t["side"] == "long" else -1
         label, symbol = EXCHANGE_LABELS.get(ex, ex), rec["symbol"]
-        pre = manage.preflight_open(ad, symbol, t["side"], False)
+        stack = self.stack_for(sub, t, ex, ad)
+        pre = self.stack_check(t, ex, rec, ad, symbol, stack) if stack > 1 else manage.preflight_open(ad, symbol, t["side"], False)
         if pre.get("close_first") or pre.get("skip"):
             rec["status"], rec["reason"] = "skipped", pre.get("skip") or "на бирже открыта встречная позиция"
             return say(messages.auto_skipped(coin, sub["name"], label, f"цена дошла до уровня, но {rec['reason']}", False))
         stop = None if t["stop_pct"] >= t["liq_pct"] else price * (1 - d * t["stop_pct"] / 100)
         takes = [(price * (1 + d * x["pct"] / 100), x["share"] * 100) for x in t["takes"]]
+        if stack > 1:
+            rec["stack"] = stack
         rec["status"] = "opening"
         self.checkpoint()
-        status, res = self._do(sub, t, "open", ex, ad, symbol, lambda: ad.open_market(symbol, t["side"], rec["notional"], rec["leverage"], stop, takes),
-                               {"signal_ts": t["time"], "notional": rec["notional"], "margin": rec["margin"], "leverage": rec["leverage"], "level": rec["level"], "mode": "breakout", "stop": stop, "takes": takes})
+        opener = ad.open_own if stack > 1 else ad.open_market
+        status, res = self._do(sub, t, "open", ex, ad, symbol, lambda: opener(symbol, t["side"], rec["notional"], rec["leverage"], stop, takes),
+                               {"signal_ts": t["time"], "notional": rec["notional"], "margin": rec["margin"], "leverage": rec["leverage"], "level": rec["level"], "mode": "breakout", "stop": stop, "takes": takes,
+                                **({"stack": stack} if stack > 1 else {})})
         if status == "error":
             rec["status"], rec["reason"] = "failed", res.get("error")
             return say(messages.auto_skipped(coin, sub["name"], label, str(res.get("error"))[:300], failed=True))
         rec.update(status="open", entry=res.get("price") or price, amount=res.get("amount"), notional=res.get("notional") or rec["notional"], margin=res.get("margin") or rec["margin"],
                    leverage=res.get("leverage") or rec["leverage"], stop=stop, takes=takes, opened=self.clock())
-        real = self.real_entry(ad, symbol, t["side"], price)
-        if real:
-            rec["entry_ref"], rec["entry"] = rec["entry"], real
-        note = f"Цена дошла до уровня {rec['level']:g}: вход по рынку." + (f"\n⚠️ {res['warn']}." if res.get("warn") else "")
+        extra = ""
+        if stack > 1:
+            ok, real = self.stack_opened(sub, t, ex, rec, ad, symbol, res, pre.get("pos"), coin, say)
+            if not ok:
+                return
+            extra = self.stack_note(rec, ex, symbol, stack)
+        else:
+            real = self.real_entry(ad, symbol, t["side"], price)
+            if real:
+                rec["entry_ref"], rec["entry"] = rec["entry"], real
+        note = f"Цена дошла до уровня {rec['level']:g}: вход по рынку." + (f"\n⚠️ {res['warn']}." if res.get("warn") else "") + extra
         say(messages.auto_limit_filled(t, rec, coin, sub["name"], label, tickers.label(t["instrument"], ex), note))
 
     def limit_filled(self, sub, t, ex, rec, ad, coin, say, partial=False):
@@ -488,6 +789,8 @@ class AutoTrader:
         say(messages.auto_limit_dropped(coin, sub["name"], label, reason, rec.get("level"), sim=bool(rec.get("dry"))))
 
     def breakeven(self, sub, t, ex, rec, coin, say):
+        if rec.get("own"):
+            return self.stack_breakeven(sub, t, ex, rec, coin, say)
         ad = self.adapter_for(sub["user_id"], ex)
         price = self.real_entry(ad, rec["symbol"], t["side"], rec["entry"]) or rec["entry"]            # безубыток — на среднюю цену входа из позиции на бирже, как она там записана сейчас
         status, res = self._do(sub, t, "move_stop", ex, ad, rec["symbol"], lambda: ad.set_stop(rec["symbol"], t["side"], price), {"to": "безубыток", "price": price})
@@ -500,18 +803,13 @@ class AutoTrader:
 
     def close(self, sub, t, ex, rec, why, coin, say):
         """Закрытие позиции по рынку; не вышло — повторяется на каждом проходе (позицию без присмотра оставлять нельзя), тревога один раз."""
+        if rec.get("own"):
+            return self.stack_close(sub, t, ex, rec, why, coin, say)
         ad = self.adapter_for(sub["user_id"], ex)
         status, res = self._do(sub, t, "close", ex, ad, rec["symbol"], lambda: ad.close_market(rec["symbol"], t["side"], 1.0), {"reason": why})
         label = EXCHANGE_LABELS.get(ex, ex)
         if status == "error":
-            rec["tries"] += 1
-            if not rec.get("warned"):
-                rec["warned"] = True
-                say(messages.auto_alert(coin, sub["name"], label, f"позицию нужно закрыть ({why}), а закрыть не удалось: {str(res.get('error'))[:250]}. Повторю на следующей проверке — проверьте позицию на бирже!"))
-            if rec["tries"] >= CLOSE_TRIES:
-                rec["status"] = "unknown"
-                say(messages.auto_alert(coin, sub["name"], label, "закрыть позицию так и не удалось — закройте её на бирже вручную."))
-            return
+            return self.close_failed(sub, ex, rec, why, res.get("error"), coin, say)
         rec["status"] = "closed"
         self.closed_at[(sub["id"], ex)] = self.clock()
         try:
@@ -520,6 +818,18 @@ class AutoTrader:
             log.warning("автоторговля TradFi: ордера после закрытия %s не сняты: %s", rec["symbol"], e)
         if status != "skipped":
             say(messages.auto_closed(coin, sub["name"], label, why, sim=status == "dry_run"))
+
+    @staticmethod
+    def close_failed(sub, ex, rec, why, error, coin, say, what="позицию"):
+        """Закрыть не вышло: повтор на следующем проходе, тревога один раз и вручную — после CLOSE_TRIES попыток."""
+        label = EXCHANGE_LABELS.get(ex, ex)
+        rec["tries"] += 1
+        if not rec.get("warned"):
+            rec["warned"] = True
+            say(messages.auto_alert(coin, sub["name"], label, f"{what} нужно закрыть ({why}), а закрыть не удалось: {str(error)[:250]}. Повторю на следующей проверке — проверьте позицию на бирже!"))
+        if rec["tries"] >= CLOSE_TRIES:
+            rec["status"] = "unknown"
+            say(messages.auto_alert(coin, sub["name"], label, "закрыть позицию так и не удалось — закройте её на бирже вручную."))
 
     def verify(self, sub, t, coin, say):
         """Расчёт закрыл позицию: на бирже её тоже не должно остаться. Подождали, пока биржа закроет сама (тейк / стоп) — иначе закрываем по рынку."""
@@ -532,6 +842,10 @@ class AutoTrader:
                 say(messages.auto_alert(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), "расчёт закрыл позицию давно, а подтвердить закрытие на бирже не удалось — проверьте счёт."))
                 continue
             if waited < VERIFY_GRACE:
+                continue
+            if rec.get("own"):                                           # по тикеру есть и другие позиции: «осталась ли на бирже» решают ордера этой позиции (stack_sync уже отметил закрытую биржей), а не список позиций
+                rec["status"], rec["why"] = "closing", "расчёт закрыл позицию (тейк / стоп), а на бирже она осталась"
+                self.close(sub, t, ex, rec, rec["why"], coin, say)
                 continue
             ad = self.adapter_for(sub["user_id"], ex)
             try:

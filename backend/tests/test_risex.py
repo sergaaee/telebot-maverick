@@ -715,3 +715,46 @@ def test_close_all_also_cancels_waiting_limit_orders_on_markets_without_a_positi
     r = a.close_all()
     assert r["errors"] == [] and [c["symbol"] for c in r["closed"]] == ["XAU/USDC"] and r["cancelled"] >= 2
     assert f.rest == {} and a.open_orders() == []
+
+
+# ---------- несколько позиций по одному тикеру: только свои ордера и свой объём ----------
+def test_open_own_places_the_stop_for_the_entry_amount_not_for_the_whole_position():
+    a = adapter()
+    f = a.fake
+    r = a.open_own(XAU_SYM, "long", 1000, 5, stop=3550.0, takes=[(3700.0, 50), (3750.0, 50)])
+    tp = f.writes("/v1/orders/tpsl")
+    assert [(x["body"]["stop_type"], x["body"]["size"], x["body"]["size_percent_bps"]) for x in tp] == [("STOP_LOSS", "0.274", 0), ("TAKE_PROFIT", "0.137", 0), ("TAKE_PROFIT", "0.137", 0)]    # стоп — не «на всю позицию»
+    assert [(o["kind"], o["amount"]) for o in r["orders"]] == [("stop", pytest.approx(0.274)), ("take", pytest.approx(0.137)), ("take", pytest.approx(0.137))]
+    plain = adapter()
+    plain.open_market(XAU_SYM, "long", 1000, 5, stop=3550.0)
+    assert plain.fake.writes("/v1/orders/tpsl")[0]["body"]["size_percent_bps"] == 10000                              # обычный вход — как раньше
+
+
+def test_own_primitives_cancel_by_id_stop_by_amount_and_close_exact_amount_without_touching_other_orders():
+    a = adapter()
+    f = a.fake
+    one = a.open_own(XAU_SYM, "long", 1000, 5, stop=3550.0, takes=[(3700.0, 100)])
+    two = a.open_own(XAU_SYM, "long", 1000, 5, stop=3560.0, takes=[(3710.0, 100)])
+    ids1, ids2 = {o["id"] for o in one["orders"]}, {o["id"] for o in two["orders"]}
+    assert len(ids1) == len(ids2) == 2 and a.live_order_ids(XAU_SYM) == ids1 | ids2
+    stop = a.own_stop(XAU_SYM, "long", 0.1, 3580.0)
+    placed = [o for o in f.tpsl if o["order_id"] == stop["id"]][0]
+    assert placed["size"] == "0.1" and placed["size_percent_bps"] == 0 and stop["amount"] == pytest.approx(0.1)
+    old = [o["id"] for o in one["orders"] if o["kind"] == "stop"]
+    assert a.cancel_ids(XAU_SYM, old + ["нет-такого"]) == 1
+    assert a.live_order_ids(XAU_SYM) == (ids1 | ids2 | {stop["id"]}) - set(old)
+    r = a.close_amount(XAU_SYM, "long", 0.137)
+    assert r["status"] == "sent" and r["closed"] == pytest.approx(0.137) and f.pos[XAU]["size"] == Decimal("0.411")
+    assert a.live_order_ids(XAU_SYM) == (ids1 | ids2 | {stop["id"]}) - set(old)                                      # закрытие части позиции не сняло ни одного ордера
+    assert a.close_amount(XAU_SYM, "short", 0.1)["status"] == "skipped" and a.close_amount(XAU_SYM, "long", 99)["closed"] == pytest.approx(0.411)
+
+
+def test_open_own_that_cannot_protect_closes_only_its_own_amount_and_keeps_the_other_entries_orders():
+    a = adapter()
+    f = a.fake
+    one = a.open_own(XAU_SYM, "long", 1000, 5, stop=3550.0, takes=[(3700.0, 100)])
+    keep = a.live_order_ids(XAU_SYM)
+    f.fail_tpsl = "Maximum TP/SL orders reached"
+    with pytest.raises(ExchangeError, match="стоп/тейки не поставлены.*позиция закрыта"):
+        a.open_own(XAU_SYM, "long", 1000, 5, stop=3550.0, takes=[(3700.0, 100)])
+    assert f.pos[XAU]["size"] == Decimal(str(one["amount"])) and a.live_order_ids(XAU_SYM) == keep

@@ -343,7 +343,7 @@ def test_risex_is_a_tradfi_exchange_with_its_own_tickers_and_never_a_crypto_one(
     with pytest.raises(tickers.NoTicker):
         tickers.trade_symbol("cl", "risex")
     auto = aw.db.tradfi_auto(None)
-    assert list(auto) == list(TRADFI_EXCHANGES) and auto["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None}
+    assert list(auto) == list(TRADFI_EXCHANGES) and auto["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1}
 
 
 def test_turning_off_risex_automation_touches_only_tradfi_and_crypto_configs_do_not_know_it(aw):
@@ -439,11 +439,11 @@ def test_api_auto_settings_are_validated_and_shown(web, monkeypatch):
     sub_id = add_sub(client)
     status = client.get("/api/tradfi/signals").json()
     assert status["auto_enabled"] is True and [e["name"] for e in status["exchanges"]] == ["hyperliquid", "bybit", "upscale", "risex"]
-    assert status["subs"][0]["auto"]["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None} and status["subs"][0]["tickers"]["risex"] == "XAU/USDC"
-    assert status["subs"][0]["auto"]["bybit"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None}
+    assert status["subs"][0]["auto"]["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1} and status["subs"][0]["tickers"]["risex"] == "XAU/USDC"
+    assert status["subs"][0]["auto"]["bybit"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1}
     assert status["subs"][0]["tickers"]["bybit"] == "XAUUSDT" and status["subs"][0]["tickers"]["upscale"] == "XAU" and status["subs"][0]["tickers"]["hyperliquid"] == "xyz:GOLD"
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "bybit", "open": True, "base": "account", "trade_pct": 5, "leverage": 4})
-    assert r.status_code == 200 and r.json()["subs"][0]["auto"]["bybit"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4}
+    assert r.status_code == 200 and r.json()["subs"][0]["auto"]["bybit"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4, "stack": 1}
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "bybit", "trade_pct": None})                 # «как в конфиге»
     assert r.json()["subs"][0]["auto"]["bybit"]["trade_pct"] is None and r.json()["subs"][0]["auto"]["bybit"]["open"] is True
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "risex", "open": True, "trade_pct": 3})                      # RISEx — тоже биржа автоторговли TradFi
@@ -459,6 +459,24 @@ def test_api_auto_settings_are_validated_and_shown(web, monkeypatch):
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "upscale", "open": True})
     assert r.status_code == 409 and "TRADFI_AUTOTRADE" in r.json()["detail"]
     assert client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "upscale", "open": False}).status_code == 200            # выключить можно всегда
+
+
+def test_api_stack_setting_is_validated_stored_and_capped_by_the_environment(web, monkeypatch):
+    client, notifier, db, fakes = web
+    sub_id = add_sub(client)
+    url = f"/api/tradfi/signals/{sub_id}/auto"
+    assert client.get("/api/tradfi/signals").json()["subs"][0]["auto"]["bybit"]["stack"] == 1
+    r = client.put(url, json={"exchange": "bybit", "stack": 3})
+    assert r.status_code == 200 and r.json()["subs"][0]["auto"]["bybit"]["stack"] == 3 and r.json()["subs"][0]["auto"]["upscale"]["stack"] == 1       # у каждой биржи своё значение
+    assert client.put(url, json={"exchange": "bybit", "open": True}).json()["subs"][0]["auto"]["bybit"]["stack"] == 3                                  # другие поля его не сбрасывают
+    for bad in (0, -1, 11, 2.5, "много"):
+        r = client.put(url, json={"exchange": "bybit", "stack": bad})
+        assert r.status_code == 422, bad
+    assert client.get("/api/tradfi/signals").json()["subs"][0]["auto"]["bybit"]["stack"] == 3
+    monkeypatch.setenv("TRADFI_AUTO_MAX_STACK", "4")
+    assert client.put(url, json={"exchange": "bybit", "stack": 4}).status_code == 200
+    r = client.put(url, json={"exchange": "bybit", "stack": 5})
+    assert r.status_code == 422 and "от 1 до 4" in r.json()["detail"] and "TRADFI_AUTO_MAX_STACK" in r.json()["detail"]
 
 
 def test_api_enabling_needs_a_linked_telegram(web):
@@ -512,7 +530,7 @@ def test_concurrent_setting_changes_do_not_overwrite_each_other(aw):
     threads = [threading.Thread(target=apply, args=(p,)) for p in patches * 5]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    assert errors == [] and aw.db.tradfi_subs(uid)[0]["auto"]["upscale"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4}
+    assert errors == [] and aw.db.tradfi_subs(uid)[0]["auto"]["upscale"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4, "stack": 1}
 
 
 def test_the_entry_after_a_reversal_waits_while_the_exchange_still_lists_the_closed_position(aw):

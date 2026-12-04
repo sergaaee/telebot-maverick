@@ -80,6 +80,32 @@ class ExchangeAdapter:
         """Стоп и тейки (reduce-only) на уже открытую позицию."""
         raise NotImplementedError
 
+    # ---------- несколько позиций по одному тикеру ----------
+    # Позиция по тикеру на бирже одна (нетто), а бот может держать по ней несколько «своих» (разные сигналы одного конфига): у каждой свой объём, свои стоп и тейки, и ни одно действие
+    # не должно задевать чужое. Поэтому здесь — действия только над СВОИМИ ордерами (по id) и с точным объёмом, а не над всей позицией (set_stop / clear_orders / close_market(1.0)).
+    stackable = False
+
+    def open_own(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
+        """Вход по рынку для режима нескольких позиций: стоп и тейки ставятся на объём ЭТОГО входа (не «на всю позицию»); если защита не встала, закрывается только этот вход.
+        В ответе amount — объём входа, orders — [{kind, id, price, amount}]."""
+        return self.open_market(symbol, side, notional, leverage, stop, takes)
+
+    def live_order_ids(self, symbol):
+        """Идентификаторы (строками) ордеров по символу, стоящих на бирже сейчас: что пропало — исполнилось или снято."""
+        raise NotImplementedError
+
+    def own_stop(self, symbol, side, amount, price):
+        """Стоп (reduce-only) на ФИКСИРОВАННЫЙ объём amount — не на всю позицию. -> {"status", "id", "amount", "price"}"""
+        raise NotImplementedError
+
+    def cancel_ids(self, symbol, ids):
+        """Снимает ордера с этими id (и только их; уже исчезнувшие пропускает). -> сколько снято."""
+        raise NotImplementedError
+
+    def close_amount(self, symbol, side, amount):
+        """Закрывает по рынку (reduce-only) ровно amount, но не больше позиции; другие ордера не трогает. -> {"status", "closed"} (skipped — закрывать нечего)."""
+        raise NotImplementedError
+
     def stop_prices(self, symbol, side):
         """Цены стопов (триггерные reduce-only ордера на закрытие позиции side), стоящих на бирже сейчас."""
         return []
@@ -178,8 +204,8 @@ class HyperliquidAdapter(ExchangeAdapter):
     def _set_leverage(self, ex, sym, leverage):
         self._call("плечо", ex.set_leverage, int(max(1, round(leverage))), sym, {"marginMode": "isolated"})
 
-    def _open_orders(self, ex, sym=None):
-        """Открытые ордера, включая условные (стопы); без символа — и по рынкам HIP-3."""
+    def _open_orders(self, ex, sym=None, strict=False):
+        """Открытые ордера, включая условные (стопы); без символа — и по рынкам HIP-3. strict — любой сбой чтения это ошибка (а не «часть ордеров не отдалась»)."""
         if sym:
             return self._call("ордера", ex.fetch_open_orders, sym)
         rows = list(self._call("ордера", ex.fetch_open_orders) or [])
@@ -187,6 +213,8 @@ class HyperliquidAdapter(ExchangeAdapter):
             try:
                 rows += self._call("ордера", ex.fetch_open_orders, None, None, None, {"dex": dex}) or []
             except ExchangeError as e:                                  # dex недоступен — обычные рынки не страдают
+                if strict:
+                    raise
                 self._log("hip3_orders_skipped", "warn", dex=dex, error=str(e)[:200])
         return rows
 
@@ -271,7 +299,12 @@ class HyperliquidAdapter(ExchangeAdapter):
         return 0.0, None
 
     # ---------- действия ----------
-    def open_market(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
+    stackable = True
+
+    def open_own(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
+        return self.open_market(symbol, side, notional, leverage, stop, takes, own=True)
+
+    def open_market(self, symbol, side, notional, leverage=1.0, stop=None, takes=None, own=False):
         ex = self._x()
         sym = self.hl_symbol(symbol)
         if notional > self.max_usd + 1e-9:
@@ -296,17 +329,18 @@ class HyperliquidAdapter(ExchangeAdapter):
         self._log("order_ok", kind="entry", symbol=sym, order=order if isinstance(order, dict) and len(str(order)) < 1500 else (order.get("id") if isinstance(order, dict) else str(order)[:300]))
         res = {"status": "sent", "entry_order": order.get("id") if isinstance(order, dict) else None, "symbol": sym, "side": side, "amount": amount, "price": price,
                "notional": amount * price, "leverage": leverage, "orders": []}
-        res["orders"] = self._protect(ex, sym, symbol, side, amount, stop, takes)
+        res["orders"] = self._protect(ex, sym, symbol, side, amount, stop, takes, own=own)
         return res
 
-    def _protect(self, ex, sym, symbol, side, amount, stop, takes):
-        """Стоп и тейки на открытую позицию. Не встали — позицию без защиты не оставляем: закрываем по рынку и сообщаем."""
+    def _protect(self, ex, sym, symbol, side, amount, stop, takes, own=False):
+        """Стоп и тейки на открытую позицию. Не встали — позицию без защиты не оставляем: закрываем по рынку и сообщаем. own — позиция одна из нескольких по тикеру:
+        снимаем только поставленные сейчас ордера и закрываем только объём amount (остальное по тикеру не трогаем)."""
         exit_side = "sell" if side == "long" else "buy"
         placed = []
         try:
             if stop:
                 o = ex.create_order(sym, "market", exit_side, amount, float(stop), {"stopLossPrice": float(stop), "reduceOnly": True})
-                placed.append({"kind": "stop", "id": o.get("id"), "price": stop})
+                placed.append({"kind": "stop", "id": o.get("id"), "price": stop, "amount": amount})
             for tp_price, share, part in self._split_takes(ex, sym, amount, takes):
                 o = ex.create_order(sym, "limit", exit_side, part, float(tp_price), {"reduceOnly": True})
                 placed.append({"kind": "take", "id": o.get("id"), "price": tp_price, "share": share, "amount": part})
@@ -314,7 +348,11 @@ class HyperliquidAdapter(ExchangeAdapter):
             closed = None
             trade_error("order_fail", e, user=self.user_id, kind="stop_or_takes", symbol=sym, side=side, note="после входа защита не встала — закрываем позицию")
             try:
-                self.close_market(symbol, side, 1.0)
+                if own:
+                    self.cancel_ids(symbol, [x["id"] for x in placed if x.get("id") is not None])
+                    self.close_amount(symbol, side, amount)
+                else:
+                    self.close_market(symbol, side, 1.0)
                 closed = "позиция закрыта по рынку"
             except Exception as e2:
                 closed = f"закрыть не удалось: {e2}"
@@ -390,6 +428,58 @@ class HyperliquidAdapter(ExchangeAdapter):
         o = self._call("новый стоп", ex.create_order, sym, "market", exit_side, size, float(price), {"stopLossPrice": float(price), "reduceOnly": True})
         self._log("order_ok", kind="move_stop", symbol=sym, stop=price, removed_old=removed, order=o.get("id") if isinstance(o, dict) else None)
         return {"status": "sent", "symbol": sym, "stop": price, "removed_old": removed, "order": o.get("id") if isinstance(o, dict) else None}
+
+    def live_order_ids(self, symbol):
+        ex = self._x()
+        return {str(o.get("id")) for o in (self._open_orders(ex, self.hl_symbol(symbol), strict=True) or []) if o.get("id") is not None}
+
+    def own_stop(self, symbol, side, amount, price):
+        ex = self._x()
+        sym = self.hl_symbol(symbol)
+        exit_side = "sell" if side == "long" else "buy"
+        amt = self._round("amount", ex, sym, float(amount))
+        self._log("order_request", kind="own_stop", symbol=sym, side=side, amount=amt, stop=price)
+        o = self._call("стоп", ex.create_order, sym, "market", exit_side, amt, float(price), {"stopLossPrice": float(price), "reduceOnly": True})
+        oid = o.get("id") if isinstance(o, dict) else None
+        self._log("order_ok", kind="own_stop", symbol=sym, stop=price, amount=amt, order=oid)
+        return {"status": "sent", "id": oid, "amount": amt, "price": price}
+
+    def cancel_ids(self, symbol, ids):
+        want = {str(i) for i in ids if i is not None}
+        if not want:
+            return 0
+        ex = self._x()
+        sym = self.hl_symbol(symbol)
+        n = 0
+        for o in self._open_orders(ex, sym, strict=True) or []:
+            if str(o.get("id")) in want:
+                self._call("снятие ордера", self._cancel, ex, o, sym)
+                n += 1
+        self._log("order_ok", kind="cancel_ids", symbol=sym, asked=len(want), removed=n)
+        return n
+
+    def close_amount(self, symbol, side, amount):
+        ex = self._x()
+        sym = self.hl_symbol(symbol)
+        size, pos_side = self._position(ex, sym)
+        if size <= 0:
+            return {"status": "skipped", "note": "позиции на бирже нет — закрывать нечего", "symbol": sym}
+        if side and pos_side != side:
+            return {"status": "skipped", "note": f"на бирже позиция {pos_side}, а закрывать нужно {side} — не трогаю", "symbol": sym}
+        want = min(float(amount), size)
+        try:
+            amt = float(ex.amount_to_precision(sym, want))
+        except Exception as e:
+            self._log("close_part_too_small", "warn", symbol=sym, size=size, amount=want, error=str(e)[:200])
+            return {"status": "skipped", "note": f"закрываемый объём {want:.6g} меньше минимального количества {self.label} — закрытие пропущено", "symbol": sym}
+        if amt <= 0:
+            return {"status": "skipped", "note": "закрываемый объём слишком мал", "symbol": sym}
+        price = self._price(ex, sym)
+        exit_side = "sell" if pos_side == "long" else "buy"
+        self._log("order_request", kind="close_amount", symbol=sym, side=pos_side, size=size, amount=amt, price=price)
+        o = self._call("закрытие", ex.create_order, sym, "market", exit_side, amt, price, {"reduceOnly": True})
+        self._log("order_ok", kind="close_amount", symbol=sym, amount=amt, order=o.get("id") if isinstance(o, dict) else None)
+        return {"status": "sent", "symbol": sym, "closed": amt, "order": o.get("id") if isinstance(o, dict) else None}
 
     def stop_prices(self, symbol, side):
         ex = self._x()
@@ -594,15 +684,15 @@ class BybitAdapter(HyperliquidAdapter):
             trade_error("exchange_fail", e, user=self.user_id, what="плечо", testnet=self.testnet)
             raise ExchangeError(f"{self.label}, плечо: {e}") from e
 
-    def _open_orders(self, ex, sym=None):
-        """Обычные ордера и условные (стопы) — у Bybit это разные выборки."""
+    def _open_orders(self, ex, sym=None, strict=False):
+        """Обычные ордера и условные (стопы) — у Bybit это разные выборки. strict — не отдались и условные ордера: ошибка (иначе стопы выглядели бы исчезнувшими)."""
         out, seen = [], set()
         for extra in ({}, {"trigger": True}):
             params = {**extra, **({} if sym else {"settleCoin": "USDT"})}
             try:
                 rows = self._call("ордера", ex.fetch_open_orders, sym, None, None, params)
             except ExchangeError:
-                if not extra:
+                if not extra or strict:
                     raise
                 continue                                                      # условные ордера не отдались — не критично для обычного списка
             for o in rows or []:

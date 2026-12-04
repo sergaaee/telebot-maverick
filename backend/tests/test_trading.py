@@ -255,3 +255,63 @@ def test_protect_failure_closes_the_position_and_order_state_maps_statuses():
     ex = LimitEx()
     HyperliquidAdapter(exchange=ex).cancel_order_id("o9", "BTC/USDT:USDT")
     assert ("cancel", "o9") in ex.calls
+
+
+# ---------- несколько позиций по одному тикеру: только свои ордера и свой объём ----------
+def test_own_stop_is_a_reduce_only_stop_of_the_given_amount_not_of_the_whole_position():
+    fx = FakeEx(position={"contracts": 5.0, "side": "long"}, open_orders=[{"id": "x1", "triggerPrice": 90.0, "reduceOnly": True, "side": "sell"}])
+    a = HyperliquidAdapter(exchange=fx)
+    r = a.own_stop("BTC/USDT:USDT", "long", 1.5, 97.0)
+    assert r["status"] == "sent" and r["id"] == "o1" and r["amount"] == 1.5
+    assert orders(fx) == [("order", "BTC/USDC:USDC", "market", "sell", 1.5, 97.0, {"stopLossPrice": 97.0, "reduceOnly": True})]
+    assert not [c for c in fx.calls if c[0] == "cancel"]                                                               # чужие стопы по тикеру не тронуты
+
+
+def test_cancel_ids_removes_only_the_listed_orders_and_ignores_the_vanished_ones():
+    fx = FakeEx(position={"contracts": 5.0, "side": "long"}, open_orders=[{"id": "a", "triggerPrice": 90.0, "reduceOnly": True, "side": "sell"}, {"id": "b", "reduceOnly": True, "side": "sell"},
+                                                                          {"id": "c", "reduceOnly": True, "side": "sell"}])
+    a = HyperliquidAdapter(exchange=fx)
+    assert a.live_order_ids("BTC/USDT:USDT") == {"a", "b", "c"}
+    assert a.cancel_ids("BTC/USDT:USDT", ["b", "gone", None]) == 1
+    assert [c for c in fx.calls if c[0] == "cancel"] == [("cancel", "b")]
+    assert a.cancel_ids("BTC/USDT:USDT", []) == 0 and a.cancel_ids("BTC/USDT:USDT", [None]) == 0
+
+
+def test_close_amount_sends_a_reduce_only_market_order_of_exactly_that_amount_and_cancels_nothing():
+    fx = FakeEx(position={"contracts": 5.0, "side": "long"}, open_orders=[{"id": "tp1", "reduceOnly": True, "side": "sell"}])
+    a = HyperliquidAdapter(exchange=fx)
+    r = a.close_amount("BTC/USDT:USDT", "long", 1.25)
+    assert r["status"] == "sent" and r["closed"] == 1.25
+    assert orders(fx)[-1][2:5] == ("market", "sell", 1.25) and orders(fx)[-1][6] == {"reduceOnly": True}
+    assert not [c for c in fx.calls if c[0] == "cancel"]                                                               # в отличие от close_market(1.0), ордера тикера остаются
+    assert a.close_amount("BTC/USDT:USDT", "long", 99.0)["closed"] == 5.0                                              # больше позиции не закроет
+    assert a.close_amount("BTC/USDT:USDT", "short", 1.0)["status"] == "skipped"                                        # встречную позицию не трогает
+    assert HyperliquidAdapter(exchange=FakeEx()).close_amount("BTC/USDT:USDT", "long", 1.0)["status"] == "skipped"
+
+
+def test_open_own_protects_the_amount_of_this_entry_and_on_failure_closes_only_that_amount():
+    fx = FakeEx(price=100.0, position={"contracts": 7.0, "side": "long"}, open_orders=[{"id": "other-stop", "triggerPrice": 90.0, "reduceOnly": True, "side": "sell"}])
+    n = {"k": 0}
+    orig = fx.create_order
+
+    def flaky(sym, typ, side, amount, price=None, params=None):
+        n["k"] += 1
+        if n["k"] == 3:                                                                                           # вход, стоп — готово, на втором тейке отказ
+            raise RuntimeError("биржа отклонила тейк")
+        return orig(sym, typ, side, amount, price, params)
+    fx.create_order = flaky
+    a = HyperliquidAdapter(exchange=fx, max_usd=1000)
+    fx.orders = [{"id": "other-stop", "triggerPrice": 90.0, "reduceOnly": True, "side": "sell"}, {"id": "o2", "triggerPrice": 95.0, "reduceOnly": True, "side": "sell"}]    # в списке ордеров виден и поставленный стоп
+    with pytest.raises(ExchangeError, match="закрыта по рынку"):
+        a.open_own("BTC/USDT:USDT", "long", 500.0, 5.0, stop=95.0, takes=[(104.0, 50), (106.0, 50)])
+    cancelled = [c[1] for c in fx.calls if c[0] == "cancel"]
+    assert cancelled == ["o2"]                                                                                    # снят только поставленный этим входом стоп, чужой остался
+    last = orders(fx)[-1]
+    assert last[2:5] == ("market", "sell", 5.0) and last[6] == {"reduceOnly": True}                                  # закрыт объём этого входа (5), а не вся позиция (7)
+
+
+def test_open_own_returns_the_amount_and_the_orders_with_ids_and_amounts():
+    fx = FakeEx(price=100.0)
+    r = HyperliquidAdapter(exchange=fx, max_usd=1000).open_own("BTC/USDT:USDT", "short", 500.0, 5.0, stop=105.0, takes=[(95.0, 40), (90.0, 60)])
+    assert r["amount"] == pytest.approx(5.0)
+    assert [(o["kind"], o["amount"]) for o in r["orders"]] == [("stop", pytest.approx(5.0)), ("take", pytest.approx(2.0)), ("take", pytest.approx(3.0))] and all(o["id"] for o in r["orders"])
