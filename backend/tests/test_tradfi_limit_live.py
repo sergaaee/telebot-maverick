@@ -47,6 +47,10 @@ class LimitExchange(FakeExchange):
         self.calls.append(("protect", symbol, side, amount, stop, takes))
         return {"status": "sent", "orders": []}
 
+    def open_orders(self):
+        return [{"symbol": o["symbol"], "side": "buy" if o["side"] == "long" else "sell", "type": "limit", "amount": o["amount"], "price": o["price"], "trigger": None, "reduce_only": False, "ts": None}
+                for o in self.orders.values() if o["status"] == "open"]
+
     def fill(self, order_id, part=1.0):
         o = self.orders[order_id]
         o["filled"] = o["amount"] * part
@@ -421,3 +425,56 @@ def test_market_trades_are_unchanged_by_the_new_code(lw):
     lw.notifier.run_once()
     ex = lw.fakes["bybit"]
     assert ex.kinds() == ["open"] and rec(lw)["status"] == "open" and lw.trades()[0]["limit"] is None
+
+
+def crafted(i, lw, **kw):
+    """Сделка автоторговли с лимитным входом, как её создаёт расчёт (для случаев, когда сигналов за проход несколько)."""
+    t = {"id": f"x{i}", "instrument": "gold", "name": "золото", "side": "long", "time": lw.clock_value, "entry": 100.0, "stop_pct": 1.0, "liq_pct": 9.0, "takes": [{"pct": 1.0, "share": 1.0}],
+         "breakeven": False, "margin": 100.0, "size": 1000.0, "share": 10, "leverage": 10, "max_leverage": 25, "calc_price": 100.0, "closed_at": None,
+         "limit": {"level": 99.5, "ref": 100.0, "dir": "pullback", "pct": 0.5, "ttl": 4, "until": lw.clock_value + 4 * 3600},
+         "ex": {"bybit": {"status": "pending", "tries": 0, "cfg": {"base": "config", "trade_pct": None, "leverage": None}}}}
+    t.update(kw)
+    return t
+
+
+def step(lw, trades):
+    trader = autotrade.AutoTrader(lw.db, lambda uid, ex: lw.fakes[ex], clock=lambda: lw.clock_value)
+    said = []
+    st = {"trades": trades}
+    trader.step(lw.db.tradfi_subs(lw.user["id"])[0], st, [], 100.0, "xyz:GOLD", said.append)
+    return said
+
+
+def test_a_second_signal_of_the_same_config_does_not_add_a_second_limit_order_on_the_same_ticker(lw):
+    start(lw, tradfi={**LIMIT, "maxLong": "3"})                                                        # по расчёту позиций может быть до трёх, на бирже по тикеру — одна
+    ex = lw.fakes["bybit"]
+    first, second = crafted(1, lw), crafted(2, lw)
+    said = step(lw, [first, second])
+    assert ex.kinds() == ["limit"] and first["ex"]["bybit"]["status"] == "working" and second["ex"]["bybit"]["status"] == "skipped"
+    assert any("уже ждёт ордер" in t and "повторный вход пропущен" in t for t in said)
+    ex.fill("o1")                                                                                      # исполнился единственный ордер: защита ставится один раз
+    step(lw, [first, second])
+    assert ex.kinds() == ["limit", "protect"] and first["ex"]["bybit"]["status"] == "open"
+
+
+def test_a_foreign_entry_order_on_the_ticker_blocks_the_limit_entry_but_a_stop_or_take_does_not(lw):
+    start(lw, tradfi=LIMIT)
+    ex = lw.fakes["bybit"]
+    ex.place_limit_entry("XAU/USDT:USDT", "short", 500.0, 105.0, 3)                                    # ордер на вход, поставленный не этим конфигом (другим конфигом или вручную)
+    ex.calls.clear()
+    t = crafted(1, lw)
+    said = step(lw, [t])
+    assert ex.calls == [] and t["ex"]["bybit"]["status"] == "skipped" and any("на бирже уже стоит ордер на вход по XAU" in x for x in said)
+    ex.orders["o1"]["status"] = "canceled"                                                             # ордера нет — вход проходит
+    t2 = crafted(2, lw)
+    step(lw, [t2])
+    assert ex.kinds() == ["limit"] and t2["ex"]["bybit"]["status"] == "working"
+
+
+def test_a_failing_orders_request_delays_the_limit_entry_instead_of_placing_blind(lw):
+    start(lw, tradfi=LIMIT)
+    ex = lw.fakes["bybit"]
+    ex.open_orders = lambda: (_ for _ in ()).throw(ExchangeError("биржа не отвечает"))
+    t = crafted(1, lw)
+    step(lw, [t])
+    assert ex.calls == [] and t["ex"]["bybit"]["status"] == "pending" and t["ex"]["bybit"]["tries"] == 1
