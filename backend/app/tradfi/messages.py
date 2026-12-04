@@ -71,8 +71,11 @@ def entry(signal, coin, preset, current=None, example=False):
     dot, upper, _ = SIDES[side]
     takes, stop = signal["takes"], signal["stop"]
     lines = ["🧪 <b>ПРИМЕР</b>: прошлый сигнал, не открывать", ""] if example else []
-    lines += [f"{dot} <b>{upper} · {escape(coin)}</b>", title(preset), "",
-              f"📍 <b>Вход:</b> <code>{price(signal['entry'])}</code>  ({when(signal['time'])})"]
+    limit = signal.get("limit")
+    if limit:
+        lines += [f"{dot} <b>{upper} · {escape(coin)}</b> · вход лимиткой", title(preset), "", *limit_lines(signal, limit, side)]
+    else:
+        lines += [f"{dot} <b>{upper} · {escape(coin)}</b>", title(preset), "", f"📍 <b>Вход:</b> <code>{price(signal['entry'])}</code>  ({when(signal['time'])})"]
     for i, take in enumerate(takes):
         name = "Тейк" if len(takes) == 1 else f"Тейк {i + 1}"
         part = "" if len(takes) == 1 else f" · {percent(take['share'] * 100)} позиции"
@@ -104,6 +107,49 @@ def entry(signal, coin, preset, current=None, example=False):
     if current and abs(current / signal["entry"] - 1) >= 0.0005:
         lines.append(f"Сейчас <code>{price(current)}</code> ({percent((current / signal['entry'] - 1) * 100, True)} от входа)")
     return "\n".join(lines)
+
+
+LIMIT_MODE = {"pullback": "на откат", "breakout": "по ходу цены"}
+
+
+def limit_lines(signal, limit, side):
+    """Вход лимиткой в сообщении о сигнале: уровень ордера, откуда он отсчитан, срок жизни; уровни тейков и стопа ниже — от цены ордера."""
+    above = (side == 1) == (limit["dir"] == "breakout")
+    state = limit["state"]
+    shown = signal["entry"] if state == "filled" else limit["level"]
+    lines = [f"📍 <b>{'Исполнен' if state == 'filled' else 'Лимитка'}:</b> <code>{price(shown)}</code>  ({percent(limit['pct'])} {'выше' if above else 'ниже'} цены сигнала "
+             f"<code>{price(limit['ref'])}</code>, {LIMIT_MODE[limit['dir']]})  ({when(signal['time'])})"]
+    if state == "filled":
+        lines.append(f"✅ Ордер уже исполнился: {when(limit['filled_at'])}")
+    elif state == "expired":
+        lines.append(f"⏳ Ордер не исполнился за {number(limit['ttl'])} ч — позиции не будет")
+    elif state == "cancelled":
+        lines.append("🚫 Ордер снят: пришёл обратный сигнал — позиции не будет")
+    else:
+        lines.append(f"⏳ Ждёт исполнения до {when(limit['until'])} ({number(limit['ttl'])} ч); не исполнится — сигнал пропускается, позиции не будет")
+    return lines
+
+
+def limit_event(item, coin, preset):
+    """Что стало с ордером на вход лимиткой: исполнился (позиция открыта по цене исполнения), не исполнился за срок или снят обратным сигналом."""
+    position, order = item["position"], item["order"]
+    side = position["side"]
+    dot, upper, _ = SIDES[side]
+    limit = position["limit"]
+    if order["state"] == "filled":
+        entry = order["price"]
+        lines = [f"✅ <b>ЛИМИТКА ИСПОЛНЕНА · {upper} {escape(coin)}</b>", title(preset), "",
+                 f"📍 Вход <code>{price(entry)}</code> (ордер {price(limit['level'])})  {when(order['time'])}",
+                 f"⏱ Ждали исполнения: {lasted(order['time'] - position['time'])}",
+                 f"🛑 Стоп: <code>{price(entry * (1 - side * position['stop_pct'] / 100))}</code>  {percent(position['stop_pct'])}"]
+        for i, take in enumerate(position["takes"]):
+            name = "Тейк" if len(position["takes"]) == 1 else f"Тейк {i + 1}"
+            lines.append(f"🎯 {name}: <code>{price(entry * (1 + side * take['pct'] / 100))}</code>  {percent(take['pct'])}")
+        lines.append("Тейки и стоп отсчитываются от цены исполнения.")
+        return "\n".join(lines)
+    head, text = (("⏳", "ЛИМИТКА НЕ ИСПОЛНИЛАСЬ"), f"Ордер <code>{price(limit['level'])}</code> не исполнился за {number(limit['ttl'])} ч — сигнал пропущен, позиции не было.") \
+        if order["state"] == "expired" else (("🚫", "ЛИМИТКА ОТМЕНЕНА"), f"Ордер <code>{price(limit['level'])}</code> снят: пришёл обратный сигнал, позиции не было.")
+    return "\n".join([f"{head[0]} <b>{head[1]} · {upper} {escape(coin)}</b>", title(preset), "", text])
 
 
 # ---------- итоги ----------
@@ -148,8 +194,9 @@ def result(item, coin, preset, stats, example=False):
                   f"Уже зафиксировано: <b>{money(realized, True)}</b>"]
     if item["ambiguous"]:
         lines.append("⚠️ В одной минуте задеты и тейк, и стоп: засчитан худший исход, как в бэктесте.")
-    lines += ["", f"Вход <code>{price(entry_price)}</code> · {when(position['time'])} · "
-                  f"в позиции {lasted(last['time'] - position['time'])}"]
+    opened = position.get("opened") or position["time"]                  # вход лимиткой: позиция открыта не по сигналу, а по исполнению ордера
+    lines += ["", f"Вход <code>{price(entry_price)}</code> · {when(opened)} · "
+                  f"в позиции {lasted(last['time'] - opened)}"]
     if totals(stats):
         lines.append(totals(stats))
     return "\n".join(lines)
@@ -207,6 +254,10 @@ def welcome(own, coin, preset):
             lines.append(f"Фильтр: {escape(side['trend'])}")
         lines.append("Позиций сразу: " + ("без лимита" if side["limit"] is None else f"не больше {side['limit']}"))
     now = about["open"]
+    if about.get("limit"):
+        lim = about["limit"]
+        lines += ["", f"📍 Вход лимитным ордером на {percent(lim['pct'])} от цены сигнала ({LIMIT_MODE[lim['dir']]}), живёт {number(lim['ttl'])} ч; "
+                      "не исполнился — сигнал пропускается. Тейки и стоп — от цены исполнения."]
     lines += ["", f"💼 На сделку {percent(about['share'])} от {'текущего' if about['compound'] else 'начального'} депозита "
                   f"{money(about['deposit'])} · плечо {number(about['leverage'])}x",
               f"🔁 Закрытие по обратному сигналу: {'да' if about['reverse'] else 'нет'}"]
@@ -252,6 +303,48 @@ def auto_opened(t, rec, coin, preset, exchange, ticker, note=""):
     if note:
         lines.append(note)
     return "\n".join(lines)
+
+
+def auto_limit_placed(t, rec, coin, preset, exchange, ticker, note=""):
+    """Лимитный вход поставлен на биржу (или, в симуляции, был бы поставлен): стоп и тейки встанут после исполнения."""
+    side = 1 if t["side"] == "long" else -1
+    dot, upper, _ = SIDES[side]
+    sim = rec.get("dry")
+    mode = "по ходу цены" if rec["mode"] == "breakout" else "на откат"
+    what = "Жду цену" if rec["mode"] == "breakout" else "Лимитка"
+    lines = [auto_head(coin, preset, exchange), "",
+             " · ".join([f"{dot} <b>{upper}</b>", f"вход лимиткой {mode}", *(["симуляция: ордер не отправлялся"] if sim else []), f"<code>{escape(ticker)}</code>"]),
+             f"⏳ {what}: <code>{price(rec['level'])}</code> · объём {money(rec['notional'])} · плечо {number(rec['leverage'])}x · маржа {money(rec['margin'])}",
+             f"Живёт до {when(rec['expires'])}; " + ("войду по рынку, когда цена дойдёт до уровня. " if rec["mode"] == "breakout" else "") + "стоп и тейки встанут после исполнения — от цены исполнения."]
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
+
+
+def auto_limit_filled(t, rec, coin, preset, exchange, ticker, note=""):
+    """Лимитка исполнилась: позиция открыта, стоп и тейки поставлены от цены исполнения."""
+    side = 1 if t["side"] == "long" else -1
+    dot, upper, _ = SIDES[side]
+    lines = [auto_head(coin, preset, exchange), "",
+             " · ".join(["✅ <b>ЛИМИТКА ИСПОЛНЕНА</b>", f"{dot} <b>{upper}</b>", *(["симуляция"] if rec.get("dry") else []), f"<code>{escape(ticker)}</code>"]),
+             f"Вход <code>{price(rec['entry'])}</code> (уровень {price(rec['level'])}) · объём {money(rec['notional'])} · маржа {money(rec['margin'])}"]
+    if rec.get("stop"):
+        lines.append(f"🛑 Стоп: <code>{price(rec['stop'])}</code>")
+    elif t["stop_pct"] >= t["liq_pct"]:
+        lines.append("🛑 Стоп не ставится: ликвидация наступает раньше (как в расчёте)")
+    for i, (level, share) in enumerate(rec.get("takes") or [], 1):
+        lines.append(f"🎯 Тейк{'' if len(rec['takes']) == 1 else f' {i}'}: <code>{price(level)}</code> · {percent(share)} позиции")
+    if t["breakeven"]:
+        lines.append("↪️ После тейка 1 стоп переедет в безубыток")
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
+
+
+def auto_limit_dropped(coin, preset, exchange, reason, level=None, sim=False):
+    """Лимитный ордер снят без исполнения (срок, обратный сигнал, выключили автоторговлю): позиции не будет."""
+    at = f" <code>{price(level)}</code>" if level else ""
+    return f"{auto_head(coin, preset, exchange)}\n\n🚫 Лимитный ордер{at} снят{' (симуляция)' if sim else ''}: {escape(reason)}. Позиции нет."
 
 
 def auto_skipped(coin, preset, exchange, reason, failed=False):

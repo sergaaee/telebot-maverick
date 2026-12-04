@@ -86,7 +86,7 @@ export type SignalsApi = ReturnType<typeof useTradfiSignals>;
 
 const money = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmtUsd(Math.abs(v), Math.abs(v) >= 1000 ? 0 : 2)}`;
 
-const STATUS_TEXT: Record<string, string> = { pending: 'ждёт входа', opening: 'входит…', open: 'открыта', closing: 'закрывается', closed: 'закрыта', skipped: 'пропущена', failed: 'вход не удался', unknown: 'проверьте счёт' };
+const STATUS_TEXT: Record<string, string> = { pending: 'ждёт входа', opening: 'входит…', working: 'лимитный ордер ждёт исполнения', open: 'открыта', closing: 'закрывается', closed: 'закрыта', skipped: 'пропущена', failed: 'вход не удался', unknown: 'проверьте счёт' };
 const num = (v: string): number | null => {
   const n = Number(v.replace(',', '.'));
   return v.trim() !== '' && Number.isFinite(n) && n > 0 ? n : null;

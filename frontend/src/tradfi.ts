@@ -35,6 +35,7 @@ export const defaultTrend = (): TradfiParams['trend'] => ({
 
 export const defaultTradfi = (): TradfiParams => ({
   source: null, incomplete: false, signals: defaultSignals(), streakUp: '1', streakDown: '1', streakMode: 'each', maxLong: '1', maxShort: '1', reverse: false,
+  limitPct: '0', limitDir: 'pullback', limitTtl: '4',
   exits: { long: defaultExit(), short: defaultExit() }, trend: defaultTrend(),
 });
 
@@ -95,6 +96,7 @@ export function normalizeTradfi(raw: unknown): TradfiParams {
     streakMode: o.streakMode === 'once' ? 'once' : 'each',
     maxLong: str(o.maxLong, d.maxLong), maxShort: str(o.maxShort, d.maxShort),
     reverse: bool(o.reverse, false),
+    limitPct: str(o.limitPct, d.limitPct), limitDir: o.limitDir === 'breakout' ? 'breakout' : 'pullback', limitTtl: str(o.limitTtl, d.limitTtl),
     exits: { long: normExit(exits.long, null), short: normExit(exits.short, null) },
     trend: { long: normTrend(isObj(o.trend) ? o.trend.long : null, 'long'), short: normTrend(isObj(o.trend) ? o.trend.short : null, 'short') },
   };
@@ -124,6 +126,7 @@ export function presetToParams(preset: Obj & { settings: Obj }, base: Params): {
   const tradfi = normalizeTradfi({
     source: s.source, incomplete: s.incomplete, signals: s.signals, trend: s.trend,
     streakUp: trade.streakUp, streakDown: trade.streakDown, streakMode: trade.streakMode, maxLong: trade.maxLong, maxShort: trade.maxShort, reverse: trade.reverse,
+    limitPct: trade.limitPct, limitDir: trade.limitDir, limitTtl: trade.limitTtl,
     exits: isObj(trade.exits) ? trade.exits : { long: trade, short: trade },
   });
   const params: Params = { ...base, entry_mode: 'tradfi', tradfi };
@@ -156,7 +159,7 @@ export function paramsToPreset(p: Params, name: string): Obj {
     settings: {
       signals: t.signals,
       trade: {
-        fee: String(roundTrip), maxLong: t.maxLong, maxShort: t.maxShort, reverse: t.reverse, weekendNoEntry: p.weekend_no_entry, weekendClose: p.weekend_close,
+        fee: String(roundTrip), maxLong: t.maxLong, maxShort: t.maxShort, reverse: t.reverse, limitPct: t.limitPct, limitDir: t.limitDir, limitTtl: t.limitTtl, weekendNoEntry: p.weekend_no_entry, weekendClose: p.weekend_close,
         deposit: String(p.deposit), share: String(p.trade_pct), leverage: String(p.leverage), compound: p.compound,
         streakUp: t.streakUp, streakDown: t.streakDown, streakMode: t.streakMode, exits: t.exits,
       },
@@ -179,6 +182,8 @@ const parse = (v: string): number | null => {
   return Number.isFinite(n) && n >= 0 && !/_/.test(clean) ? n : NaN;
 };
 export const parseTf = parse;
+export const LIMIT_MAX_PCT = 20;
+export const LIMIT_MAX_TTL_H = 168;
 
 /** Что не так с выходом стороны (или пустая строка). Те же правила, что в tradfi_smart. */
 export function exitProblem(e: TradfiExit): string {
@@ -194,6 +199,16 @@ export function exitProblem(e: TradfiExit): string {
   return '';
 }
 
+/** Что не так с входом лимиткой (или пустая строка). Те же границы, что у бэкенда. */
+export function limitProblem(t: Pick<TradfiParams, 'limitPct' | 'limitTtl'>): string {
+  const pct = parse(t.limitPct);
+  if (pct == null || pct === 0) return '';                       // 0 или пусто — вход по рынку, остальные поля не важны
+  if (Number.isNaN(pct) || !(pct > 0 && pct <= LIMIT_MAX_PCT)) return `Вход лимиткой: движение цены от 0 до ${LIMIT_MAX_PCT} %.`;
+  const ttl = parse(t.limitTtl);
+  if (ttl != null && (Number.isNaN(ttl) || !(ttl > 0 && ttl <= LIMIT_MAX_TTL_H))) return `Вход лимиткой: срок ордера — от 0 до ${LIMIT_MAX_TTL_H} часов.`;
+  return '';
+}
+
 /** Что мешает запуску в режиме TradFi (пустая строка — можно считать). */
 export function tradfiProblem(p: Params, instrument: TradfiInstrument | undefined): string {
   const t = p.tradfi;
@@ -206,6 +221,8 @@ export function tradfiProblem(p: Params, instrument: TradfiInstrument | undefine
   };
   const bad = side('Лонг', t.exits.long) || side('Шорт', t.exits.short);
   if (bad) return bad;
+  const lim = limitProblem(t);
+  if (lim) return lim;
   if (!(p.deposit > 0)) return 'Депозит должен быть больше нуля';
   if (!(p.trade_pct > 0 && p.trade_pct <= 100)) return 'Доля депозита на сделку — от 0 до 100 %';
   if (!(p.leverage >= 1)) return 'Плечо не меньше 1×';

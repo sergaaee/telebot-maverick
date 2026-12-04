@@ -61,6 +61,9 @@ class TradfiParams(BaseModel):
     maxLong: Num = Field("1", description="сколько лонгов можно держать одновременно; пусто — без ограничения")
     maxShort: Num = Field("1", description="сколько шортов можно держать одновременно; пусто — без ограничения")
     reverse: bool = Field(False, description="закрывать позицию по обратному сигналу")
+    limitPct: Num = Field("0", description="вход лимитным ордером вместо рынка: на сколько % от цены сигнала (закрытия минуты сигнала) ставится ордер; 0 или пусто — по рынку")
+    limitDir: Literal["pullback", "breakout"] = Field("pullback", description="pullback — на откат (лонг ниже цены сигнала, шорт выше); breakout — по ходу цены (лонг выше, шорт ниже)")
+    limitTtl: Num = Field("4", description="сколько часов ордер ждёт исполнения; не исполнился — сигнал пропускается")
     exits: TradfiExits = Field(default_factory=TradfiExits, description="тейки, стоп и безубыток отдельно для лонга и шорта")
     trend: TradfiTrend = Field(default_factory=TradfiTrend, description="фильтр тренда отдельно для лонга и шорта: цена выше (ниже) выбранных EMA на выбранных таймфреймах")
 

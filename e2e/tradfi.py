@@ -283,6 +283,43 @@ def scenario(pg, base, db_path, errors):
     check("плечо выше максимума инструмента блокирует запуск", pg.get_by_role("button", name="Исправьте настройки").is_disabled())
     field(pg, "Плечо").locator("input").fill("5")
 
+    # --- вход лимиткой: настройка в конфиге, результаты пересчитываются, 0 возвращает вход по рынку
+    pg.get_by_role("button", name="Запустить").click()                      # настройки выше менялись без запуска: сначала расчёт «по рынку» с текущими настройками
+    pg.wait_for_timeout(3500)
+    market_total = stat_total(pg)
+    market_trades = pg.locator("table.trades tbody tr").count()
+    check("вход по умолчанию — по рынку: лимитка выключена, итогов по лимитке нет", pg.locator("[data-testid=tf-limit-pct]").input_value() == "0" and pg.locator("[data-testid=tf-limit-dir]").is_disabled()
+          and pg.locator("[data-testid=tf-limit-info]").count() == 0)
+    pg.locator("[data-testid=tf-limit-pct]").fill("0.3")
+    check("лимитка включена: направление доступно", not pg.locator("[data-testid=tf-limit-dir]").is_disabled() and pg.locator("[data-testid=tf-limit-dir]").input_value() == "pullback" and pg.locator("[data-testid=tf-limit-ttl]").input_value() == "4")
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_selector("[data-testid=tf-limit-info]", timeout=30000)
+    pg.wait_for_timeout(1500)
+    info_limit = pg.locator("[data-testid=tf-limit-info]").inner_text()
+    limit_total = stat_total(pg)
+    check("лимитка пересчитала результат: итоги по ордерам видны, итог и таблица изменились", "лимиткой открыто" in info_limit and (limit_total != market_total or pg.locator("table.trades tbody tr").count() != market_trades), f"{market_total} -> {limit_total}; {info_limit}")
+    check("в таблице у сделок, открытых лимиткой, цена входа помечена ⏱ (в подсказке — уровень ордера и сколько ждал)", pg.locator("table.trades tbody td", has_text="⏱").count() > 0 and (pg.locator("table.trades tbody td", has_text="⏱").first.get_attribute("title") or "").startswith("лимитка на откат"), pg.locator("table.trades tbody").inner_text()[:200])
+    pg.locator("[data-testid=tf-limit-dir]").select_option("breakout")
+    pg.locator("[data-testid=tf-limit-ttl]").fill("2")
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_timeout(3500)
+    check("«по ходу цены» и срок 2 ч считаются без ошибок", pg.locator("[data-testid=tf-limit-info]").count() == 1 and pg.locator("[data-testid=tf-limit-problem]").count() == 0)
+    pg.locator("[data-testid=tf-limit-pct]").fill("30")
+    check("слишком большое движение (30 % при максимуме 20) подсвечено и блокирует запуск", pg.locator("[data-testid=tf-limit-problem]").inner_text().startswith("Вход лимиткой") and pg.get_by_role("button", name="Исправьте настройки").is_disabled())
+    pg.locator("[data-testid=tf-limit-pct]").fill("0.3")
+    pg.locator("[data-testid=tf-limit-ttl]").fill("200")
+    check("срок больше 168 ч блокирует запуск", "срок" in pg.locator("[data-testid=tf-limit-problem]").inner_text() and pg.get_by_role("button", name="Исправьте настройки").is_disabled())
+    pg.locator("[data-testid=tf-limit-ttl]").fill("4")
+    pg.locator("[data-testid=tf-limit-dir]").select_option("pullback")
+    with pg.expect_download() as dl_limit:
+        pg.get_by_role("button", name="⬇ Набор tradfi_smart").click()
+    st_limit = json.loads(Path(dl_limit.value.path()).read_text(encoding="utf-8"))["settings"]["trade"]
+    check("выгруженный набор несёт настройки лимитки", st_limit["limitPct"] == "0.3" and st_limit["limitDir"] == "pullback" and st_limit["limitTtl"] == "4", json.dumps(st_limit)[:200])
+    pg.locator("[data-testid=tf-limit-pct]").fill("0")
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_timeout(3500)
+    check("0 % возвращает вход по рынку: итог прежний, лимитных итогов нет", stat_total(pg) == market_total and pg.locator("[data-testid=tf-limit-info]").count() == 0 and pg.locator("table.trades tbody tr").count() == market_trades, f"{stat_total(pg)} vs {market_total}")
+
     # --- библиотека наборов на сервере: список текущего инструмента, итог из набора, применение одним нажатием
     sel = pg.locator("[data-testid=tf-preset-select]")
     opts = sel.locator("option").all_inner_texts()

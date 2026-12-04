@@ -30,7 +30,8 @@ SOURCE_LABELS = {"snapshot": "снимок стакана раз в 30 мину�
 REASON = {"take": "TP", "stop": "SL", "breakeven": "BE", "liquidation": "LIQ", "reverse": "REV", "weekend": "WKND"}
 LABEL = {"stop": "SL", "breakeven": "BE", "liquidation": "LIQ", "reverse": "REV", "weekend": "WKND", "open": "OPEN"}
 SKIP_TEXT = {"busy": "позиция этой стороны уже открыта (лимит позиций)", "funds": "не хватает свободной маржи",
-             "weekend": "выходные", "no_candle": "нет минутной свечи в момент сигнала"}
+             "weekend": "выходные", "no_candle": "нет минутной свечи в момент сигнала",
+             "cancel": "лимитка отменена: пришёл обратный сигнал", "pending": "лимитка ждёт исполнения"}      # «лимитка не исполнилась за N ч» — со сроком, см. run_tradfi
 SIGNALS_LIMIT = 5000
 
 
@@ -48,7 +49,7 @@ def saved_settings(eff, source):
     """Набор настроек для движка: общие поля Maverick (депозит, доля, плечо, сложный процент, выходные) + поля tradfi (вид набора tradfi_smart)."""
     tf = eff.get("tradfi")
     tf = tf if isinstance(tf, dict) else (TradfiParams(signals=E.DEFAULT_SIGNALS).model_dump() if tf is None else dict(tf))
-    trade = {k: tf[k] for k in ("streakUp", "streakDown", "streakMode", "maxLong", "maxShort", "reverse") if k in tf}
+    trade = {k: tf[k] for k in ("streakUp", "streakDown", "streakMode", "maxLong", "maxShort", "reverse", "limitPct", "limitDir", "limitTtl") if k in tf}
     trade["exits"] = {side: dict(tf["exits"][side]) for side in E.SIDE_SIGN} if tf.get("exits") else {}
     trade.update(deposit=str(eff["deposit"]), share=str(eff["trade_pct"]), leverage=str(eff["leverage"]), compound=bool(eff.get("compound", True)),
                  weekendNoEntry=bool(eff.get("weekend_no_entry")), weekendClose=bool(eff.get("weekend_close")), fee="0")
@@ -129,6 +130,9 @@ def run_tradfi(store, eff, now_ms=None):
     params = comp.params
     deposit = params["deposit"]
     engine_trades, engine_skipped = comp.rows["total"]
+    engine_trades = sorted(engine_trades, key=lambda t_: (t_.open_index, t_.entry_index))       # вход лимиткой исполняется позже сигнала: по времени открытия
+    limit = params.get("limit")
+    skip_text = {**SKIP_TEXT, "limit": f"лимитка не исполнилась за {E.fmt(limit['ttl'])} ч"} if limit else SKIP_TEXT
     last = len(m) - 1
     last_close = m.c[last]
     by_time = {s.time: (s, res) for s, res in comp.found}
@@ -157,7 +161,7 @@ def run_tradfi(store, eff, now_ms=None):
         else:
             reason = REASON[tr.fills[-1].reason]
         total_share = sum(f["share"] for f in fills) or 1.0
-        entry_ts = m.end[tr.entry_index] * 1000
+        entry_ts = (m.end[tr.entry_index] if tr.fill_index is None else m.start[tr.fill_index]) * 1000       # лимитка исполнилась внутри свечи fill_index
         signal_time = comp.time_of.get((tr.entry_index, d))
         exit_cfg = params["exits"][d]
         out = {
@@ -172,6 +176,8 @@ def run_tradfi(store, eff, now_ms=None):
         }
         if tr.ambiguous:
             out["ambiguous"] = True
+        if tr.fill_index is not None:                 # как у лимитных входов крипто-бэктеста: таблица сделок показывает путь «сигнал → уровень → время ожидания»
+            out["limit"] = {"level": tr.entry, "ref": tr.ref, "dir": limit["dir"], "wait_h": (m.start[tr.fill_index] - m.end[tr.entry_index]) / 3600}
         if tr.liquidation is not None:
             out["liquidation"] = tr.liquidation
         if signal_time in by_time:
@@ -190,7 +196,7 @@ def run_tradfi(store, eff, now_ms=None):
     for side_, index, reason in engine_skipped:
         ts = comp.time_of.get((index, side_))
         if ts is not None:
-            skipped_by[(ts, side_)] = SKIP_TEXT[reason]
+            skipped_by[(ts, side_)] = skip_text[reason]
     taken = {(t_["signal_ts"] // 1000, 1 if t_["side"] == "long" else -1) for t_ in trades}
     confirmed, blocked = [], set()                       # [(время снимка, сторона)]
     arrows_n = {"up": 0, "down": 0}
@@ -227,6 +233,9 @@ def run_tradfi(store, eff, now_ms=None):
             skipped_reasons[r] = skipped_reasons.get(r, 0) + 1
     if comp.missing:
         skipped_reasons[SKIP_TEXT["no_candle"]] = comp.missing
+    limit_counts = {"filled": sum(1 for t_ in engine_trades if t_.fill_index is not None),
+                    "unfilled": sum(1 for s_ in engine_skipped if s_[2] == "limit"), "cancelled": sum(1 for s_ in engine_skipped if s_[2] == "cancel"),
+                    "pending": sum(1 for s_ in engine_skipped if s_[2] == "pending")}
 
     # ---- «ждёт»: стрелка есть, а входа нет — фильтр тренда или ещё не набрана серия отчётов подряд ----
     pend_items = {}
@@ -292,7 +301,14 @@ def run_tradfi(store, eff, now_ms=None):
         warnings.append(f"{comp.missing} входов без минутной свечи (не дальше 5 минут до снимка стакана) пропущены")
     ambiguous = sum(1 for t_ in trades if t_.get("ambiguous"))
     if ambiguous:
-        warnings.append(f"{ambiguous} сделок: в одной минуте были и стоп, и тейк (или безубыток) — порядок цен неизвестен, засчитан худший исход")
+        warnings.append(f"{ambiguous} сделок: в одной минуте были и стоп, и тейк (или безубыток) — порядок цен неизвестен, засчитан худший исход"
+                        + (" (при входе лимиткой по ходу цены — и стоп в минуте исполнения: он мог сработать раньше входа)" if limit and limit["dir"] == "breakout" else ""))
+    if limit:
+        parts = [f"{limit_counts['filled']} сделок открыты лимиткой"]
+        parts += [f"{n} сигналов пропущены: {text}" for n, text in ((limit_counts["unfilled"], skip_text["limit"]), (limit_counts["cancelled"], SKIP_TEXT["cancel"])) if n]
+        if limit_counts["pending"]:
+            parts.append(f"{limit_counts['pending']} ордеров ещё ждут исполнения (данные кончились)")
+        warnings.append("Вход лимиткой: " + "; ".join(parts) + ". В минуте исполнения тейки не засчитываются (порядок цен внутри минуты неизвестен), стоп — засчитывается")
     unknown = sum(1 for _, res in comp.found if res["unknown"])
     if unknown and not comp.settings["incomplete"]:
         warnings.append(f"{unknown} снимков стакана не проверены: данные на нужных глубинах ненадёжны (опция «Неполные данные» их учитывает)")
@@ -346,6 +362,7 @@ def run_tradfi(store, eff, now_ms=None):
             "arrows": {"up": arrows_n["up"], "down": arrows_n["down"], "entries": entries_n, "blocked": blocked_n, "unknown": unknown},
             "book": {"snapshots": len(book), "in_range": len(snaps), "first_ts": snaps[0].time * 1000, "last_ts": last_time * 1000},
             "missing": comp.missing, "ambiguous": ambiguous,
+            "limit": {**limit, **limit_counts} if limit else None,
             "total": summary,
             "liquidation": {"long": E.liquidation_move(1, lev, params["maintenance"]), "short": E.liquidation_move(-1, lev, params["maintenance"])},
             "data": {"version": t.version(instrument), "status": status},

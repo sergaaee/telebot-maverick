@@ -4,7 +4,8 @@
   * «стрелка» — снимок стакана, на котором выполнено хотя бы одно правило сигнала цвета up (лонг) или down (шорт);
     условия внутри правила связаны «и», правила — «или»; фильтр тренда и серия «отчётов подряд» (streakUp / streakDown, режимы each / once)
     решают, даёт ли стрелка вход;
-  * вход — по закрытию минутной свечи, которая закрылась в момент снимка (не дальше MAX_ENTRY_LAG секунд до него);
+  * вход — по закрытию минутной свечи, которая закрылась в момент снимка (не дальше MAX_ENTRY_LAG секунд до него); либо (необязательно, в tradfi_smart
+    этого нет) лимитным ордером на limitPct % от цены сигнала — на откат или по ходу цены, живёт limitTtl часов (см. simulate);
   * выход: до трёх тейков с долями, стоп, перенос стопа в безубыток после первого тейка, ликвидация изолированной маржи,
     закрытие по обратному сигналу и перед выходными. Внутри свечи стоп проверяется раньше тейков, неясный порядок — худший исход;
   * все сделки идут с одного депозита (доля от депозита или от текущего счёта при сложном проценте), лимиты позиций по сторонам.
@@ -43,6 +44,7 @@ DEFAULT_TRADE = {
     "fee": "0", "maxLong": "1", "maxShort": "1", "reverse": False, "weekendNoEntry": False, "weekendClose": False,
     "deposit": "10000", "share": "10", "leverage": "1", "compound": False,
     "streakUp": "1", "streakDown": "1", "streakMode": "each",
+    "limitPct": "0", "limitDir": "pullback", "limitTtl": "4",       # вход лимиткой: 0 % — по рынку (как в tradfi_smart)
 }
 # фильтр тренда: пока не отмечены и период, и таймфрейм, он не действует
 DEFAULT_TREND = {
@@ -60,6 +62,10 @@ OPERATORS = {
     "<=": ("≤", lambda v, t: v <= t),
 }
 EMPTY_TRADE = {"fee": 0.0, "maxLong": INF, "maxShort": INF}     # что значит пустое поле
+LIMIT_DIRS = ("pullback", "breakout")
+LIMIT_MAX_PCT = 20.0
+LIMIT_MAX_TTL_H = 168.0
+LIMIT_REASONS = ("limit", "cancel", "pending")      # причины пропуска, связанные с лимитным входом (см. simulate)
 
 
 def fmt(value):
@@ -374,12 +380,30 @@ def parse_trade(trade, rules):
     return out
 
 
-def simulation_params(trade, values, exits, max_leverage):
-    """Параметры для simulate из полей сделки: values — parse_trade, exits {long, short} — value из parse_exit. None, если что-то заполнено неверно."""
+def parse_limit(trade):
+    """Вход лимиткой из полей сделки: (limit, problem). limit — {pct, dir, ttl} (ttl в часах) или None, если вход по рынку; problem — что заполнено неверно."""
+    pct = parse_value(trade.get("limitPct"))
+    if pct is None or pct == 0:
+        return None, ""
+    direction = trade.get("limitDir") or "pullback"
+    ttl = parse_value(trade.get("limitTtl"))
+    if ttl is None:
+        ttl = float(DEFAULT_TRADE["limitTtl"])
+    if math.isnan(pct) or not 0 < pct <= LIMIT_MAX_PCT:
+        return None, f"Вход лимиткой: движение цены от 0 до {fmt(LIMIT_MAX_PCT)} %."
+    if direction not in LIMIT_DIRS:
+        return None, "Вход лимиткой: направление — на откат или по ходу цены."
+    if math.isnan(ttl) or not 0 < ttl <= LIMIT_MAX_TTL_H:
+        return None, f"Вход лимиткой: срок ордера — от 0 до {fmt(LIMIT_MAX_TTL_H)} часов."
+    return {"pct": pct, "dir": direction, "ttl": ttl}, ""
+
+
+def simulation_params(trade, values, exits, max_leverage, limit=None):
+    """Параметры для simulate из полей сделки: values — parse_trade, exits {long, short} — value из parse_exit, limit — parse_limit. None, если что-то заполнено неверно."""
     if any(v is None for v in exits.values()) or any(v is None for v in values.values()):
         return None
     return {
-        **values,
+        **values, "limit": limit,
         "exits": {SIDE_SIGN[side]: exit_ for side, exit_ in exits.items()},
         "limits": {1: values["maxLong"], -1: values["maxShort"]},
         "reverse": bool(trade.get("reverse")), "compound": bool(trade.get("compound")), "maintenance": maintenance_for(max_leverage),
@@ -429,14 +453,27 @@ class Fill:
 
 
 class Trade:
+    """Сделка. entry_index — свеча сигнала (вход по рынку — по её закрытию). При входе лимиткой позиция открывается позже, внутри свечи fill_index,
+    по цене entry (limit_level — уровень ордера, ref — цена сигнала, от которой он отсчитан); у входа по рынку fill_index равен None."""
     __slots__ = ("side", "entry_index", "entry", "takes", "stop", "liquidation", "fills", "exit_index", "ambiguous",
-                 "margin", "size", "locked", "settled", "pnl", "cash")
+                 "margin", "size", "locked", "settled", "pnl", "cash", "fill_index", "limit_level", "ref")
 
     def __init__(self, side, entry_index, entry, takes, stop, liquidation, fills, exit_index, ambiguous):
         self.side, self.entry_index, self.entry, self.takes, self.stop = side, entry_index, entry, takes, stop
         self.liquidation, self.fills, self.exit_index, self.ambiguous = liquidation, fills, exit_index, ambiguous
         self.margin = self.size = self.locked = self.pnl = self.cash = None     # cash — счёт (закрытые результаты) на момент входа
         self.settled = 0
+        self.fill_index = self.limit_level = self.ref = None
+
+    @property
+    def open_index(self):
+        """Свеча, на которой позиция открыта: у входа по рынку — свеча сигнала (вход по её закрытию), у лимитки — свеча исполнения."""
+        return self.entry_index if self.fill_index is None else self.fill_index
+
+    @property
+    def first_float(self):
+        """Первая свеча, на закрытии которой позиция уже переоценивается."""
+        return self.entry_index + 1 if self.fill_index is None else self.fill_index
 
 
 def fill_pnl(trade, fill, fee):
@@ -451,15 +488,18 @@ def weekend_close_index(end, index):
     return first_ending_at(end, next_weekend_start(end[index]))
 
 
-def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, breakeven=False, close_at=INF, weekend_at=INF):
+def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, breakeven=False, close_at=INF, weekend_at=INF, fill=None):
     """Сделка side (+1 лонг, -1 шорт), открытая по закрытию свечи entry_index.
 
     targets — тейки по возрастанию [{pct, share}] (сумма share равна 1); breakeven: после первого тейка стоп переносится на цену входа;
     close_at / weekend_at — свеча разворотного сигнала / закрытия перед выходными: что не закрылось раньше, закрывается по её закрытию.
     Если порядок цен внутри свечи неизвестен, засчитывается неблагоприятный исход (ambiguous).
+    fill — (свеча, цена, неясно) исполнения лимитного ордера, поставленного по сигналу на свече entry_index: позиция открывается внутри свечи
+    fill[0] по цене fill[1] (уровни считаются от неё). В свече исполнения тейки не засчитываются (порядок цен внутри минуты неизвестен),
+    а стоп проверяется; неясно — стоп там мог сработать раньше исполнения (вход по ходу цены), тогда засчитывается стоп и ambiguous.
     """
     opens, highs, lows, closes = m.o, m.h, m.l, m.c
-    entry = closes[entry_index]
+    entry = closes[entry_index] if fill is None else fill[1]
 
     def level(pct):                  # уровень на pct % против позиции
         return entry * (1 - (side * pct) / 100)
@@ -488,11 +528,21 @@ def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, brea
         fills.append(Fill(index, price, state["remaining"], reason))
         state["remaining"] = 0
 
-    i = entry_index + 1
+    i = entry_index + 1 if fill is None else fill[0]
     total = len(closes)
     while i < total and state["remaining"] > 0:
         open_, high, low, close = opens[i], highs[i], lows[i], closes[i]
         worst, best = (low, high) if side > 0 else (high, low)
+        if fill is not None and i == fill[0]:           # свеча исполнения лимитки: только стоп (тейки здесь не считаются) и закрытие по сигналу
+            if _reached(worst, state["protection"], -side):
+                ambiguous = ambiguous or bool(fill[2])
+                close_rest(i, state["protection"])
+                break
+            if i == last_at:
+                fills.append(Fill(i, close, state["remaining"], "weekend" if i == weekend_at else "reverse"))
+                state["remaining"] = 0
+            i += 1
+            continue
         # разрыв: свеча открылась уже за уровнем, исполнение по цене открытия
         if _reached(open_, state["protection"], -side):
             close_rest(i, open_)
@@ -523,7 +573,84 @@ def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, brea
             state["remaining"] = 0
         i += 1
     exit_index = INF if state["remaining"] > 0 else fills[-1].index
-    return Trade(side, entry_index, entry, takes, level(stop_pct), liquidation, fills, exit_index, ambiguous)
+    trade = Trade(side, entry_index, entry, takes, level(stop_pct), liquidation, fills, exit_index, ambiguous)
+    if fill is not None:
+        trade.fill_index = fill[0]
+    return trade
+
+
+def limit_level(ref, side, limit):
+    """Уровень лимитного ордера на вход от цены сигнала ref: на откат — лонг ниже, шорт выше; по ходу цены — наоборот (стоп-вход)."""
+    shift = side * limit["pct"] / 100
+    return ref * (1 - shift) if limit["dir"] == "pullback" else ref * (1 + shift)
+
+
+def limit_fill(m, index, side, limit, last):
+    """Исполнение лимитки по сигналу на свече index: (свеча, цена, неясно) или None, если свечи index+1 … last её не исполнили.
+
+    Ордер ставится в момент закрытия свечи сигнала от её цены закрытия. На откат он исполняется, когда цена дошла до уровня (по уровню, а если
+    свеча открылась за ним — по цене открытия, это лучше уровня); по ходу цены — наоборот: стоп-вход, при гэпе по открытию. неясно — вход по ходу
+    цены: минимум (максимум) свечи мог быть раньше исполнения, тогда стоп в этой же свече сработал бы до входа.
+    """
+    level = limit_level(m.c[index], side, limit)
+    pullback = limit["dir"] == "pullback"
+    for j in range(index + 1, last + 1):
+        open_, high, low = m.o[j], m.h[j], m.l[j]
+        if pullback:
+            if (low <= level) if side > 0 else (high >= level):
+                return j, (min(level, open_) if side > 0 else max(level, open_)), False
+        elif (high >= level) if side > 0 else (low <= level):
+            return j, (max(level, open_) if side > 0 else min(level, open_)), True
+    return None
+
+
+def limit_deadline(entry_end, limit, weekend):
+    """Момент (секунды Unix), когда ордер по сигналу, закрывшему свечу в entry_end, снимается: срок жизни limit.ttl часов, но не дальше начала выходных,
+    если сделки в них не открываются или закрываются (ордер, пережив пятницу, исполнился бы уже без присмотра)."""
+    deadline = entry_end + limit["ttl"] * 3600
+    if weekend and (weekend.get("noEntry") or weekend.get("close")):
+        deadline = min(deadline, next_weekend_start(entry_end))
+    return deadline
+
+
+def limit_order(m, index, side, limit, cancel_at, weekend):
+    """Судьба лимитного ордера по сигналу на свече index: (исполнение | None, причина, до какой свечи ордер ещё стоит).
+
+    Ордер живёт limit.ttl часов (limit_deadline), но не дольше обратного сигнала cancel_at (свеча; его исполнение до этой свечи включительно).
+    Причина (если не исполнен): limit — не исполнился за срок, cancel — отменён обратным сигналом, pending — данные кончились раньше срока,
+    ордер ещё может исполниться. Ордер, который не исполнится, занимает место до свечи until (INF — бессрочно).
+    """
+    end = m.end
+    deadline = limit_deadline(end[index], limit, weekend)
+    wall = deadline != end[index] + limit["ttl"] * 3600                         # срок обрезан выходными: в свечах, закрывшихся в момент начала выходных, ордера уже нет
+    last_ttl = (bisect_left(end, deadline) if wall else bisect_right(end, deadline)) - 1
+    until = bisect_left(end, deadline)                                            # с этой свечи срок ордера вышел
+    last = min(last_ttl, cancel_at)
+    found = limit_fill(m, index, side, limit, min(last, len(end) - 1))
+    if found:
+        return found, None, None
+    if cancel_at <= last_ttl:
+        return None, "cancel", cancel_at
+    if end[-1] < deadline:
+        return None, "pending", INF
+    return None, "limit", until
+
+
+def planned_trade(side, index, entry, targets, stop_pct, liquidation_pct):
+    """Сделка-план для ордера, который ещё не исполнен: уровни тейков, стопа и ликвидации от цены ордера entry, исполнений нет."""
+    def level(pct):
+        return entry * (1 - (side * pct) / 100)
+    liquidation = level(liquidation_pct) if math.isfinite(liquidation_pct) else None
+    return Trade(side, index, entry, [level(-t["pct"]) for t in targets], level(stop_pct), liquidation, [], INF, False)
+
+
+class Skipped(list):
+    """Пропуски simulate [(сторона, свеча сигнала, причина)]. orders — ордера на вход лимиткой, которые не исполнились (limit, cancel) или ещё ждут исполнения (pending):
+    {(свеча сигнала, сторона): сделка-план с маржой и размером}."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.orders = {}
 
 
 def simulate(m, entries, params):
@@ -534,34 +661,41 @@ def simulate(m, entries, params):
     одной стороны может быть открыто сразу (INF — сколько угодно): пока лимит занят, новые сигналы этой стороны пропускаются.
     exits {1: выход, -1: выход} — тейки, стоп и безубыток каждой стороны. params.reversals (из reversal_minutes): позиция закрывается и на
     первом следующем обратном сигнале, даже если сделка по нему в этом расчёте не открывается. params.weekend {noEntry, close}: не открывать
-    сделки в выходные; закрывать позиции перед ними. Возвращает (trades, skipped [(side, entry_index, reason: weekend|busy|funds)]).
+    сделки в выходные; закрывать позиции перед ними. Возвращает (trades, skipped [(side, entry_index, reason: weekend|busy|funds|limit|cancel|pending)]).
+
+    params.limit {pct, dir, ttl} (None — по рынку): вход не по закрытию свечи сигнала, а лимитным ордером от этой цены (см. limit_order). Пока ордер
+    стоит, он занимает место в лимите позиций стороны и резервирует маржу. Не исполнился за срок — limit, снят обратным сигналом (при reverse) — cancel,
+    ещё ждёт исполнения, а данные кончились — pending (в итогах это не пропуск). Исполненный ордер — обычная сделка с входом внутри свечи fill_index.
     """
     exits, fee, deposit, share = params["exits"], params["fee"], params["deposit"], params["share"]
     leverage, compound, maintenance = params["leverage"], params["compound"], params["maintenance"]
     limits = params["limits"]
+    limit = params.get("limit")
     reversals = params.get("reversals")
     weekend = params.get("weekend") or {}
     end = m.end
-    trades, skipped = [], []
+    trades, skipped = [], Skipped()
     cash = deposit                      # депозит с учётом закрытых сделок
     open_trades = []
+    waiting = []                        # ордера, которые не исполнятся, но ещё стоят: (сторона, маржа, свеча, с которой они сняты)
     for index, side in entries:
         alive = []
         for trade in open_trades:
             while trade.settled < len(trade.fills) and trade.fills[trade.settled].index <= index:
-                fill = trade.fills[trade.settled]
-                cash += fill.pnl
-                trade.locked -= trade.margin * fill.share
+                done = trade.fills[trade.settled]
+                cash += done.pnl
+                trade.locked -= trade.margin * done.share
                 trade.settled += 1
             if trade.exit_index > index:
                 alive.append(trade)
         open_trades = alive
-        locked = _total(trade.locked for trade in open_trades)
+        waiting = [w for w in waiting if w[3] > index]
+        locked = _total(trade.locked for trade in open_trades) + _total(w[1] for w in waiting)
         # без сложного процента маржа от начального депозита, но не больше того, что на счёте осталось
         margin = min(((cash if compound else deposit) * share) / 100, cash)
         if weekend.get("noEntry") and is_weekend(end[index]):
             reason = "weekend"
-        elif sum(1 for trade in open_trades if trade.side == side) >= limits[side]:
+        elif sum(1 for trade in open_trades if trade.side == side) + sum(1 for w in waiting if w[0] == side) >= limits[side]:
             reason = "busy"
         elif not (margin >= 0.01) or margin > cash - locked + 1e-9:
             reason = "funds"
@@ -572,14 +706,27 @@ def simulate(m, entries, params):
             continue
         exit_ = exits[side]
         close_at = _first_after(reversals[side], index) if reversals else INF
-        weekend_at = weekend_close_index(end, index) if weekend.get("close") else INF
+        fill = None
+        if limit:
+            fill, why, until = limit_order(m, index, side, limit, close_at, weekend)
+            if fill is None:
+                skipped.append((side, index, why))
+                waiting.append((side, margin, index, until))
+                plan = planned_trade(side, index, limit_level(m.c[index], side, limit), exit_["takes"], exit_["stop"], liquidation_move(side, leverage, maintenance))
+                plan.ref, plan.limit_level, plan.margin, plan.size, plan.locked, plan.cash = m.c[index], plan.entry, margin, margin * leverage, margin, cash
+                skipped.orders[(index, side)] = plan
+                continue
+        at = index if fill is None else fill[0]
+        weekend_at = weekend_close_index(end, at) if weekend.get("close") else INF
         trade = run_trade(m, index, side, exit_["takes"], exit_["stop"], liquidation_move(side, leverage, maintenance),
-                          exit_["breakeven"], close_at, weekend_at)
+                          exit_["breakeven"], close_at, weekend_at, fill)
+        if fill is not None:
+            trade.ref, trade.limit_level = m.c[index], limit_level(m.c[index], side, limit)
         trade.margin, trade.size, trade.locked, trade.cash = margin, margin * leverage, margin, cash
-        for fill in trade.fills:
-            fill.pnl = fill_pnl(trade, fill, fee)
+        for fill_ in trade.fills:
+            fill_.pnl = fill_pnl(trade, fill_, fee)
         # итог сделки известен, только когда позиция закрыта целиком
-        trade.pnl = None if trade.exit_index == INF else _total(fill.pnl for fill in trade.fills)
+        trade.pnl = None if trade.exit_index == INF else _total(f.pnl for f in trade.fills)
         trades.append(trade)
         open_trades.append(trade)
     return trades, skipped
@@ -604,7 +751,7 @@ def equity_curve(m, trades, start, deposit):
         remaining = 1.0
         done = 0
         fills = trade.fills
-        for i in range(trade.entry_index + 1, last + 1):
+        for i in range(trade.first_float, last + 1):
             while done < len(fills) and fills[done].index == i:
                 realized += fills[done].pnl
                 remaining -= fills[done].share
@@ -677,7 +824,7 @@ def summarize(m, result, start, params, equity=None):
         "trades": len(closed),
         "winRate": len(wins) / len(closed) * 100 if closed else None,
         "open": len(trades) - len(closed),
-        "skipped": len(skipped),
+        "skipped": sum(1 for s in skipped if s[2] != "pending"),         # ордер, который ещё ждёт исполнения, — не пропуск
         "noFunds": sum(1 for s in skipped if s[2] == "funds"),
         "weekendSkipped": sum(1 for s in skipped if s[2] == "weekend"),
         "liquidations": sum(1 for t in closed if any(f.reason == "liquidation" for f in t.fills)),
@@ -729,7 +876,10 @@ def compute(saved, snapshots, depths, trend_meta, m, max_leverage, default_sourc
               "maxLong": "Лимит позиций лонг", "maxShort": "Лимит позиций шорт"}
     out.problems = [f"{labels[name]}: заполнено неверно." for name, value in values.items() if value is None]
     out.problems += [f"{'Лонг' if side == 'long' else 'Шорт'}: {exit_['problem']}" for side, exit_ in exits.items() if exit_["problem"]]
-    out.params = simulation_params(settings["trade"], values, {side: e["value"] for side, e in exits.items()}, max_leverage)
+    limit, limit_problem = parse_limit(settings["trade"])
+    if limit_problem:
+        out.problems.append(limit_problem)
+    out.params = None if limit_problem else simulation_params(settings["trade"], values, {side: e["value"] for side, e in exits.items()}, max_leverage, limit)
     out.scanner = scanner = Scanner(settings, depths, trend_meta, rules)
     if not scanner.active:
         out.problems.append("Нет действующих сигналов: включите сигнал и заполните его условия.")

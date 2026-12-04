@@ -242,24 +242,37 @@ class TradfiNotifier:
                     st["positions"].remove(position)
                 continue
             position["checked"] = minute
+            order = found.get("order")
+            event = None                                  # ордер на вход лимиткой сменил состояние (исполнился, не исполнился за срок, снят обратным сигналом)
+            if order and order["state"] != position.get("order"):
+                position["order"] = order["state"]
+                event = order if order["state"] != "pending" else None
+                if order["state"] == "filled":
+                    position["entry"], position["opened"] = order["price"], order["time"]          # дальше позиция ведётся от цены исполнения
             fresh = found["fills"][position["sent"]:]
-            if not fresh:
+            if not fresh and not event:
                 continue
             position["sent"] = len(found["fills"])
-            news.append({"position": position, "fills": fresh, "all": found["fills"], "closed": found["closed"], "ambiguous": found["ambiguous"]})
+            news.append({"position": position, "fills": fresh, "all": found["fills"], "closed": found["closed"], "ambiguous": found["ambiguous"], **({"order": event} if event else {})})
         for item in news:
             if item["closed"]:
+                st["positions"].remove(item["position"])
+                if (item.get("order") or {}).get("state") in ("expired", "cancelled"):
+                    continue                              # ордер не исполнился: позиции не было, в итоги конфига это не идёт
                 realized = sum(fill["pnl"] for fill in item["all"])
                 st["closed"] += 1
                 st["wins"] += realized > 0
                 st["pnl"] += realized
-                st["positions"].remove(item["position"])
-        news.sort(key=lambda item: item["fills"][-1]["time"])
+        news.sort(key=lambda item: item["fills"][-1]["time"] if item["fills"] else (item.get("order") or {}).get("time") or self.clock())
         coin = self.coin(setup[0])
-        if len(news) > messages.DETAILED:
-            self.queue(st, messages.summary(news, coin, sub["name"], st))
+        for item in news:
+            if item.get("order"):
+                self.queue(st, messages.limit_event(item, coin, sub["name"]), position=item["position"]["id"])
+        with_fills = [item for item in news if item["fills"]]
+        if len(with_fills) > messages.DETAILED:
+            self.queue(st, messages.summary(with_fills, coin, sub["name"], st))
         else:
-            for item in news:
+            for item in with_fills:
                 self.queue(st, messages.result(item, coin, sub["name"], st), position=item["position"]["id"])
         return news
 
@@ -455,13 +468,41 @@ class TradfiNotifier:
         return new
 
     def removal_blocker(self, user, sub_id):
-        """Почему конфиг нельзя убрать без подтверждения: по нему открыты позиции на биржах, и без конфига их некому вести (безубыток, закрытие по развороту и перед выходными)."""
+        """Почему конфиг нельзя убрать без подтверждения: по нему открыты позиции или стоят лимитные входы на биржах, и без конфига их некому вести (безубыток, закрытие по развороту
+        и перед выходными; снятие и защита исполнившегося ордера)."""
         sub = self.sub_of(user, sub_id)
-        live = [(ex, r["status"]) for t in autotrade.AutoTrader.live(sub["state"].get("trades") or []) for ex, r in t["ex"].items() if r["status"] in ("open", "closing", "opening")]
+        live = [(ex, r["status"]) for t in autotrade.AutoTrader.live(sub["state"].get("trades") or []) for ex, r in t["ex"].items() if r["status"] in ("open", "closing", "opening", "working")]
         if not live:
             return None
         names = ", ".join(sorted({EXCHANGE_LABELS.get(ex, ex) for ex, _ in live}))
-        return f"По конфигу открыты позиции на биржах ({names}): без конфига бот перестанет вести их — переносить стоп в безубыток и закрывать по развороту и перед выходными. Стоп и тейки на бирже останутся."
+        orders = any(status == "working" for _, status in live)
+        return (f"По конфигу открыты позиции или стоят лимитные ордера на биржах ({names}): без конфига бот перестанет вести их — переносить стоп в безубыток и закрывать по развороту и перед выходными"
+                + ("; лимитный ордер не будет снят по сроку, а исполнившись, останется без стопа и тейков" if orders else "")
+                + ". Стоп и тейки открытых позиций на бирже останутся.")
+
+    def drop_orders(self, user, sub_id):
+        """Перед удалением конфига: снимает ждущие лимитные входы на биржах (исполнившись без конфига, они остались бы без стопа и тейков). Не снялся — остаётся в списке, о нём сообщат."""
+        sub = self.sub_of(user, sub_id)
+        if self.auto is None:
+            return 0
+        chat = (self.db.get_user(user["id"]) or user).get("telegram_id")
+        coin = self.coin(sub["instrument"])
+        trades = sub["state"].get("trades") or []
+        sent = []
+
+        def say(text):
+            sent.append(text)
+        for t in trades:
+            for ex, rec in t["ex"].items():
+                if rec["status"] == "working":
+                    self.auto.drop_order(sub, t, ex, rec, "конфиг удалён", coin, say)
+        if chat:
+            for text in sent:
+                try:
+                    self.api.send(chat, text)
+                except TelegramError as e:
+                    self.fail("отправка", e)
+        return len(sent)
 
     def tickers_report(self, user, check=False):
         """Таблица тикеров инструментов по биржам; check=True — ещё и спрашивает рынки у подключённых счетов (есть ли контракт, цена, максимум плеча)."""

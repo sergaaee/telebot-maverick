@@ -311,6 +311,8 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
             why = signal_call(tradfi_notifier.removal_blocker, user, sub_id)
             if why:
                 raise HTTPException(409, why)
+        else:
+            signal_call(tradfi_notifier.drop_orders, user, sub_id)           # ждущие лимитные входы снимаются: без конфига их исполнение осталось бы без стопа и тейков
         if not db.remove_tradfi_sub(user["id"], sub_id):
             raise HTTPException(404, "Такого конфига в списке нет")
         return tradfi_notifier.status(user)

@@ -36,6 +36,12 @@ export interface TradfiParams {
   maxLong: string;
   maxShort: string;
   reverse: boolean;
+  /** вход лимитным ордером вместо рынка: на сколько % от цены сигнала; 0 или пусто — по рынку (как в tradfi_smart) */
+  limitPct: string;
+  /** pullback — на откат (лонг ниже цены сигнала, шорт выше); breakout — по ходу цены (лонг выше, шорт ниже) */
+  limitDir: 'pullback' | 'breakout';
+  /** сколько часов ордер ждёт исполнения */
+  limitTtl: string;
   exits: { long: TradfiExit; short: TradfiExit };
   trend: { long: TradfiTrendSide; short: TradfiTrendSide };
 }
@@ -460,6 +466,8 @@ export interface TradfiResult {
   book: { snapshots: number; in_range: number; first_ts: number; last_ts: number };
   missing: number;
   ambiguous: number;
+  /** вход лимиткой: настройки и итоги (null — вход по рынку) */
+  limit: { pct: number; dir: 'pullback' | 'breakout'; ttl: number; filled: number; unfilled: number; cancelled: number; pending: number } | null;
   total: { trades: number; finalEquity: number; totalReturn: number; maxDrawdown: number; sharpe: number | null; profitFactor: number | null; winRate: number | null };
   liquidation: { long: number; short: number };
   data: { version: string; status: TradfiStatus };
