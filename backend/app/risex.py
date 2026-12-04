@@ -34,6 +34,7 @@ ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 KEY_RE = re.compile(r"^(0x)?[0-9a-fA-F]{64}$")
 WAD = Decimal(10) ** 18
 MAX_NONCE_INDEX = 207                   # бит nonce 0…207 включительно (208 и выше биржа отклоняет)
+NONCE_TRIES = 3                         # сколько раз действие отправляется, если биржа отвергает номер подписи
 QUOTE = "USDC"
 SIDE_BUY, SIDE_SELL = 0, 1
 ORDER_MARKET, ORDER_LIMIT = 0, 1
@@ -87,7 +88,16 @@ class RisexError(ExchangeError):
 
     @property
     def nonce_problem(self):
-        return any(x in self.raw for x in ("NonceUsed", "InvalidNonceAnchor", "InvalidNonceIndex"))
+        """Номер подписи занят / устарел / неверен: транзакция откатилась, ничего не исполнено — повторить с другим номером безопасно. Биржа говорит это по-разному:
+        кодом («NonceUsed», «InvalidNonceIndex») или текстом («PlaceOrder reverted: permit nonce already used or stale (anchor=2, index=1, tx=0x…)»)."""
+        low = self.raw.lower()
+        return "nonce" in low and any(x in low for x in ("used", "stale", "invalid", "expired"))
+
+    @property
+    def used_nonce(self):
+        """(якорь, бит) отвергнутого номера, если биржа назвала его в тексте ошибки: «anchor=2, index=1»."""
+        m = re.search(r"anchor\s*[=:]\s*(\d+)\D{1,12}?index\s*[=:]\s*(\d+)", self.raw, re.I)
+        return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def _requests_transport(method, url, headers, params, body, timeout):
@@ -138,25 +148,29 @@ def _mask(addr):
 
 class Nonces:
     """Выдача (якорь, бит) для подписей: состояние берётся с биржи (GET /v1/nonce-state), дальше счётчик ведётся локально; после любой ошибки номера или раз в TTL секунд — заново с биржи
-    (аккаунтом можно торговать и с сайта, он расходует те же номера)."""
+    (аккаунтом можно торговать и с сайта, он расходует те же номера). Назад номер не идёт: ответ биржи про состояние может отставать от только что исполненных действий (после
+    действия номер в ответе ещё прежний) — выданные номера запоминаются (floor), и свежее состояние берётся только если оно впереди."""
     def __init__(self, fetch, ttl=20.0, clock=time.monotonic):
         self.fetch, self.ttl, self.clock = fetch, ttl, clock
-        self.state, self.ts = None, 0.0
+        self.state, self.ts, self.floor = None, 0.0, (0, 0)
         self.lock = threading.Lock()
 
     def take(self):
         with self.lock:
             if self.state is None or self.clock() - self.ts > self.ttl:
-                self.state, self.ts = self.fetch(), self.clock()
+                self.state, self.ts = max(self.fetch(), self.floor), self.clock()
             anchor, idx = self.state
             if idx > MAX_NONCE_INDEX:
                 anchor, idx = anchor + 1, 0
-            self.state = (anchor, idx + 1)
+            self.state = self.floor = (anchor, idx + 1)
             return anchor, idx
 
-    def invalidate(self):
+    def invalidate(self, used=None):
+        """Состояние читается с биржи заново. used — (якорь, бит), который биржа назвала занятым: он и всё до него выдано не будет, даже если биржа ещё отдаёт старое состояние."""
         with self.lock:
             self.state = None
+            if used:
+                self.floor = max(self.floor, (used[0], used[1] + 1))
 
 
 class RisexClient:
@@ -270,15 +284,18 @@ class RisexClient:
         return {"account": self.account, "signer": self.signer, "nonce_anchor": str(anchor), "nonce_bitmap_index": idx, "deadline": deadline, "signature": self._sig_compact(signed)}
 
     def permitted(self, path, action_hash, make_body, what):
-        """Действие с permit: берёт свободный номер подписи; если биржа ответила, что номер занят / неверен (транзакция откатилась, ничего не исполнено), — берёт состояние заново и повторяет один раз."""
-        for attempt in (0, 1):
+        """Действие с permit: берёт свободный номер подписи; если биржа ответила, что номер занят / устарел / неверен (транзакция откатилась, ничего не исполнено), — берёт состояние заново
+        (отвергнутый номер больше не выдаётся) и повторяет: до трёх попыток всего, номер могли занять и с сайта."""
+        for attempt in range(NONCE_TRIES):
             anchor, idx = self.nonces.take()
             try:
                 return self.post(path, make_body(self.permit(action_hash, anchor, idx)), what=what)
             except RisexError as e:
                 if e.nonce_problem:
-                    self.nonces.invalidate()
-                    if attempt == 0:
+                    self.nonces.invalidate(e.used_nonce or (anchor, idx))
+                    trade_log("risex_nonce_retry", "warn", user=self.user_id, what=what, anchor=anchor, index=idx, attempt=attempt + 1, message=e.raw[:200])
+                    if attempt + 1 < NONCE_TRIES:
+                        self._sleep(0.5)                                       # индексатор биржи успевает показать свежее состояние
                         continue
                 raise
             except ExchangeError:
