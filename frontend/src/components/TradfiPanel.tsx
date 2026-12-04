@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { fmtTs } from '../format';
 import { HELP } from '../helpTexts';
-import { BOOK_SOURCE_NAMES, FRAME_NAMES, OPS, TRADFI_FRAMES, TRADFI_PERIODS, defaultTradfi, exitProblem, liquidationMove, parseTf } from '../tradfi';
+import { BOOK_SOURCE_NAMES, FRAME_NAMES, LIMIT_MAX_PCT, LIMIT_MAX_TTL_H, OPS, TRADFI_FRAMES, TRADFI_PERIODS, defaultTradfi, exitProblem, limitProblem, liquidationMove, parseTf } from '../tradfi';
 import type { BacktestResult, Params, TradfiBookSource, TradfiCondition, TradfiExit, TradfiInstrument, TradfiParams, TradfiSignal, TradfiStatus, TradfiTrendSide } from '../types';
 import Help from './Help';
 import { Label, Num, Section, Txt } from './fields';
@@ -178,6 +178,7 @@ export default function TradfiPanel({ p, onChange, instruments, instrument, onSw
   const liqL = liquidationMove(1, Math.max(p.leverage, 1), maxLev);
   const liqS = liquidationMove(-1, Math.max(p.leverage, 1), maxLev);
   const res = result?.tradfi && result.symbol === p.symbol ? result.tradfi : null;
+  const limitOn = (parseTf(t.limitPct) ?? 0) > 0;
   const bookUntil = source && status?.book_until ? status.book_until[source] : null;
   return (
     <>
@@ -251,6 +252,26 @@ export default function TradfiPanel({ p, onChange, instruments, instrument, onSw
           <Label text="закрывать по обратному сигналу" help="tradfi_reverse" />
         </label>
         {res && <div className="src-info">нужно подряд: ▲ {res.required.up ?? '—'}, ▼ {res.required.down ?? '—'}{res.once ? ' (один раз на серию)' : ''}</div>}
+      </Section>
+
+      <Section title="Вход: рынок или лимитка" help="tradfi_limit">
+        <Txt label="Лимитка: на сколько % от цены сигнала" help="tradfi_limit_pct" value={t.limitPct} onChange={(v) => setT({ limitPct: v })} suffix="%" placeholder="0 — по рынку" testId="tf-limit-pct"
+          invalid={!!limitProblem(t) && limitProblem(t).includes('движение')} />
+        <label className="field">
+          <Label text="Куда ставить" help="tradfi_limit_dir" />
+          <select value={t.limitDir} onChange={(e) => setT({ limitDir: e.target.value as 'pullback' | 'breakout' })} disabled={!limitOn} data-testid="tf-limit-dir">
+            <option value="pullback">на откат (лонг ниже, шорт выше)</option>
+            <option value="breakout">по ходу цены (лонг выше, шорт ниже)</option>
+          </select>
+        </label>
+        <Txt label="Срок ордера" help="tradfi_limit_ttl" value={t.limitTtl} onChange={(v) => setT({ limitTtl: v })} suffix="ч" placeholder="4" testId="tf-limit-ttl" invalid={!!limitProblem(t) && limitProblem(t).includes('срок')} />
+        {limitProblem(t) && <div className="src-info bad" data-testid="tf-limit-problem">{limitProblem(t)}</div>}
+        {!limitOn && <div className="src-info">Вход по рынку: на закрытии минуты сигнала (как в tradfi_smart). Допустимо до {LIMIT_MAX_PCT} % и до {LIMIT_MAX_TTL_H} ч.</div>}
+        {res?.limit && (
+          <div className="src-info" data-testid="tf-limit-info">
+            лимиткой открыто {res.limit.filled}, не исполнено за срок {res.limit.unfilled}, снято обратным сигналом {res.limit.cancelled}{res.limit.pending ? `, ещё ждут ${res.limit.pending}` : ''}
+          </div>
+        )}
       </Section>
 
       <Section title="Лонг: выход" help="tradfi_exit_long">

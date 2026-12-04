@@ -70,6 +70,7 @@ class FakeRisex:
         self.unfilled = 0                               # сколько ближайших рыночных ордеров биржа «не исполнит» (нет заявок в стакане)
         self.fail_tpsl = None
         self.registered = 1                             # статус ключа-подписанта: 0 нет, 1 активен, 2 отозван
+        self.rest, self.orders = {}, {}                 # стоящие в стакане лимитные ордера (как отдаёт /v1/orders/open) и все ордера по id (как отдаёт /v1/orders/by-id)
         self.equity = Decimal("1000")
         self.n = 100
         self.leverage = {}
@@ -140,11 +141,13 @@ class FakeRisex:
         if method == "GET":
             if path.startswith("/v1/nonce-state/"):
                 return self.r_nonce
+            if path.startswith("/v1/orders/by-id/"):
+                return lambda p, b: self.r_by_id(path.rsplit("/", 1)[1], p)
             return {"/v1/auth/eip712-domain": self.r_domain, "/v1/system/config": self.r_config, "/v1/markets": self.r_markets, "/v1/portfolio/details": self.r_portfolio,
-                    "/v1/orders/tpsl": self.r_tpsl_list, "/v1/orders/open": lambda p, b: self.ok({"orders": []}), "/v1/trade-history": lambda p, b: self.ok({"trades": []}),
+                    "/v1/orders/tpsl": self.r_tpsl_list, "/v1/orders/open": self.r_open, "/v1/trade-history": lambda p, b: self.ok({"trades": []}),
                     "/v1/auth/session-key-status": lambda p, b: self.ok({"status": self.registered})}[path]
         return {"/v1/account/leverage": self.r_leverage, "/v1/orders/place": self.r_place, "/v1/orders/tpsl": self.r_tpsl_place, "/v1/orders/tpsl/cancel": self.r_tpsl_cancel,
-                "/v1/orders/tpsl/cancel-all": self.r_tpsl_cancel_all, "/v1/orders/cancel-all": self.r_cancel_all}[path]
+                "/v1/orders/tpsl/cancel-all": self.r_tpsl_cancel_all, "/v1/orders/cancel-all": self.r_cancel_all, "/v1/orders/cancel": self.r_cancel}[path]
 
     def r_domain(self, p, b):
         return self.ok({"name": "RISEx", "version": "1", "chain_id": "11155931", "verifying_contract": VERIFYING})
@@ -190,6 +193,8 @@ class FakeRisex:
         step, tick = Decimal(m["config"]["step_size"]), Decimal(m["config"]["step_price"])
         size, bound, buy = b["size_steps"] * step, b["price_ticks"] * tick, b["side"] == 0
         mark = self.marks[mid]
+        if b["order_type"] == 1:                                               # лимитка: стоит в стакане или (если пересекает цену) исполняется сразу
+            return self.place_limit(mid, b, size, bound, buy, mark)
         if abs(bound / mark - 1) > Decimal(m["config"]["match_price_band"]):
             return self.err(400, "InvalidArgument", "price outside match price band")
         cur = self.pos.get(mid, {"size": Decimal(0), "entry": mark})
@@ -254,7 +259,60 @@ class FakeRisex:
         return self.ok({"cancelled_count": n})
 
     def r_cancel_all(self, p, b):
-        return self.check_permit(b["permit"], action_hash("RISE_PERPS_CANCEL_ALL_ORDERS_V1", int(b["market_id"]))) or self.ok({})
+        bad = self.check_permit(b["permit"], action_hash("RISE_PERPS_CANCEL_ALL_ORDERS_V1", int(b["market_id"])))
+        if bad:
+            return bad
+        for oid in [o for o, r in self.rest.items() if str(r["market_id"]) == str(b["market_id"])]:
+            self.orders[oid]["status"] = "ORDER_STATUS_CANCELLED"
+            del self.rest[oid]
+        return self.ok({})
+
+    # ----- лимитные ордера -----
+    def fill_position(self, mid, buy, size, price):
+        cur = self.pos.get(mid, {"size": Decimal(0), "entry": price})
+        signed = size if buy else -size
+        new = cur["size"] + signed
+        entry = price if cur["size"] == 0 or (cur["size"] > 0) != buy else (cur["entry"] * abs(cur["size"]) + price * size) / (abs(cur["size"]) + size)
+        self.pos[mid] = {"size": new, "entry": entry if new != 0 else price}
+
+    def place_limit(self, mid, b, size, bound, buy, mark):
+        self.n += 1
+        oid = "0x" + format(self.n, "048x")
+        self.orders[oid] = {"id": oid, "market_id": mid, "side": "BUY" if buy else "SELL", "size": format(size, "f"), "price": format(bound, "f"), "status": "ORDER_STATUS_OPEN",
+                            "filled_size": "0", "avg_price": "0", "resting_order_id": str(self.n), "type": "LIMIT"}
+        if (mark <= bound) if buy else (mark >= bound):                        # пересекает цену: исполняется сразу, по марке
+            self.fill(oid, mark)
+        else:
+            self.rest[oid] = {"order_id": oid, "wide_order_id": str(self.n * 2), "resting_order_id": str(self.n), "market_id": int(mid), "account": ACC, "side": b["side"], "size_steps": b["size_steps"],
+                              "price_ticks": b["price_ticks"], "order_type": 1, "time_in_force": 0, "post_only": False, "reduce_only": False, "client_order_id": ""}
+        return self.ok({"order_id": oid, "filled_quantity": ""})
+
+    def fill(self, oid, price=None):
+        """Тест: ордер исполнился (по своей цене или по price)."""
+        o = self.orders[oid]
+        price = Decimal(price) if price is not None else Decimal(o["price"])
+        self.fill_position(o["market_id"], o["side"] == "BUY", Decimal(o["size"]), price)
+        o.update(status="ORDER_STATUS_FILLED", filled_size=o["size"], avg_price=format(price, "f"))
+        self.rest.pop(oid, None)
+
+    def r_open(self, p, b):
+        rows = [r for r in self.rest.values() if not p.get("market_id") or str(r["market_id"]) == str(p["market_id"])]
+        return self.ok({"orders": rows, "total_orders": str(len(rows))})
+
+    def r_by_id(self, oid, p):
+        o = self.orders.get(oid)
+        return self.ok({"order": o}) if o else self.err(404, "NotFound", "order not found")
+
+    def r_cancel(self, p, b):
+        r = self.rest.get(b["order_id"])
+        if r is None:
+            return self.err(400, "FailedPrecondition", "order not found")
+        bad = self.check_permit(b["permit"], action_hash("RISE_PERPS_CANCEL_ORDER_V1", int(b["market_id"]), int(r["resting_order_id"])))
+        if bad:
+            return bad
+        self.orders[b["order_id"]]["status"] = "ORDER_STATUS_CANCELLED"
+        del self.rest[b["order_id"]]
+        return self.ok({})
 
 
 def adapter(fake=None, **kw):
@@ -542,3 +600,118 @@ def test_panic_includes_a_connected_risex_account_even_though_crypto_lists_do_no
     assert any(e["name"] == "risex" for e in r["exchanges"])
     trading.forget_adapter(uid)
     assert db.tradfi_sub(uid, sub["id"] if isinstance(sub, dict) else sub)["auto"]["risex"]["open"] is False        # автоторговля на RISEx выключена вместе со всем остальным
+
+
+# ---------- лимитный вход (TradFi) ----------
+class Lossy:
+    """Транспорт, который один раз обрывает связь на постановке ордера: lose="after" — запрос дошёл и исполнен биржей, ответ потерян; lose="before" — до биржи запрос не дошёл."""
+    def __init__(self, fake):
+        self.fake, self.lose = fake, None
+
+    def __call__(self, method, url, *a):
+        hit = self.lose and method == "POST" and url.endswith("/v1/orders/place")
+        if hit and self.lose == "before":
+            self.lose = None
+            raise OSError("connection reset")
+        r = self.fake(method, url, *a)
+        if hit:
+            self.lose = None
+            raise OSError("connection reset")
+        return r
+
+    def __getattr__(self, name):
+        return getattr(self.fake, name)
+
+
+def test_limit_entry_rests_in_the_book_as_a_signed_gtc_limit_with_the_price_rounded_in_favour_of_the_account():
+    a = adapter()
+    f = a.fake
+    r = a.place_limit_entry(XAU_SYM, "long", 1000, 3610.04, leverage=5)                                        # цена покупки округляется вниз к шагу 0.1
+    assert r["status"] == "sent" and r["price"] == pytest.approx(3610.0) and r["amount"] == pytest.approx(0.277) and r["leverage"] == 5 and r["order_id"].startswith("0x")
+    assert r["notional"] == pytest.approx(0.277 * 3610.0) and r["margin"] == pytest.approx(0.277 * 3610.0 / 5)
+    body = f.writes("/v1/orders/place")[0]["body"]
+    assert (body["order_type"], body["time_in_force"], body["side"], body["post_only"], body["reduce_only"], body["price_ticks"], body["size_steps"]) == (1, 0, 0, False, False, 36100, 277)
+    assert f.leverage[XAU] == 5 and a.positions() == []                                                          # позиции нет: ордер только стоит
+    assert [(o["type"], o["side"], o["price"], o["amount"]) for o in a.open_orders()] == [("limit", "buy", 3610.0, 0.277)]
+    short = a.place_limit_entry(XAU_SYM, "short", 1000, 3670.01, leverage=3)                                   # цена продажи — вверх
+    assert short["price"] == pytest.approx(3670.1) and f.writes("/v1/orders/place")[1]["body"]["side"] == 1 and f.writes("/v1/orders/place")[1]["body"]["price_ticks"] == 36701
+
+
+def test_order_state_follows_the_order_and_cancel_removes_only_that_order():
+    a = adapter()
+    f = a.fake
+    one = a.place_limit_entry(XAU_SYM, "long", 1000, 3600.0, 3)
+    two = a.place_limit_entry(XAU_SYM, "long", 1000, 3590.0, 3)
+    assert a.order_state(one["order_id"], XAU_SYM) == {"status": "open", "filled": 0.0, "amount": pytest.approx(0.277), "avg": None}
+    assert a.cancel_order_id(one["order_id"], XAU_SYM)["status"] == "sent"
+    assert list(f.rest) == [two["order_id"]]                                                                     # второй ордер (например, другого конфига) на месте
+    assert a.order_state(one["order_id"], XAU_SYM)["status"] == "canceled"
+    n = len(f.writes("/v1/orders/cancel"))
+    assert a.cancel_order_id(one["order_id"], XAU_SYM)["status"] == "skipped" and len(f.writes("/v1/orders/cancel")) == n      # снятый ордер второй раз не отменяется
+    assert a.order_state("0x" + "ff" * 24, XAU_SYM)["status"] == "unknown"                                      # такого ордера биржа не знает
+
+
+def test_a_filled_limit_gives_filled_state_the_real_entry_and_protection_from_it():
+    a = adapter()
+    f = a.fake
+    r = a.place_limit_entry(XAU_SYM, "long", 1000, 3600.0, 3)
+    f.fill(r["order_id"])                                                                                        # биржа исполнила ордер по своей цене
+    st = a.order_state(r["order_id"], XAU_SYM)
+    assert st["status"] == "filled" and st["filled"] == pytest.approx(0.277) and st["avg"] == pytest.approx(3600.0)
+    pos = a.positions()[0]
+    assert pos["side"] == "long" and pos["size"] == pytest.approx(0.277) and pos["entry"] == pytest.approx(3600.0)
+    assert a.cancel_order_id(r["order_id"], XAU_SYM)["status"] == "skipped"                                      # исполненный ордер не отменяют
+    out = a.protect(XAU_SYM, "long", pos["size"], 3564.0, [(3700.0, 100)])
+    assert out["status"] == "sent" and [o["kind"] for o in out["orders"]] == ["stop", "take"]
+    assert sorted((o["stop_type"], o["stop_price"]) for o in f.tpsl) == [("STOP_LOSS", "3564"), ("TAKE_PROFIT", "3700")]
+
+
+def test_a_limit_above_the_market_for_a_long_crosses_the_book_and_fills_at_once():
+    a = adapter()
+    r = a.place_limit_entry(XAU_SYM, "long", 1000, 3700.0, 3)
+    assert a.order_state(r["order_id"], XAU_SYM)["status"] == "filled" and a.positions()[0]["entry"] == pytest.approx(3639.0) and a.open_orders() == []
+
+
+def test_limit_entry_size_checks_happen_before_anything_is_sent_and_leverage_is_clamped():
+    a = adapter(max_usd=500)
+    f = a.fake
+    with pytest.raises(ExchangeError, match="TRADE_MAX_USD"):
+        a.place_limit_entry(XAU_SYM, "long", 1000, 3600.0, 3)
+    with pytest.raises(ExchangeError, match="меньше минимального"):
+        a.place_limit_entry(XAU_SYM, "long", 100, 3600.0, 3)
+    with pytest.raises(ExchangeError, match="нет рынка CL/USDC"):
+        a.place_limit_entry("CL/USDT:USDT", "long", 100, 70.0, 3)
+    assert f.writes("/v1/orders/place") == [] and f.writes("/v1/account/leverage") == []
+    r = a.place_limit_entry(XAU_SYM, "long", 450, 3600.0, 50)
+    assert r["leverage"] == 20 and r["leverage_clamped"] is True and r["leverage_requested"] == 50
+
+
+def test_a_lost_reply_is_reconciled_with_the_resting_order_and_no_second_order_is_placed():
+    fake = FakeRisex()
+    lossy = Lossy(fake)
+    a = adapter(lossy)
+    lossy.lose = "after"                                                                                         # ордер встал, а ответа нет
+    r = a.place_limit_entry(XAU_SYM, "long", 1000, 3600.0, 3)
+    assert r["order_id"] in fake.rest and len(fake.rest) == 1 and len(fake.writes("/v1/orders/place")) == 1
+
+
+def test_a_request_that_never_reached_the_exchange_is_an_error_and_leaves_no_order():
+    fake = FakeRisex()
+    lossy = Lossy(fake)
+    a = adapter(lossy)
+    lossy.lose = "before"
+    with pytest.raises(ExchangeError, match="нет ответа"):
+        a.place_limit_entry(XAU_SYM, "long", 1000, 3600.0, 3)
+    assert fake.rest == {} and fake.writes("/v1/orders/place") == []
+
+
+def test_close_all_also_cancels_waiting_limit_orders_on_markets_without_a_position():
+    a = adapter()
+    f = a.fake
+    a.place_limit_entry("XAG/USDT:USDT", "long", 100, 45.0, 3)
+    held = a.place_limit_entry(XAU_SYM, "long", 1000, 3600.0, 3)
+    f.fill(held["order_id"])                                                                                     # на золоте позиция есть, на серебре только ждущий ордер
+    a.place_limit_entry(XAU_SYM, "long", 1000, 3500.0, 3)
+    r = a.close_all()
+    assert r["errors"] == [] and [c["symbol"] for c in r["closed"]] == ["XAU/USDC"] and r["cancelled"] >= 2
+    assert f.rest == {} and a.open_orders() == []

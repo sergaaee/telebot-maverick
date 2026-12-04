@@ -316,8 +316,8 @@ def list_message(configs, latest_by_id=None):
 
 # ---------- конфиги TradFi (настраиваются на сайте: панель TradFi → «Сигналы в Telegram») ----------
 EX_NAMES = {"bybit": "Bybit", "upscale": "Upscale", "risex": "RISEx"}
-TF_STATUS = {"pending": "ждёт входа", "opening": "входит", "open": "открыта", "closing": "закрывается", "unknown": "проверьте счёт"}
-LIVE = ("pending", "opening", "open", "closing", "unknown")
+TF_STATUS = {"pending": "ждёт входа", "opening": "входит", "working": "лимитка ждёт исполнения", "open": "открыта", "closing": "закрывается", "unknown": "проверьте счёт"}
+LIVE = ("pending", "opening", "working", "open", "closing", "unknown")
 
 
 def ex_name(n):

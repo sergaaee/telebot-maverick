@@ -449,7 +449,7 @@ function Row2({ e, open, exchange, exchanges, account, accounts, onToggleOpen, o
   );
 }
 
-const TF_STATUS: Record<string, string> = { pending: 'ждёт входа', opening: 'входит…', open: 'открыта', closing: 'закрывается', closed: 'закрыта', skipped: 'пропущена', failed: 'вход не удался', unknown: 'проверьте счёт' };
+const TF_STATUS: Record<string, string> = { pending: 'ждёт входа', opening: 'входит…', working: 'лимитный ордер ждёт исполнения', open: 'открыта', closing: 'закрывается', closed: 'закрыта', skipped: 'пропущена', failed: 'вход не удался', unknown: 'проверьте счёт' };
 
 /** Подробности конфига TradFi: позиция по расчёту, история, статистика и его записи в журнале автомода. */
 function TradfiDetails({ id }: { id: number }) {

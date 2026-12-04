@@ -1,6 +1,7 @@
 """RISEx (risex.trade, полностью ончейн-биржа бессрочных контрактов на RISE Chain): адаптер торговли по публичному REST API (https://developer.rise.trade).
 
-Только для режима TradFi (золото, серебро, нефть, ETF SPY / QQQ как замена индексам): в крипто-автомоде RISEx не участвует.
+Только для режима TradFi (золото, серебро, нефть, ETF SPY / QQQ как замена индексам): в крипто-автомоде RISEx не участвует. Входит рыночным ордером или (если в конфиге включён вход лимиткой)
+лимитным GTC-ордером на откат: после его исполнения бот ставит стоп и тейки от реальной цены; вход «по ходу цены» (пробой) ордера на бирже не ставит — бот ждёт цену сам.
 
 Как это устроено на стороне RISEx (по документации и проверено на тестовой сети с одноразовым кошельком):
  * основной кошелёк (аккаунт) хранит средства и позиции, а ордера подписывает отдельный «ключ-подписант» (API-кошелёк): его создают на сайте RISEx, раздел API, и регистрируют на аккаунте.
@@ -776,18 +777,110 @@ class RisexAdapter(ExchangeAdapter):
                 closed.append({"symbol": p["symbol"], "side": p["side"], "size": p["size"], "status": r.get("status", "sent")})
             except (NotConfigured, ExchangeError) as e:
                 errors.append(f"{p['symbol']}: {e}")
+        try:                                                                         # лимитные входы на рынках, где позиции ещё нет, тоже снимаем: после «закрыть всё» ждущих ордеров быть не должно
+            seen = {str(p.get("id")) for p in pos}
+            waiting = {str(o.get("market_id")) for o in self._resting()} - seen
+        except (NotConfigured, ExchangeError) as e:
+            waiting = set()
+            errors.append(f"ждущие ордера: {e}")
+        for mid in sorted(waiting):
+            m = markets.get(mid) or self._market_by_id(mid)
+            try:
+                if m is not None:
+                    self._cancel_resting(m)
+                    cancelled += 1
+            except (NotConfigured, ExchangeError) as e:
+                errors.append(f"{self._name(m) or mid}: ждущие ордера не сняты — {e}")
         self._log("close_all_done", "warn", closed=len(closed), cancelled=cancelled, errors=errors)
         return {"closed": closed, "cancelled": cancelled, "errors": errors}
 
-    # ---------- не используются в TradFi ----------
+    # ---------- лимитный вход (TradFi) ----------
     def place_limit_entry(self, symbol, side, notional, price, leverage=1.0):
-        raise ExchangeError("RISEx работает только в режиме TradFi: лимитные входы крипто-автомода не поддерживаются.")
+        """Лимитный вход: GTC-ордер стоит в стакане RISEx, пока не исполнится или его не снимут. Стоп и тейки к нему не прикрепить — их ставит protect() после исполнения.
+        Цена округляется в пользу счёта (покупка — вниз к шагу цены, продажа — вверх). -> {"order_id", "amount", "price", ...}."""
+        self._check_size(notional)
+        m = self._market(symbol)
+        cfg = self._cfg(m)
+        base = self.base_of(symbol)
+        buy = side == "long"
+        px = Decimal(str(price))
+        ticks = int((px / cfg["tick"]).to_integral_value(rounding=ROUND_DOWN if buy else ROUND_UP))
+        if not 0 < ticks <= 16_777_215:
+            raise ExchangeError(f"Цена {px:g} не укладывается в шаг цены рынка — ордер не отправлен.")
+        level = Decimal(ticks) * cfg["tick"]
+        lev_req = max(1.0, float(leverage))
+        lev = max(1, int(min(lev_req, cfg["max_lev"])))
+        steps = int((Decimal(str(notional)) / level / cfg["step"]).to_integral_value(rounding=ROUND_DOWN))
+        size = Decimal(steps) * cfg["step"]
+        if steps <= 0 or size < cfg["min_size"]:
+            raise ExchangeError(f"Объём {notional:.2f} $ меньше минимального ордера RISEx по {base}: {cfg['min_size']:g} {base} ≈ {float(cfg['min_size'] * level):.2f} $.")
+        if steps > 4_294_967_295:
+            raise ExchangeError("Размер ордера вне допустимых границ.")
+        c = self.client()
+        mid = int(m["market_id"])
+        flags = (SIDE_BUY if buy else SIDE_SELL) | (ORDER_LIMIT << 5) | (TIF_GTC << 6)
+        order_data = (mid << 70) | (steps << 38) | (ticks << 14) | (flags << 6) | (1 << 1)
+        h = c.action_hash("RISE_PERPS_PLACE_ORDER_V1", 0x01, order_data, 0, 0, 0)
+        body = {"market_id": mid, "size_steps": steps, "price_ticks": ticks, "side": SIDE_BUY if buy else SIDE_SELL, "post_only": False, "reduce_only": False, "stp_mode": 0,
+                "order_type": ORDER_LIMIT, "time_in_force": TIF_GTC}
+        self._log("order_request", kind="limit_entry", symbol=symbol, side=side, notional=notional, price=float(level), leverage=lev, size=float(size))
+        self._set_leverage(m, lev)
+        known = {str(o.get("order_id")) for o in self._resting(m)}
+        try:
+            res = c.permitted("/v1/orders/place", h, lambda permit: {**body, "permit": permit}, "лимитный вход") or {}
+        except RisexError:
+            raise                                                                   # биржа ответила отказом: ордера нет
+        except ExchangeError as e:                                                  # ответа нет (обрыв связи): ордер мог встать — ищем новый такой же в стакане, а не ставим второй
+            same = next((o for o in self._resting(m) if str(o.get("order_id")) not in known and o.get("side") == body["side"] and int(o.get("price_ticks") or 0) == ticks
+                         and int(o.get("size_steps") or 0) == steps), None)
+            if same is None:
+                raise
+            self._log("order_reconciled", "warn", symbol=symbol, error=str(e)[:200], order=same.get("order_id"))
+            res = {"order_id": same.get("order_id")}
+        order_id = res.get("order_id")
+        if not order_id:
+            raise ExchangeError("RISEx принял лимитный ордер, но не вернул его идентификатор — проверьте открытые ордера на RISEx и снимите лишний вручную.")
+        self._log("order_ok", kind="limit_entry", symbol=symbol, order=order_id, price=float(level), leverage=lev, size=float(size))
+        out = {"status": "sent", "order_id": order_id, "symbol": symbol, "side": side, "amount": float(size), "price": float(level), "notional": float(size * level), "leverage": lev,
+               "margin": float(size * level) / lev}
+        if lev != lev_req:
+            out.update(leverage_requested=lev_req, leverage_clamped=True)
+        return out
+
+    def _order(self, order_id, m):
+        """Ордер по id (None — биржа такого не знает)."""
+        try:
+            res = self.client().get(f"/v1/orders/by-id/{order_id}", params={"market_id": str(m["market_id"])}, what="ордер") or {}
+        except RisexError as e:
+            if e.status == 404 or "NotFound" in e.raw or "not found" in e.raw.lower():
+                return None
+            raise
+        return res.get("order") or None
 
     def order_state(self, order_id, symbol):
-        raise ExchangeError("RISEx работает только в режиме TradFi: проверка лимитных ордеров не поддерживается.")
+        m = self._market(symbol, closing=True)
+        o = self._order(order_id, m)
+        if o is None:
+            return {"status": "unknown", "filled": 0.0, "amount": 0.0, "avg": None}
+        status = {"ORDER_STATUS_OPEN": "open", "ORDER_STATUS_FILLED": "filled", "ORDER_STATUS_CANCELLED": "canceled"}.get(str(o.get("status")), "unknown")
+        filled = _f(o.get("filled_size"), 0.0) or 0.0
+        return {"status": status, "filled": filled, "amount": _f(o.get("size"), 0.0) or 0.0, "avg": (_f(o.get("avg_price")) or None) if filled else None}
 
     def cancel_order_id(self, order_id, symbol):
-        raise ExchangeError("RISEx работает только в режиме TradFi: отмена лимитных входов не поддерживается.")
+        """Снимает один ордер (а не все на рынке: на том же рынке могут стоять лимитки других конфигов). Подпись коммитится на resting_order_id, его отдаёт сам ордер."""
+        m = self._market(symbol, closing=True)
+        o = self._order(order_id, m)
+        if o is None or str(o.get("status")) != "ORDER_STATUS_OPEN":
+            return {"status": "skipped", "note": "ордера в стакане уже нет (исполнен или снят)", "order_id": order_id}
+        resting = o.get("resting_order_id")
+        if not resting:
+            raise ExchangeError("RISEx не отдал номер ордера в стакане — снять его автоматически не получилось.")
+        c = self.client()
+        mid = int(m["market_id"])
+        h = c.action_hash("RISE_PERPS_CANCEL_ORDER_V1", mid, int(resting))
+        c.permitted("/v1/orders/cancel", h, lambda permit: {"market_id": mid, "order_id": order_id, "permit": permit}, "отмена ордера")
+        self._log("order_ok", kind="cancel_order", symbol=symbol, order=order_id)
+        return {"status": "sent", "order_id": order_id}
 
 
 def verify_risex(account, signer_key, net="mainnet", base_url=None, transport=None, user_id=None):

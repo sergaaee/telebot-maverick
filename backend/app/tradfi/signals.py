@@ -57,6 +57,7 @@ def position_of(signal, instrument, sub_name, source):
         "stop_pct": signal["stop"]["set"], "liquidation_pct": signal["liquidation_pct"], "breakeven": signal["breakeven"],
         "reverse": signal["reverse"], "weekend_close": signal["weekend_close"], "fee": signal["fee"],
         "margin": signal["margin"], "size": signal["size"], "sent": 0, "checked": 0,
+        **({"limit": dict(signal["limit"]), "order": "pending"} if signal.get("limit") else {}),      # вход лимиткой: ордер ждёт исполнения, entry — уровень ордера, пока он не исполнен
     }
 
 
@@ -85,11 +86,14 @@ def evaluate(store, instrument, saved, source, fee, since=None, example=False):
         out["problem"] = "ни у одного снимка стакана нет минутной свечи: свечи не докачаны"
         return out
     params, scanner = comp.params, comp.scanner
-    trades, _skipped = comp.rows["total"]
+    trades, skipped = comp.rows["total"]
     by_time = {s.time: (s, res) for s, res in comp.found}
+    limit = params.get("limit")
+    orders = skipped.orders if limit else {}                # ордера на вход лимиткой, которые не исполнились или ещё ждут: сигнал по ним был, позиции пока нет
+    reasons = {(index, side): reason for side, index, reason in skipped if reason in E.LIMIT_REASONS}
 
     def open_at(index):
-        return {name: sum(1 for t in trades if t.side == sign and t.entry_index <= index and t.exit_index > index) for name, sign in (("long", 1), ("short", -1))}
+        return {name: sum(1 for t in trades if t.side == sign and t.open_index <= index and t.exit_index > index) for name, sign in (("long", 1), ("short", -1))}
 
     def describe(trade):
         d = trade.side
@@ -107,7 +111,14 @@ def evaluate(store, instrument, saved, source, fee, since=None, example=False):
             return E.fill_pnl(trade, SimpleNamespace(price=price, share=share, reason=reason), params["fee"])
 
         entry_end = m.end[trade.entry_index]
+        order = None
+        if limit:
+            state = "filled" if trade.fill_index is not None else {"limit": "expired", "cancel": "cancelled", "pending": "pending"}[reasons[(trade.entry_index, d)]]
+            order = {"pct": limit["pct"], "dir": limit["dir"], "ttl": limit["ttl"], "level": trade.limit_level, "ref": trade.ref, "state": state,
+                     "until": E.limit_deadline(entry_end, limit, params["weekend"]), "weekend": bool(params["weekend"]["noEntry"] or params["weekend"]["close"]),
+                     "filled_at": m.start[trade.fill_index] if trade.fill_index is not None else None}
         return {
+            **({"limit": order} if order else {}),
             "side": "long" if d == 1 else "short", "time": time, "entry_end": entry_end, "entry": trade.entry, "margin": trade.margin, "size": trade.size,
             "takes": [{"pct": t["pct"], "share": t["share"], "price": trade.takes[i], "pnl": pnl(trade.takes[i], t["share"], "take")} for i, t in enumerate(exit_["takes"])],
             "stop": {"pct": liq_pct if liquidated else exit_["stop"], "price": stop_price, "set": exit_["stop"], "liquidation": liquidated,
@@ -121,7 +132,8 @@ def evaluate(store, instrument, saved, source, fee, since=None, example=False):
             "limits": {"long": whole(params["limits"][1]), "short": whole(params["limits"][-1])}, "fills": fills_out(trade.fills, m), "closed": trade.exit_index != INF,
         }
 
-    wanted = trades[-1:] if example else [t for t in trades if comp.time_of[(t.entry_index, t.side)] > (since or 0)]
+    pool = sorted([*trades, *orders.values()], key=lambda t: (t.entry_index, t.side)) if limit else trades
+    wanted = pool[-1:] if example else [t for t in pool if comp.time_of[(t.entry_index, t.side)] > (since or 0)]
     out["signals"] = [describe(t) for t in wanted]
     for signal in out["signals"]:
         signal["candles"] = half_hour_bars(m, out["now"] if not example else signal["entry_end"])
@@ -132,7 +144,7 @@ def evaluate(store, instrument, saved, source, fee, since=None, example=False):
                    "exit": params["exits"][sign], "trend": trend_text(settings["trend"], side), "limit": None if params["limits"][sign] == INF else whole(params["limits"][sign])}
                   for side, sign, color in (("long", 1, "up"), ("short", -1, "down")) if color in colors],
         "once": scanner.once, "reverse": params["reverse"], "weekend": params["weekend"], "share": params["share"], "deposit": params["deposit"],
-        "leverage": params["leverage"], "compound": params["compound"], "fee": params["fee"], "open": open_at(len(m) - 1)}
+        "leverage": params["leverage"], "compound": params["compound"], "fee": params["fee"], "open": open_at(len(m) - 1), "limit": limit}
     if comp.reversals:
         # минуты разворотных сигналов по стороне закрываемой позиции: хвост хватает — позиции живут не дольше недель
         out["turns"] = {str(sign): [m.end[i] for i in found][-300:] for sign, found in comp.reversals.items()}
@@ -158,10 +170,20 @@ def follow(m, position, turns, now, known_book=0):
             i = bisect_left(c.end, turn)
             if i < len(c) and c.end[i] == turn:
                 close_at = i
-    weekend_at = E.weekend_close_index(c.end, 0) if position.get("weekend_close") else INF
-    trade = E.run_trade(c, 0, position["side"], position["takes"], position["stop_pct"], position["liquidation_pct"], position["breakeven"], close_at, weekend_at)
+    limit, fill_at = position.get("limit"), None
+    if limit:       # вход лимиткой: сначала узнаём, исполнился ли ордер (свечи после сигнала), и только потом ведём позицию от свечи исполнения
+        found, why, _ = E.limit_order(c, 0, position["side"], limit, close_at, {"close": limit.get("weekend")})
+        if found is None:
+            state = {"limit": "expired", "cancel": "cancelled", "pending": "pending"}[why]
+            return {"id": position["id"], "fills": [], "closed": state != "pending", "ambiguous": False, "order": {"state": state}}
+        fill_at = found
+    weekend_at = E.weekend_close_index(c.end, 0 if fill_at is None else fill_at[0]) if position.get("weekend_close") else INF
+    trade = E.run_trade(c, 0, position["side"], position["takes"], position["stop_pct"], position["liquidation_pct"], position["breakeven"], close_at, weekend_at, fill_at)
     money = SimpleNamespace(side=position["side"], entry=trade.entry, margin=position["margin"], size=position["size"])
     for fill in trade.fills:
         fill.pnl = E.fill_pnl(money, fill, position["fee"])
-    return {"id": position["id"], "fills": fills_out(trade.fills, c), "closed": trade.exit_index != INF, "ambiguous": trade.ambiguous}
+    out = {"id": position["id"], "fills": fills_out(trade.fills, c), "closed": trade.exit_index != INF, "ambiguous": trade.ambiguous}
+    if fill_at is not None:
+        out["order"] = {"state": "filled", "price": trade.entry, "time": c.start[fill_at[0]]}
+    return out
 
