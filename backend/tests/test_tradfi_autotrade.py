@@ -23,6 +23,7 @@ class FakeExchange(ExchangeAdapter):
     def __init__(self, name="bybit", price=100.2, equity=1000.0, free=900.0):
         self.name, self.label = name, name
         self.price, self.equity, self.free = price, equity, free
+        self.slip = 0.0                                                 # на сколько реальная цена исполнения отличается от цены тикера перед ордером
         self.calls, self.held, self.fail = [], [], {}
 
     def _maybe_fail(self, what):
@@ -43,7 +44,7 @@ class FakeExchange(ExchangeAdapter):
     def open_market(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
         self._maybe_fail("open")
         self.calls.append(("open", symbol, side, notional, leverage, stop, takes))
-        self.held.append({"symbol": symbol, "side": side, "size": notional / self.price, "entry": self.price, "notional": notional, "margin": notional / leverage, "leverage": leverage})
+        self.held.append({"symbol": symbol, "side": side, "size": notional / self.price, "entry": self.price + self.slip, "notional": notional, "margin": notional / leverage, "leverage": leverage})
         return {"status": "sent", "price": self.price, "amount": notional / self.price, "notional": notional, "leverage": leverage, "margin": notional / leverage, "orders": []}
 
     def set_stop(self, symbol, side, price):
@@ -71,6 +72,7 @@ class FakeExchange(ExchangeAdapter):
 class AutoWorld(World):
     def __init__(self, tmp_path, monkeypatch, exchanges=None):
         monkeypatch.setenv("TRADFI_AUTO_MAX_AGE_MIN", "20")
+        monkeypatch.setenv("TRADFI_AUTO_MAX_BASIS_PCT", "0")             # в этих тестах цена фейковой биржи не следует за расчётом; проверка расхождения цен — в своих тестах ниже
         monkeypatch.delenv("TRADE_EXCHANGE", raising=False)
         super().__init__(tmp_path, monkeypatch)
         self.fakes = exchanges if exchanges is not None else {"bybit": FakeExchange("bybit")}
@@ -298,7 +300,7 @@ def test_without_a_connected_account_the_actions_are_only_simulated(tmp_path, mo
 
 
 def test_two_exchanges_trade_their_own_tickers_and_failures_do_not_interfere(tmp_path, monkeypatch):
-    aw = AutoWorld(tmp_path, monkeypatch, exchanges={"bybit": FakeExchange("bybit", price=3.0), "upscale": FakeExchange("upscale", price=100.5), "hyperliquid": FakeExchange("hyperliquid", price=100.1)})
+    aw = AutoWorld(tmp_path, monkeypatch, exchanges={"bybit": FakeExchange("bybit", price=100.3), "upscale": FakeExchange("upscale", price=100.5), "hyperliquid": FakeExchange("hyperliquid", price=100.1)})
     aw.fakes["bybit"].fail["open"] = "Bybit: нужно подписать соглашение TradFi"
     start(aw)
     aw.enable("upscale")
@@ -491,3 +493,86 @@ def test_api_returns_the_tracked_config_so_it_can_be_applied_in_the_backtest(web
     back = client.post("/api/backtest", json=saved)                                      # то, что вернулось, годится как тело бэктеста
     assert back.status_code == 200 and back.json()["tradfi"]["instrument"] == "gold"
     assert client.get("/api/tradfi/signals/99/config").status_code == 404
+
+
+# ---------- безубыток по реальной цене входа и расхождение цен между биржами ----------
+def test_breakeven_uses_the_real_average_entry_from_the_exchange_position(aw):
+    exits = params()["tradfi"]["exits"]
+    exits["long"] = exit_(0.5, 1, takeCount="2", take2="1.5", breakeven=True)
+    ex = aw.fakes["bybit"]
+    ex.slip = 0.15                                                       # тикер был 100,2, а исполнилось по 100,35
+    start(aw, tradfi={"exits": exits})
+    aw.feed(121, 4)
+    aw.notifier.run_once()
+    rec = aw.trades()[0]["ex"]["bybit"]
+    assert rec["entry"] == pytest.approx(100.35) and rec["entry_ref"] == pytest.approx(100.2)
+    assert any("Исполнено по 100.35 (цена перед ордером 100.2)" in t for t in aw.api.texts)
+    ex.held[0]["entry"] = 100.4                                          # к моменту тейка 1 биржа пересчитала среднюю цену — берётся свежая
+    aw.feed(130, 4)
+    aw.notifier.run_once()
+    assert ex.calls[1] == ("stop", "XAU/USDT:USDT", "long", pytest.approx(100.4))
+
+
+def test_breakeven_falls_back_to_the_order_price_when_the_position_is_not_readable(aw):
+    exits = params()["tradfi"]["exits"]
+    exits["long"] = exit_(0.5, 1, takeCount="2", take2="1.5", breakeven=True)
+    start(aw, tradfi={"exits": exits})
+    aw.feed(121, 4)
+    aw.notifier.run_once()
+    ex = aw.fakes["bybit"]
+    ex.fail["positions"] = "биржа не отвечает"                          # список позиций не отдался при переносе стопа
+    aw.feed(130, 4)
+    aw.notifier.run_once()
+    assert ex.calls[1] == ("stop", "XAU/USDT:USDT", "long", pytest.approx(100.2))
+
+
+def test_an_entry_waits_and_then_is_skipped_when_the_exchange_price_is_far_from_hyperliquid(aw, monkeypatch):
+    monkeypatch.setenv("TRADFI_AUTO_MAX_BASIS_PCT", "0.5")
+    start(aw)
+    ex = aw.fakes["bybit"]
+    ex.price = 101.0                                                     # у расчёта (Hyperliquid) цена 100: расхождение 1 % при допустимых 0,5 %
+    aw.feed(121, 4)
+    aw.notifier.run_once()
+    assert ex.calls == [] and aw.trades()[0]["ex"]["bybit"]["status"] == "pending" and "отличается от цены Hyperliquid" in aw.trades()[0]["ex"]["bybit"]["last"]
+    ex.price = 100.3                                                     # цены сошлись — вход проходит на следующем проходе
+    aw.clock_value += 20
+    aw.notifier.run_once()
+    assert ex.kinds() == ["open"]
+
+
+def test_a_persistent_price_gap_ends_in_a_clear_skip_with_the_threshold_named(aw, monkeypatch):
+    monkeypatch.setenv("TRADFI_AUTO_MAX_BASIS_PCT", "0.5")
+    start(aw)
+    ex = aw.fakes["bybit"]
+    ex.price = 101.0
+    aw.feed(121, 4)
+    for _ in range(autotrade.OPEN_TRIES + 1):
+        aw.clock_value += 10
+        aw.notifier.run_once()
+    assert ex.calls == [] and any("Вход пропущен" in t and "+1.00 %" in t and "TRADFI_AUTO_MAX_BASIS_PCT" in t for t in aw.api.texts)
+
+
+def test_the_price_gap_check_can_be_turned_off_or_loosened(aw, monkeypatch):
+    start(aw)
+    ex = aw.fakes["bybit"]
+    ex.price = 101.0
+    monkeypatch.setenv("TRADFI_AUTO_MAX_BASIS_PCT", "2")
+    aw.feed(121, 4)
+    aw.notifier.run_once()
+    assert ex.kinds() == ["open"]                                        # 1 % при допустимых 2 % — вход есть
+
+
+def test_contracts_of_another_scale_are_not_compared_with_hyperliquid(aw, monkeypatch):
+    monkeypatch.setenv("TRADFI_AUTO_MAX_BASIS_PCT", "0.5")
+    assert tickers.comparable("gold", "bybit") and tickers.comparable("cl", "upscale") and tickers.comparable("sp500", "hyperliquid2")
+    assert not tickers.comparable("sp500", "bybit") and not tickers.comparable("xyz100", "upscale") and tickers.comparable("xyz100", "hyperliquid")
+    start(aw)
+    sub = aw.db.tradfi_subs(aw.user["id"])[0]
+    trade = {"id": "s", "instrument": "sp500", "name": "индекс", "side": "long", "time": aw.clock_value, "entry": 6000.0, "stop_pct": 1.0, "liq_pct": 9.0, "takes": [{"pct": 1.0, "share": 1.0}],
+             "breakeven": False, "margin": 100.0, "size": 1000.0, "share": 10, "leverage": 10, "max_leverage": 25, "calc_price": 6000.0, "closed_at": None,
+             "ex": {"bybit": {"status": "pending", "tries": 0, "cfg": {"base": "config", "trade_pct": None, "leverage": None}}}}
+    ex = aw.fakes["bybit"]
+    ex.price = 600.0                                                     # SPY в десять раз дешевле индекса — это не расхождение цен
+    said = []
+    autotrade.AutoTrader(aw.db, lambda uid, name: ex, clock=lambda: aw.clock_value).step(sub, {"trades": [trade]}, [], 6000.0, "xyz:SP500", said.append)
+    assert ex.kinds() == ["open"] and ex.calls[0][1] == "SPY/USDT:USDT" and ex.calls[0][5] == pytest.approx(600.0 * 0.99)

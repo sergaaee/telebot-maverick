@@ -8,7 +8,8 @@
   * когда расчёт закрыл позицию (тейк, стоп, ликвидация), а на бирже она ещё есть, — через 5 минут она закрывается по рынку, оставшиеся ордера снимаются.
 Перед входом состояние сверяется с биржей: позиция по этому тикеру уже есть (другим конфигом или вручную) — вход пропускается, встречная позиция не закрывается. Без подключённого счёта действие
 только записывается в журнал (симуляция), как у крипто-конфигов. Повторы — только до ордера: после попытки отправить ордер вход заново не пробуется (чтобы не открыть позицию дважды).
-Объём ордера ограничивают TRADE_MAX_USD и минимум биржи; опоздавший сигнал (TRADFI_AUTO_MAX_AGE_MIN, 10 минут) и цена, ушедшая к тейку или стопу, вход отменяют."""
+Объём ордера ограничивают TRADE_MAX_USD и минимум биржи; опоздавший сигнал (TRADFI_AUTO_MAX_AGE_MIN, 10 минут), цена, ушедшая к тейку или стопу, и цена на бирже, сильно
+отличающаяся от цены Hyperliquid (TRADFI_AUTO_MAX_BASIS_PCT; только там, где масштаб цен одинаков), вход отменяют. Безубыток ставится на реальную среднюю цену входа из позиции на бирже."""
 import logging
 import os
 import time
@@ -32,6 +33,14 @@ def max_age_min():
         return max(1.0, float(os.getenv("TRADFI_AUTO_MAX_AGE_MIN") or 10.0))
     except ValueError:
         return 10.0
+
+
+def max_basis_pct():
+    """Насколько цена контракта на бирже может отличаться от цены Hyperliquid, % (TRADFI_AUTO_MAX_BASIS_PCT, по умолчанию 0.5; 0 — не проверять). Дальше — вход не делается."""
+    try:
+        return max(0.0, float(os.getenv("TRADFI_AUTO_MAX_BASIS_PCT") or 0.5))
+    except ValueError:
+        return 0.5
 
 
 def enabled():
@@ -151,6 +160,11 @@ class AutoTrader:
                 return self._later(sub, t, ex, rec, f"не удалось получить цену на бирже: {e}", coin, say)
             if not ref:
                 return self._later(sub, t, ex, rec, "биржа не вернула цену контракта", coin, say)
+            limit = max_basis_pct()
+            if limit and calc_price and tickers.comparable(t["instrument"], ex):          # цена на бирже далеко от цены Hyperliquid (сдвиг экспирации, сбой фида, устаревшая свеча) — сигнал и уровни не про эту цену
+                basis = (ref / calc_price - 1) * 100
+                if abs(basis) > limit:
+                    return self._later(sub, t, ex, rec, f"цена на {label} {ref:g} отличается от цены Hyperliquid {calc_price:g} на {basis:+.2f} % (допустимо {limit:g} %, порог — TRADFI_AUTO_MAX_BASIS_PCT)", coin, say)
         else:
             ref = t["entry"]                                             # симуляция: уровни от цены сигнала
         stop = None if t["stop_pct"] >= t["liq_pct"] else ref * (1 - d * t["stop_pct"] / 100)
@@ -167,10 +181,31 @@ class AutoTrader:
             return
         rec.update(status="open", dry=status == "dry_run", entry=res.get("price") or ref, amount=res.get("amount"), notional=res.get("notional") or notional, margin=res.get("margin") or margin,
                    leverage=res.get("leverage") or lev, stop=stop, takes=takes, opened=self.clock())
+        real = None if status == "dry_run" else self.real_entry(ad, symbol, t["side"], ref)
+        if real:                                                         # средняя цена из позиции на бирже: от неё безубыток (цена тикера перед ордером от исполнения отличается на проскальзывание)
+            rec["entry_ref"], rec["entry"] = rec["entry"], real
         note = sz["note"] and f"Размер: {sz['note']}"
+        if real and abs(real / rec["entry_ref"] - 1) >= 1e-4:
+            note += f"\nИсполнено по {real:g} (цена перед ордером {rec['entry_ref']:g})."
         if res.get("leverage_clamped"):
             note += f"\nℹ️ Плечо {res['leverage_requested']:g}x на бирже недоступно — вход с плечом {res['leverage']:g}x и тем же объёмом."
         say(messages.auto_opened(t, rec, coin, sub["name"], label, tickers.label(t["instrument"], ex), note))
+
+    @staticmethod
+    def real_entry(ad, symbol, side, ref=None):
+        """Средняя цена входа из позиции на бирже; None — не удалось узнать (счёт не подключён, биржа не ответила, цена неправдоподобна)."""
+        if not ad.real:
+            return None
+        base = symbol.split("/")[0]
+        try:
+            for p in ad.positions():
+                price = p.get("entry")
+                if (p.get("symbol") or "").split("/")[0] == base and p.get("side") == side and price:
+                    price = float(price)
+                    return price if price > 0 and (not ref or abs(price / ref - 1) < 0.05) else None
+        except Exception as e:
+            log.warning("автоторговля TradFi: цена входа из позиции %s не получена: %s", symbol, e)
+        return None
 
     def resolve_opening(self, sub, t, ex, rec, coin, say):
         """Вход прервался на полпути (перезапуск сервера между решением и ответом биржи). Позиция на бирже есть — берём её под управление, но стоп и тейки могли не встать: просим проверить."""
@@ -237,13 +272,14 @@ class AutoTrader:
 
     def breakeven(self, sub, t, ex, rec, coin, say):
         ad = self.adapter_for(sub["user_id"], ex)
-        status, res = self._do(sub, t, "move_stop", ex, ad, rec["symbol"], lambda: ad.set_stop(rec["symbol"], t["side"], rec["entry"]), {"to": "безубыток", "price": rec["entry"]})
+        price = self.real_entry(ad, rec["symbol"], t["side"], rec["entry"]) or rec["entry"]            # безубыток — на среднюю цену входа из позиции на бирже, как она там записана сейчас
+        status, res = self._do(sub, t, "move_stop", ex, ad, rec["symbol"], lambda: ad.set_stop(rec["symbol"], t["side"], price), {"to": "безубыток", "price": price})
         if status == "error":
             say(messages.auto_alert(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), f"не удалось перенести стоп в безубыток: {str(res.get('error'))[:250]}. Проверьте стоп на бирже!"))
             return
         rec["be"] = True
         if status != "skipped":
-            say(messages.auto_moved(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), rec["entry"], sim=status == "dry_run"))
+            say(messages.auto_moved(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), price, sim=status == "dry_run"))
 
     def close(self, sub, t, ex, rec, why, coin, say):
         """Закрытие позиции по рынку; не вышло — повторяется на каждом проходе (позицию без присмотра оставлять нельзя), тревога один раз."""
