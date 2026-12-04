@@ -65,7 +65,7 @@ class FakeRisex:
         self.marks = {XAU: Decimal("3639.0"), XAG: Decimal("45.5")}
         self.pos = {}                                   # market_id -> {"size": signed Decimal, "entry": Decimal}
         self.tpsl, self.calls, self.used = [], [], set()
-        self.anchor, self.stale_nonce = 5, 0
+        self.anchor, self.stale_nonce, self.mainnet_text, self.all_used = 5, 0, False, False
         self.liquidity = {XAU: True, XAG: True}
         self.unfilled = 0                               # сколько ближайших рыночных ордеров биржа «не исполнит» (нет заявок в стакане)
         self.fail_tpsl = None
@@ -103,7 +103,9 @@ class FakeRisex:
         if who != SIGNER or permit["signer"] != SIGNER or permit["account"] != ACC:
             return self.err(403, "PermissionDenied", "signature does not match signer")
         key = (int(permit["nonce_anchor"]), int(permit["nonce_bitmap_index"]))
-        if key in self.used:
+        if key in self.used or self.all_used:
+            if self.mainnet_text:                                              # так отвечает основная сеть: текст транзакции без кода «NonceUsed»
+                return self.err(400, "FailedPrecondition", f"PlaceOrder reverted: permit nonce already used or stale (anchor={key[0]}, index={key[1]}, tx=0x61ee3e28)")
             return self.err(400, "FailedPrecondition", "NonceUsed")
         self.used.add(key)
         return None
@@ -447,11 +449,68 @@ def test_a_used_nonce_is_resynced_and_the_action_retried_once():
 def test_a_nonce_error_that_repeats_is_reported_and_not_retried_forever():
     a = adapter()
     f = a.fake
-    f.used.update({(5, i) for i in range(0, 3)})
-    f.stale_nonce = 5                                                                                               # биржа упорно отдаёт занятые номера
+    f.all_used = True                                                                                               # биржа отвергает любой номер
     with pytest.raises(RisexError, match="NonceUsed"):
         a.open_market(XAU_SYM, "long", 1000, 2)
-    assert len(f.writes("/v1/account/leverage")) == 2 and f.pos == {}
+    assert len(f.writes("/v1/account/leverage")) == 3 and f.pos == {}                                               # три попытки и ошибка, не бесконечно; ничего не открыто
+
+
+def test_several_used_numbers_in_a_row_are_skipped_within_three_attempts():
+    a = adapter()
+    f = a.fake
+    f.used.update({(5, i) for i in range(0, 5)})                                                                    # сайт занял номера 0…4, а состояние на бирже отстаёт
+    f.stale_nonce = 9
+    r = a.open_market(XAU_SYM, "long", 1000, 2)
+    assert r["status"] == "sent" and f.pos[XAU]["size"] == Decimal("0.274")
+
+
+def test_the_mainnet_nonce_error_text_is_recognized_and_the_action_is_retried():
+    """Основная сеть отвечает не кодом «NonceUsed», а текстом «PlaceOrder reverted: permit nonce already used or stale (anchor=…, index=…)»: раньше такой ответ не считался ошибкой номера, повтора не было и вход терялся."""
+    a = adapter()
+    f = a.fake
+    f.mainnet_text = True
+    f.used.add((5, 0))
+    f.stale_nonce = 1
+    r = a.open_market(XAU_SYM, "long", 1000, 2)
+    assert r["status"] == "sent" and f.pos[XAU]["size"] == Decimal("0.274") and f.leverage[XAU] == 2
+    assert len(f.writes("/v1/account/leverage")) == 2
+    e = RisexError("x", raw="PlaceOrder reverted: permit nonce already used or stale (anchor=2, index=1, tx=0x61ee3e28)")
+    assert e.nonce_problem and e.used_nonce == (2, 1)
+    for raw in ("NonceUsed", "InvalidNonceAnchor", "InvalidNonceIndex", "permit nonce expired"):
+        assert RisexError("x", raw=raw).nonce_problem
+    for raw in ("not enough balance", "Order not filled", "signature does not match signer", ""):
+        assert not RisexError("x", raw=raw).nonce_problem and RisexError("x", raw=raw).used_nonce is None
+
+
+def test_a_lagging_nonce_state_does_not_hand_out_the_rejected_number_again():
+    """Состояние номеров на бирже отстаёт (после только что исполненных действий отдаёт прежнее): отвергнутый номер из текста ошибки больше не выдаётся, повтор проходит со следующим."""
+    a = adapter()
+    f = a.fake
+    f.mainnet_text = True
+    f.used.update({(5, 0), (5, 1)})
+    f.stale_nonce = 6                                                                                               # каждое чтение состояния — «следующий свободный 1», хотя занято 0 и 1
+    r = a.open_market(XAU_SYM, "long", 1000, 2)
+    assert r["status"] == "sent" and f.pos[XAU]["size"] == Decimal("0.274")
+    writes = f.writes("/v1/account/leverage")
+    assert len(writes) == 2 and writes[1]["body"]["permit_params"]["nonce_bitmap_index"] == 2                      # вторая попытка — сразу с номером 2, а не с тем же 1
+
+
+def test_nonces_never_go_back_when_the_exchange_state_lags():
+    from app.risex import Nonces
+    now = [0.0]
+    n = Nonces(lambda: (5, 0), ttl=20, clock=lambda: now[0])                                                        # биржа всё время отдаёт «свободен 0»
+    assert [n.take() for _ in range(3)] == [(5, 0), (5, 1), (5, 2)]
+    now[0] = 100                                                                                                    # время вышло — состояние читается заново и отстаёт
+    assert n.take() == (5, 3)
+    n.fetch = lambda: (5, 10)                                                                                       # номера занял кто-то ещё (сайт): идём за биржей
+    now[0] = 200
+    assert n.take() == (5, 10)
+    n.invalidate((5, 12))                                                                                           # биржа назвала занятым 12 — не выдавать его и всё до него
+    n.fetch = lambda: (5, 11)
+    assert n.take() == (5, 13)
+    n.fetch = lambda: (7, 0)                                                                                        # якорь на бирже вырос — идём за ним
+    n.invalidate()
+    assert n.take() == (7, 0)
 
 
 def test_wrong_signer_is_reported_with_a_hint_and_nothing_changes():
