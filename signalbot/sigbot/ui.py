@@ -14,6 +14,7 @@ from app import manage
 from app.core import tradingweek
 from app.db import EXCHANGES, HL_SLOTS, hl_name, hl_slot, is_hl
 from app.monitor import evaluate_entry
+from app.tradelog import trade_log
 from app.trading import EXCHANGE_LABELS
 
 from . import formatting as fm
@@ -157,7 +158,8 @@ class MonitorUI:
         kind, *a = screen.split(":")
         fn = {"m": self._s_list, "c": self._s_card, "v": self._s_tab, "x": self._s_exchange_hl, "xb": self._s_exchange_bybit, "xu": self._s_exchange_upscale, "t": self._s_test, "ca": self._s_confirm_auto, "cd": self._s_confirm_del,
               "cty": self._s_confirm_test, "ctc": self._s_confirm_close, "coff": self._s_confirm_off, "cpn": self._s_confirm_panic, "sz": self._s_sizing, "chl": self._s_confirm_hl, "cdx": self._s_confirm_disconnect,
-              "cx": self._s_exsettings, "cl": self._s_close_list, "clc": self._s_close_confirm, "cby": self._s_confirm_bybit_live, "cdb": self._s_confirm_disconnect_bybit, "cdu": self._s_confirm_disconnect_upscale, "cup": self._s_confirm_upscale_account}.get(kind)
+              "cx": self._s_exsettings, "cl": self._s_close_list, "clc": self._s_close_confirm, "cby": self._s_confirm_bybit_live, "cdb": self._s_confirm_disconnect_bybit, "cdu": self._s_confirm_disconnect_upscale, "cup": self._s_confirm_upscale_account,
+              "xr": self._s_exchange_risex, "crm": self._s_confirm_risex_live, "cdr": self._s_confirm_disconnect_risex, "crc": self._s_confirm_close_risex}.get(kind)
         if fn is None:
             return self._s_list(user, live)
         return fn(user, *a, live=live)
@@ -457,6 +459,43 @@ class MonitorUI:
     def _s_exchange_upscale(self, user, live=False):
         return self._s_exchange(user, live, "upscale")
 
+    # ---- RISEx: только для TradFi, поэтому отдельный экран (в крипто-списках бирж, карточках конфигов и /ex его нет) ----
+    def _s_exchange_risex(self, user, live=False):
+        ad = self._ad(user, "risex")
+        info = manage.account_info(self.db, ad, user["id"], "risex")
+        nav = [("← К списку", "m")]
+        if not info["connected"]:
+            body = ("🏦 <b>RISEx</b> (только автоторговля TradFi)\nСчёт RISEx не подключён — автоторговля TradFi на RISEx работает как симуляция (ордера не отправляются).\n"
+                    "Подключение: <b>адрес аккаунта</b> и <b>приватный ключ API-кошелька</b> (создаётся на сайте RISEx в разделе API: торгует, но не выводит средства) вы присылаете сюда в чат; "
+                    "бот проверит их, сохранит ключ зашифрованным и сразу удалит ваши сообщения.\n"
+                    "<i>Сначала прогоните бота на тестовой сети. Включается автоторговля на сайте: TradFi → «Сигналы в Telegram» → конфиг → RISEx.</i>")
+            return body, [[("🔌 Подключить · тестовая сеть", "rx:t")], [("🔌 Подключить · БОЕВАЯ сеть", "crm")], nav]
+        d = info["exchange"]
+        lines = [f"🏦 <b>RISEx</b> ({_net_text(d)}) · только TradFi", f"Аккаунт <code>{info['wallet']}</code> · API-кошелёк <code>{info['agent'] or '–'}</code>"]
+        acc = info["account"]
+        if info["error"]:
+            lines.append(f"⚠️ {esc(str(info['error']))}")
+        elif acc.get("equity") is not None:
+            lines.append(f"Капитал <b>{fm.num(acc.get('equity'), 2)} $</b>" + (f" · свободно {fm.num(acc.get('free'), 2)} $" if acc.get("free") is not None else "") + f" · в марже {fm.num(acc.get('used'), 2)} $")
+        if not info["error"]:
+            lines.append("")
+            lines += ([f"{'🟢' if p['side'] == 'long' else '🔴'} {esc(str(p['symbol']))} {p['size']:g} · вход {fm.price(p['entry'])} · ликвид. {fm.price(p['liq'])} · PnL {fm.usd(p['pnl_usd'] or 0, 2)} · {p['leverage'] or '–'}×"
+                       for p in info["positions"]] or ["Открытых позиций на бирже нет."])
+            if info["orders"]:
+                lines.append(f"Открытых ордеров (в том числе стоп и тейки): {len(info['orders'])}")
+            for f in info["fills"][:5]:
+                lines.append(f"• {fm.ts_str(int(f['ts']))[5:] if f.get('ts') else ''} {f['side']} {f['amount']:g} @ {fm.price(f['price'])}" + (f" · PnL {f['pnl']}" if f.get("pnl") not in (None, "", "0.0", "0") else ""))
+        return "\n".join(lines), [[("🔄", "xr")], [("🔌 Отключить", "cdr"), ("❌ Закрыть все позиции", "crc")], nav]
+
+    def _s_confirm_risex_live(self, user, live=False):
+        return self._confirm("🔌 Подключить <b>БОЕВУЮ</b> сеть RISEx? Автоторговля TradFi сможет торговать реальными деньгами. Присылайте ключ только API-кошелька, не основного.", "rx:m", "xr")
+
+    def _s_confirm_disconnect_risex(self, user, live=False):
+        return self._confirm("🔌 Отключить счёт RISEx? Сохранённый ключ будет удалён, автоторговля TradFi на RISEx выключится у всех конфигов. Открытые на бирже позиции это не закрывает.", "dxr", "xr")
+
+    def _s_confirm_close_risex(self, user, live=False):
+        return self._confirm("❌ Закрыть по рынку ВСЕ позиции на RISEx и снять их стоп и тейки? Бот потом не будет вести эти позиции; автоторговля при этом остаётся включённой.", "rcy", "xr")
+
     def _s_exsettings(self, user, cid, live=False):
         """Настройки конфига по биржам: автомод, база размера и собственные размер / лимитный вход каждой биржи (поверх параметров конфига)."""
         c = self._cfg(user, cid)
@@ -718,6 +757,24 @@ class MonitorUI:
             if acc[int(a[0])]["type"] != "demo" and not (len(a) > 1 and a[1] == "y"):
                 return None, False, f"cup:{a[0]}"
             return self.svc.finish_upscale_connect(chat, user, int(a[0])), False, "xu"
+        if kind == "rx":                                                           # начать подключение RISEx: дальше бот ждёт адрес аккаунта и ключ API-кошелька обычными сообщениями
+            self.svc.start_risex_connect(chat, user, "mainnet" if a and a[0] == "m" else "testnet")
+            return "Жду адрес аккаунта", False, None
+        if kind == "rxx":
+            self.svc.cancel_hl(user)
+            return "Подключение отменено", False, "xr"
+        if kind == "dxr":
+            manage.disconnect_account(self.db, uid, "risex")
+            return "Счёт RISEx отключён, автоторговля на нём выключена", False, "xr"
+        if kind == "rcy":                                                          # закрыть всё на RISEx (стопы и тейки снимаются вместе с позициями)
+            ad = self._ad(user, "risex")
+            if not ad.real:
+                return "Счёт RISEx не подключён — закрывать нечего", True, "xr"
+            r = ad.close_all()
+            trade_log("manual_close_all", "warn", user=uid, exchange="risex", closed=len(r.get("closed", [])), errors=len(r.get("errors", [])))
+            if r.get("errors"):
+                self.svc.send(chat, "⚠️ <b>RISEx: закрыто не всё</b>\n" + "\n".join(f"• {esc(str(e)[:200])}" for e in r["errors"]) + "\nПроверьте счёт на бирже вручную.")
+            return f"Закрыто позиций: {len(r.get('closed', []))}, снято ордеров: {r.get('cancelled', 0)}" + (f"; ОШИБКИ: {len(r['errors'])}" if r.get("errors") else ""), bool(r.get("errors")), "xr"
         if kind == "dxu":
             manage.disconnect_account(self.db, uid, "upscale")
             return "Счёт Upscale отключён, автомод на нём выключен", False, "xu"

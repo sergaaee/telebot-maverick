@@ -872,8 +872,8 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
 
     @app.delete("/api/exchange/account")
     def exchange_disconnect(request: Request, exchange: str = "hyperliquid"):
-        """Отключить счёт на бирже: ключ удаляется из базы, автомод на этой бирже выключается. Подключить заново можно только через бота (/hl — Hyperliquid, /bybit — Bybit)."""
-        exchange = _guard(manage_mod.exchange_name, exchange)
+        """Отключить счёт на бирже: ключ удаляется из базы, автомод на этой бирже выключается. Подключить заново можно только через бота (/hl — Hyperliquid, /bybit — Bybit, /upscale, /risex — только для TradFi)."""
+        exchange = _guard(manage_mod.exchange_name, exchange, True)
         return {"removed": disconnect_account(db, request.state.user["id"], exchange)}
 
     # ---- сохранённые прогоны: именованные снимки «параметры + ключевые цифры», у каждого пользователя свои ----

@@ -1,0 +1,544 @@
+"""RISEx (только для TradFi): адаптер на имитации публичного API с настоящей проверкой подписей (EIP-712: permit «VerifyWitness» и TP/SL-запросы), проверка ключа, рынки и позиции."""
+import base64
+from decimal import Decimal
+
+import pytest
+
+pytest.importorskip("eth_account")
+from eth_account import Account                                  # noqa: E402
+from eth_account.messages import encode_typed_data               # noqa: E402
+from eth_utils import keccak, to_checksum_address                # noqa: E402
+
+from app import manage                                           # noqa: E402
+from app.risex import RisexAdapter, RisexError, explain, verify_risex   # noqa: E402
+from app.trading import DryRunAdapter, ExchangeError, NotConfigured, adapter_for   # noqa: E402
+from test_auth import auth_env  # noqa: E402,F401
+
+MAIN_KEY, SIGNER_KEY = "0x" + "11" * 32, "0x" + "22" * 32
+ACC = Account.from_key(MAIN_KEY).address
+SIGNER = Account.from_key(SIGNER_KEY).address
+VERIFYING = to_checksum_address("0x" + "aa" * 20)
+ROUTER = to_checksum_address("0x" + "bb" * 20)
+WAD = 10 ** 18
+XAU, XAG, DEAD = "24", "25", "99"
+
+# типы подписей записаны здесь заново (по документации RISEx), а не берутся из кода адаптера: тест ловит расхождение между телом запроса и тем, что подписано
+T_DOMAIN = [{"name": "name", "type": "string"}, {"name": "version", "type": "string"}, {"name": "chainId", "type": "uint256"}, {"name": "verifyingContract", "type": "address"}]
+T_WITNESS = [("account", "address"), ("target", "address"), ("hash", "bytes32"), ("nonceAnchor", "uint48"), ("nonceBitmap", "uint8"), ("deadline", "uint32")]
+T_PLACE_TPSL = [("account", "address"), ("marketId", "uint64"), ("side", "uint8"), ("size", "string"), ("stopType", "uint8"), ("stopPrice", "string"), ("limitPrice", "string"),
+                ("orderType", "uint8"), ("stopPriceOption", "uint8"), ("tif", "uint8"), ("deadline", "uint32"), ("sizePercentBps", "uint32")]
+T_CANCEL_TPSL = [("account", "address"), ("orderId", "string"), ("deadline", "uint32")]
+T_CANCEL_ALL_TPSL = [("account", "address"), ("marketId", "uint64"), ("deadline", "uint32")]
+
+
+def fields(spec):
+    return [{"name": n, "type": t} for n, t in spec]
+
+
+def w(v):
+    return int(v).to_bytes(32, "big")
+
+
+def action_hash(selector, *words):
+    return keccak(keccak(selector.encode()) + b"".join(w(x) for x in words))
+
+
+def recover(primary, spec, message, v, r, s):
+    typed = {"types": {"EIP712Domain": T_DOMAIN, primary: fields(spec)}, "primaryType": primary,
+             "domain": {"name": "RISEx", "version": "1", "chainId": 11155931, "verifyingContract": VERIFYING}, "message": message}
+    return Account.recover_message(encode_typed_data(full_message=typed), vrs=(v, r, s))
+
+
+def market(mid, name, step, tick, min_size, lev, mark, **kw):
+    return {"market_id": mid, "display_name": name, "category": kw.pop("category", "commodity"), "active": kw.pop("active", True), "reduce_only": kw.pop("reduce_only", False),
+            "post_only": kw.pop("post_only", False), "mark_price": str(mark), "last_price": str(mark),
+            "config": {"name": name, "step_size": step, "step_price": tick, "min_order_size": min_size, "max_leverage": str(lev), "match_price_band": "0.05", "unlocked": kw.pop("unlocked", True)}}
+
+
+class FakeRisex:
+    """Имитация RISEx: рынки, позиции, TP/SL-ордера, номера подписей (повтор номера — ошибка), проверка каждой подписи. Вызывается как transport(method, url, headers, params, body, timeout)."""
+    base = "https://api.testnet.rise.trade"
+
+    def __init__(self):
+        self.markets = {XAU: market(XAU, "XAU/USDC", "0.001", "0.1", "0.1", 20, "3639.0"), XAG: market(XAG, "XAG/USDC", "0.01", "0.001", "1", 10, "45.5"),
+                        DEAD: market(DEAD, "SPY/USDC", "0.01", "0.01", "1", 10, "500", category="index_etf", active=False)}
+        self.marks = {XAU: Decimal("3639.0"), XAG: Decimal("45.5")}
+        self.pos = {}                                   # market_id -> {"size": signed Decimal, "entry": Decimal}
+        self.tpsl, self.calls, self.used = [], [], set()
+        self.anchor, self.stale_nonce = 5, 0
+        self.liquidity = {XAU: True, XAG: True}
+        self.unfilled = 0                               # сколько ближайших рыночных ордеров биржа «не исполнит» (нет заявок в стакане)
+        self.fail_tpsl = None
+        self.registered = 1                             # статус ключа-подписанта: 0 нет, 1 активен, 2 отозван
+        self.equity = Decimal("1000")
+        self.n = 100
+        self.leverage = {}
+
+    # ----- служебное -----
+    def writes(self, path=None):
+        return [c for c in self.calls if c["method"] == "POST" and (path is None or c["path"] == path)]
+
+    def nxt(self):
+        return max([i for a, i in self.used if a == self.anchor] + [-1]) + 1
+
+    def err(self, status, code, message):
+        return status, {"error": {"code": code, "message": message}}, {}
+
+    def ok(self, data):
+        return 200, {"data": data, "request_id": "r"}, {}
+
+    def check_permit(self, permit, expected_hash):
+        """Подпись permit: восстанавливается подписант и сверяется с зарегистрированным; номер подписи расходуется один раз."""
+        try:
+            sig = base64.b64decode(permit["signature"])
+            assert len(sig) == 64
+            r, s = int.from_bytes(sig[:32], "big"), bytearray(sig[32:])
+            v = 28 if s[0] & 0x80 else 27
+            s[0] &= 0x7F
+            msg = {"account": ACC, "target": ROUTER, "hash": expected_hash, "nonceAnchor": int(permit["nonce_anchor"]), "nonceBitmap": int(permit["nonce_bitmap_index"]), "deadline": int(permit["deadline"])}
+            who = recover("VerifyWitness", T_WITNESS, msg, v, r, int.from_bytes(s, "big"))
+        except Exception as e:                                                 # noqa: BLE001
+            return self.err(400, "InvalidArgument", f"bad permit: {e}")
+        if who != SIGNER or permit["signer"] != SIGNER or permit["account"] != ACC:
+            return self.err(403, "PermissionDenied", "signature does not match signer")
+        key = (int(permit["nonce_anchor"]), int(permit["nonce_bitmap_index"]))
+        if key in self.used:
+            return self.err(400, "FailedPrecondition", "NonceUsed")
+        self.used.add(key)
+        return None
+
+    def check_typed(self, primary, spec, message, body):
+        sig = base64.b64decode(body["signature"])
+        assert len(sig) == 65 and sig[64] in (27, 28)
+        who = recover(primary, spec, message, sig[64], int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:64], "big"))
+        if who != SIGNER or body["signer"] != SIGNER:
+            return self.err(403, "PermissionDenied", "signature does not match signer")
+        return None
+
+    def position_rows(self):
+        out = []
+        for mid, p in self.pos.items():
+            if p["size"] == 0:
+                continue
+            m = self.markets[mid]
+            out.append({"market_id": mid, "market_name": m["display_name"], "size": format(p["size"], "f"), "avg_entry_price": format(p["entry"], "f"), "mark_price": format(self.marks[mid], "f"),
+                        "leverage": str(self.leverage.get(mid, 1)), "liquidation_price": "0", "unrealized_pnl": format((self.marks[mid] - p["entry"]) * p["size"], "f"),
+                        "initial_margin_requirement": "10", "side": 0})
+        return out
+
+    # ----- запросы -----
+    def __call__(self, method, url, headers, params, body, timeout):
+        path = url[len(self.base):]
+        self.calls.append({"method": method, "path": path, "params": params, "body": body})
+        try:
+            fn = self.routes(method, path)
+        except KeyError:
+            return self.err(404, "NotFound", f"no route {method} {path}")
+        return fn(params or {}, body)
+
+    def routes(self, method, path):
+        if method == "GET":
+            if path.startswith("/v1/nonce-state/"):
+                return self.r_nonce
+            return {"/v1/auth/eip712-domain": self.r_domain, "/v1/system/config": self.r_config, "/v1/markets": self.r_markets, "/v1/portfolio/details": self.r_portfolio,
+                    "/v1/orders/tpsl": self.r_tpsl_list, "/v1/orders/open": lambda p, b: self.ok({"orders": []}), "/v1/trade-history": lambda p, b: self.ok({"trades": []}),
+                    "/v1/auth/session-key-status": lambda p, b: self.ok({"status": self.registered})}[path]
+        return {"/v1/account/leverage": self.r_leverage, "/v1/orders/place": self.r_place, "/v1/orders/tpsl": self.r_tpsl_place, "/v1/orders/tpsl/cancel": self.r_tpsl_cancel,
+                "/v1/orders/tpsl/cancel-all": self.r_tpsl_cancel_all, "/v1/orders/cancel-all": self.r_cancel_all}[path]
+
+    def r_domain(self, p, b):
+        return self.ok({"name": "RISEx", "version": "1", "chain_id": "11155931", "verifying_contract": VERIFYING})
+
+    def r_config(self, p, b):
+        return self.ok({"addresses": {"router": ROUTER}})
+
+    def r_nonce(self, p, b):
+        idx = self.nxt()
+        if self.stale_nonce:                                                   # кто-то (сайт) уже занял номер: бот узнаёт об этом только из ошибки
+            self.stale_nonce -= 1
+            idx = max(0, idx - 1)
+        return self.ok({"nonce_anchor": str(self.anchor), "current_bitmap_index": idx})
+
+    def r_markets(self, p, b):
+        rows = [dict(m, mark_price=str(self.marks.get(mid, m["mark_price"]))) for mid, m in self.markets.items()]
+        if p.get("market_ids"):
+            rows = [m for m in rows if m["market_id"] == str(p["market_ids"])]
+        return self.ok({"markets": rows})
+
+    def r_portfolio(self, p, b):
+        used = Decimal(10) * len([1 for x in self.pos.values() if x["size"]])
+        return self.ok({"summary": {"total_account_value": str(self.equity), "cross_margin_balance": str(self.equity), "free_collateral": str(self.equity - used), "total_initial_margin": str(used),
+                                    "usdc_balance": str(self.equity)}, "positions": self.position_rows()})
+
+    def r_leverage(self, p, b):
+        bad = self.check_permit(b["permit_params"], action_hash("RISE_PERPS_UPDATE_LEVERAGE_V1", int(b["market_id"]), int(b["leverage"])))
+        if bad:
+            return bad
+        if int(b["leverage"]) > float(self.markets[b["market_id"]]["config"]["max_leverage"]):
+            return self.err(400, "InvalidArgument", "leverage exceeds market maximum")
+        self.leverage[b["market_id"]] = int(b["leverage"])
+        return self.ok({})
+
+    def r_place(self, p, b):
+        flags = b["side"] | (b["post_only"] << 1) | (int(b["reduce_only"]) << 2) | (b["stp_mode"] << 3) | (b["order_type"] << 5) | (b["time_in_force"] << 6)
+        order_data = (b["market_id"] << 70) | (b["size_steps"] << 38) | (b["price_ticks"] << 14) | (flags << 6) | (1 << 1)
+        bad = self.check_permit(b["permit"], action_hash("RISE_PERPS_PLACE_ORDER_V1", 1, order_data, 0, 0, 0))
+        if bad:
+            return bad
+        mid = str(b["market_id"])
+        m = self.markets[mid]
+        step, tick = Decimal(m["config"]["step_size"]), Decimal(m["config"]["step_price"])
+        size, bound, buy = b["size_steps"] * step, b["price_ticks"] * tick, b["side"] == 0
+        mark = self.marks[mid]
+        if abs(bound / mark - 1) > Decimal(m["config"]["match_price_band"]):
+            return self.err(400, "InvalidArgument", "price outside match price band")
+        cur = self.pos.get(mid, {"size": Decimal(0), "entry": mark})
+        if b["reduce_only"]:
+            if cur["size"] == 0 or (cur["size"] > 0) == buy:
+                return self.err(400, "FailedPrecondition", "reduce-only order would increase position")
+            size = min(size, abs(cur["size"]))
+        crossed = (mark <= bound) if buy else (mark >= bound)
+        if self.unfilled > 0 or not self.liquidity.get(mid, True) or not crossed:
+            self.unfilled = max(0, self.unfilled - 1)
+            return self.ok({"order_id": "9", "filled_quantity": "0", "avg_filled_price": "0", "message": "Order not filled"})
+        signed = size if buy else -size
+        new = cur["size"] + signed
+        entry = mark if cur["size"] == 0 or (cur["size"] > 0) == buy else cur["entry"]
+        if cur["size"] != 0 and (cur["size"] > 0) == buy:
+            entry = (cur["entry"] * abs(cur["size"]) + mark * size) / (abs(cur["size"]) + size)
+        self.pos[mid] = {"size": new, "entry": entry if new != 0 else mark}
+        self.n += 1
+        return self.ok({"order_id": str(self.n), "filled_quantity": str(int(size * WAD)), "avg_filled_price": str(int(mark * WAD))})
+
+    def r_tpsl_place(self, p, b):
+        if self.fail_tpsl:
+            return self.err(400, "InvalidArgument", self.fail_tpsl)
+        enums = {"side": {"BUY": 0, "SELL": 1}, "stop": {"TAKE_PROFIT": 0, "STOP_LOSS": 1}, "opt": {"LAST_TRADED_PRICE": 0, "MARK_PRICE": 1}, "tif": {"GTC": 0, "GTT": 1, "FOK": 2, "IOC": 3}}
+        msg = {"account": ACC, "marketId": int(b["market_id"]), "side": enums["side"][b["side"]], "size": b["size"], "stopType": enums["stop"][b["stop_type"]], "stopPrice": b["stop_price"],
+               "limitPrice": b["limit_price"], "orderType": 0 if b["order_type"] == "MARKET" else 1, "stopPriceOption": enums["opt"][b["stop_price_option"]], "tif": enums["tif"][b["tif"]],
+               "deadline": b["deadline"], "sizePercentBps": b["size_percent_bps"]}
+        bad = self.check_typed("PlaceTpslOrder", T_PLACE_TPSL, msg, b)
+        if bad:
+            return bad
+        mid, mark, price = b["market_id"], self.marks[b["market_id"]], Decimal(b["stop_price"])
+        close_long = b["side"] == "SELL"
+        stop = b["stop_type"] == "STOP_LOSS"
+        if stop == close_long and price >= mark or stop != close_long and price <= mark:
+            return self.err(400, "InvalidArgument", ("stop loss" if stop else "take profit") + " price must be on the other side of mark price")
+        if Decimal(b["size"]) <= 0:
+            return self.err(400, "InvalidArgument", "invalid size: 0")
+        self.n += 1
+        self.tpsl.append({"order_id": str(self.n), "market_id": mid, "side": b["side"], "size": b["size"], "stop_type": b["stop_type"], "stop_price": b["stop_price"],
+                          "size_percent_bps": b["size_percent_bps"], "status": "TPSL_ORDER_STATUS_ACCEPTED"})
+        return self.ok({"order_id": str(self.n)})
+
+    def r_tpsl_list(self, p, b):
+        rows = [o for o in self.tpsl if not p.get("market_id") or o["market_id"] == str(p["market_id"])]
+        return self.ok({"orders": rows})
+
+    def r_tpsl_cancel(self, p, b):
+        msg = {"account": ACC, "orderId": b["order_id"], "deadline": b["deadline"]}
+        bad = self.check_typed("CancelTpslOrder", T_CANCEL_TPSL, msg, b)
+        if bad:
+            return bad
+        self.tpsl = [o for o in self.tpsl if o["order_id"] != b["order_id"]]
+        return self.ok({})
+
+    def r_tpsl_cancel_all(self, p, b):
+        msg = {"account": ACC, "marketId": int(b["market_id"]), "deadline": b["deadline"]}
+        bad = self.check_typed("CancelAllTpslOrders", T_CANCEL_ALL_TPSL, msg, b)
+        if bad:
+            return bad
+        n = len([o for o in self.tpsl if o["market_id"] == b["market_id"]])
+        self.tpsl = [o for o in self.tpsl if o["market_id"] != b["market_id"]]
+        return self.ok({"cancelled_count": n})
+
+    def r_cancel_all(self, p, b):
+        return self.check_permit(b["permit"], action_hash("RISE_PERPS_CANCEL_ALL_ORDERS_V1", int(b["market_id"]))) or self.ok({})
+
+
+def adapter(fake=None, **kw):
+    fake = fake or FakeRisex()
+    a = RisexAdapter(ACC, SIGNER_KEY, "testnet", max_usd=kw.pop("max_usd", 100000), transport=fake, sleep=lambda s: None, **kw)
+    a.client()._sleep = lambda s: None
+    a.fake = fake
+    return a
+
+
+XAU_SYM = "XAU/USDT:USDT"
+
+
+def test_symbols_map_to_usdc_markets_and_check_symbol_reports_what_exists():
+    a = adapter()
+    r = a.check_symbol(XAU_SYM)
+    assert r["ok"] is True and r["price"] == pytest.approx(3639.0) and r["max_leverage"] == 20 and r["min_order"] == "0.1 XAU"
+    miss = a.check_symbol("NOPE/USDT:USDT")
+    assert miss["ok"] is False and "XAU" in miss["note"] and "SPY" in miss["note"]
+    assert a.check_symbol("SPY/USDT:USDT")["note"] == "рынок закрыт для торговли"                       # рынок есть, но выключен
+    assert a.last_price(XAU_SYM) == pytest.approx(3639.0)
+    assert a.min_order_value(XAU_SYM) == pytest.approx(363.9)
+    with pytest.raises(ExchangeError, match="нет рынка CL/USDC"):
+        a.open_market("CL/USDT:USDT", "long", 100)
+    with pytest.raises(ExchangeError, match="закрыт для торговли"):
+        a.open_market("SPY/USDT:USDT", "long", 100)
+
+
+def test_long_entry_sets_leverage_sends_a_signed_ioc_order_then_stop_on_whole_position_and_takes():
+    a = adapter()
+    f = a.fake
+    r = a.open_market(XAU_SYM, "long", 1000, leverage=5, stop=3550.0, takes=[(3700.0, 50), (3750.0, 50)])
+    assert r["status"] == "sent" and r["amount"] == pytest.approx(0.274) and r["price"] == pytest.approx(3639.0) and r["leverage"] == 5 and "warn" not in r
+    assert f.leverage[XAU] == 5
+    place = f.writes("/v1/orders/place")
+    assert len(place) == 1
+    body = place[0]["body"]
+    assert body["side"] == 0 and body["order_type"] == 0 and body["time_in_force"] == 3 and body["reduce_only"] is False and body["size_steps"] == 274
+    assert body["price_ticks"] * 0.1 == pytest.approx(3639.0 * 1.01, rel=1e-3)                                  # граница цены — 1 % выше марки (покупка)
+    tp = f.writes("/v1/orders/tpsl")
+    assert [(x["body"]["stop_type"], x["body"]["side"], x["body"]["size"], x["body"]["size_percent_bps"]) for x in tp] == [("STOP_LOSS", "SELL", "0.274", 10000), ("TAKE_PROFIT", "SELL", "0.137", 0),
+                                                                                                                           ("TAKE_PROFIT", "SELL", "0.137", 0)]
+    assert [o["stop_price"] for o in f.tpsl] == ["3550", "3700", "3750"] and all(o["status"] == "TPSL_ORDER_STATUS_ACCEPTED" for o in f.tpsl)
+    assert [o["kind"] for o in r["orders"]] == ["stop", "take", "take"]
+    idxs = sorted(i for _, i in f.used)                                                                           # каждое действие — свой номер подписи, подряд, без повторов
+    assert idxs == list(range(len(idxs))) and len(idxs) == 2                                                      # плечо и ордер (TP/SL подписываются без номера)
+    pos = a.positions()
+    assert pos[0]["symbol"] == "XAU/USDC" and pos[0]["side"] == "long" and pos[0]["size"] == pytest.approx(0.274) and pos[0]["entry"] == pytest.approx(3639.0)
+    acc = a.account()
+    assert acc["equity"] == 1000 and acc["free"] == 990 and acc["used"] == 10
+    assert sorted(o["type"] for o in a.open_orders()) == ["stop", "take", "take"]
+    assert a.stop_prices(XAU_SYM, "long") == [3550.0]
+
+
+def test_short_entry_uses_sell_side_negative_position_and_buy_protection():
+    a = adapter()
+    f = a.fake
+    r = a.open_market(XAU_SYM, "short", 1000, leverage=3, stop=3720.0, takes=[(3560.0, 100)])
+    assert r["status"] == "sent"
+    assert f.writes("/v1/orders/place")[0]["body"]["side"] == 1
+    assert [(o["stop_type"], o["side"]) for o in f.tpsl] == [("STOP_LOSS", "BUY"), ("TAKE_PROFIT", "BUY")]
+    assert f.pos[XAU]["size"] == Decimal("-0.274")
+    p = a.positions()[0]
+    assert p["side"] == "short" and p["size"] == pytest.approx(0.274)                                              # у шорта размер отрицательный, сторона — по знаку
+    assert a.stop_prices(XAU_SYM, "short") == [3720.0]
+
+
+def test_levels_on_the_wrong_side_and_oversized_or_tiny_orders_are_rejected_before_anything_is_sent():
+    a = adapter()
+    f = a.fake
+    with pytest.raises(ExchangeError, match="Стоп"):
+        a.open_market(XAU_SYM, "long", 1000, 2, stop=3700.0, takes=[(3700.0, 100)])
+    with pytest.raises(ExchangeError, match="Тейк"):
+        a.open_market(XAU_SYM, "short", 1000, 2, stop=3700.0, takes=[(3700.0, 100)])
+    with pytest.raises(ExchangeError, match="минимального ордера"):
+        a.open_market(XAU_SYM, "long", 100, 2)                                                                     # 100 $ < 0.1 XAU
+    small = adapter(max_usd=500)
+    with pytest.raises(ExchangeError, match="TRADE_MAX_USD|максим|больше"):
+        small.open_market(XAU_SYM, "long", 1000, 2)
+    assert f.writes() == [] and small.fake.writes() == []
+
+
+def test_leverage_is_an_integer_not_above_the_market_maximum():
+    a = adapter()
+    r = a.open_market(XAU_SYM, "long", 500, leverage=50)
+    assert r["leverage"] == 20 and r["leverage_clamped"] is True and r["leverage_requested"] == 50 and a.fake.leverage[XAU] == 20
+    b = adapter()
+    r = b.open_market(XAU_SYM, "long", 500, leverage=2.7)
+    assert r["leverage"] == 2 and b.fake.leverage[XAU] == 2
+
+
+def test_take_below_the_minimum_order_is_skipped_with_a_visible_warning_and_the_last_take_takes_the_rest():
+    a = adapter()
+    r = a.open_market(XAU_SYM, "long", 500, 2, stop=3550.0, takes=[(3700.0, 50), (3750.0, 50)])                   # 0.137 XAU: половина 0.068 меньше минимума 0.1
+    assert r["status"] == "sent" and r["amount"] == pytest.approx(0.137)
+    assert "тейк 3700 пропущен" in r["warn"] and "0.1" in r["warn"]
+    takes = [o for o in a.fake.tpsl if o["stop_type"] == "TAKE_PROFIT"]
+    assert [(o["stop_price"], o["size"]) for o in takes] == [("3750", "0.137")]
+
+
+def test_thin_book_is_retried_and_a_totally_empty_one_ends_with_a_clear_error_and_no_position():
+    a = adapter()
+    a.fake.unfilled = 2                                                                                            # две попытки без исполнения, третья проходит
+    r = a.open_market(XAU_SYM, "long", 1000, 2)
+    assert r["status"] == "sent" and len(a.fake.writes("/v1/orders/place")) == 3 and a.fake.pos[XAU]["size"] == Decimal("0.274")
+    b = adapter()
+    b.fake.liquidity[XAU] = False
+    with pytest.raises(ExchangeError, match="не исполнился"):
+        b.open_market(XAU_SYM, "long", 1000, 2)
+    assert b.fake.pos == {} and b.fake.tpsl == []
+
+
+def test_if_stop_or_takes_cannot_be_placed_the_fresh_position_is_closed_not_left_unprotected():
+    a = adapter()
+    a.fake.fail_tpsl = "Maximum TP/SL orders reached"
+    with pytest.raises(ExchangeError, match="стоп/тейки не поставлены.*позиция закрыта"):
+        a.open_market(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 100)])
+    assert a.fake.pos[XAU]["size"] == 0
+
+
+def test_a_used_nonce_is_resynced_and_the_action_retried_once():
+    a = adapter()
+    f = a.fake
+    f.used.add((5, 0))                                                                                              # номер 0 уже занят (например, действием с сайта RISEx)
+    f.stale_nonce = 1                                                                                               # а nonce-state отдаёт устаревшее «следующий свободный — 0»
+    r = a.open_market(XAU_SYM, "long", 1000, 2)
+    assert r["status"] == "sent" and f.pos[XAU]["size"] == Decimal("0.274") and f.leverage[XAU] == 2
+    assert len(f.writes("/v1/account/leverage")) == 2                                                               # первая попытка отвергнута (NonceUsed), вторая — с новым номером
+    assert sorted(i for _, i in f.used) == [0, 1, 2]                                                                # дальше номера идут подряд, без повторов
+
+
+def test_a_nonce_error_that_repeats_is_reported_and_not_retried_forever():
+    a = adapter()
+    f = a.fake
+    f.used.update({(5, i) for i in range(0, 3)})
+    f.stale_nonce = 5                                                                                               # биржа упорно отдаёт занятые номера
+    with pytest.raises(RisexError, match="NonceUsed"):
+        a.open_market(XAU_SYM, "long", 1000, 2)
+    assert len(f.writes("/v1/account/leverage")) == 2 and f.pos == {}
+
+
+def test_wrong_signer_is_reported_with_a_hint_and_nothing_changes():
+    f = FakeRisex()
+    a = RisexAdapter(ACC, "0x" + "33" * 32, "testnet", max_usd=100000, transport=f, sleep=lambda s: None)       # ключ не того подписанта: биржа не узнаёт подпись
+    a.client()._sleep = lambda s: None
+    with pytest.raises(RisexError, match="подпись не совпала") as e:
+        a.open_market(XAU_SYM, "long", 1000, 2)
+    assert e.value.status == 403 and f.pos == {} and f.tpsl == [] and f.writes("/v1/orders/place") == []
+    assert explain("signature does not match signer").startswith("подпись не совпала")
+
+
+def test_set_stop_places_the_new_one_first_then_removes_the_old_and_leaves_takes():
+    a = adapter()
+    a.open_market(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 100)])
+    f = a.fake
+    f.calls.clear()
+    r = a.set_stop(XAU_SYM, "long", 3600.5)
+    assert r["status"] == "sent" and r["removed_old"] == 1
+    order = [c["path"] for c in f.writes()]
+    assert order == ["/v1/orders/tpsl", "/v1/orders/tpsl/cancel"]                                                  # сначала новый стоп, потом снятие старого
+    assert sorted((o["stop_type"], o["stop_price"]) for o in f.tpsl) == [("STOP_LOSS", "3600.5"), ("TAKE_PROFIT", "3700")]
+    assert a.set_stop(XAU_SYM, "short", 3700.0)["status"] == "skipped"                                             # встречной позиции нет
+
+
+def test_stop_above_the_market_on_a_long_is_rejected_by_the_exchange_and_reported_not_swallowed():
+    a = adapter()
+    a.open_market(XAU_SYM, "long", 1000, 2, stop=3550.0)
+    with pytest.raises(RisexError, match="цена стопа с неверной стороны|stop loss"):
+        a.set_stop(XAU_SYM, "long", 3700.0)
+    assert [o["stop_price"] for o in a.fake.tpsl] == ["3550"]                                                      # прежний стоп на месте
+
+
+def test_close_market_full_partial_missing_and_orders_are_removed_with_the_position():
+    a = adapter()
+    a.open_market(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 100)])
+    r = a.close_market(XAU_SYM, "long", 0.5)
+    assert r["status"] == "sent" and r["closed"] == pytest.approx(0.137) and a.fake.pos[XAU]["size"] == Decimal("0.137")
+    close = a.fake.writes("/v1/orders/place")[-1]["body"]
+    assert close["reduce_only"] is True and close["side"] == 1
+    assert a.close_market(XAU_SYM, "short", 1.0)["status"] == "skipped"
+    assert a.close_market(XAU_SYM, "long", 1.0)["status"] == "sent" and a.fake.pos[XAU]["size"] == 0
+    assert a.positions() == []
+    a.open_market(XAU_SYM, "long", 1000, 2, stop=3550.0)
+    assert a.clear_orders(XAU_SYM, "long") >= 1 and a.fake.tpsl == []
+
+
+def test_close_that_does_not_fill_raises_and_leaves_the_position():
+    a = adapter()
+    a.open_market(XAU_SYM, "short", 1000, 2)
+    a.fake.liquidity[XAU] = False
+    with pytest.raises(ExchangeError, match="закрытие не исполнилось"):
+        a.close_market(XAU_SYM, "short", 1.0)
+    assert a.fake.pos[XAU]["size"] == Decimal("-0.274")
+
+
+def test_close_all_cancels_orders_and_closes_every_position_and_reports_per_position_errors():
+    a = adapter()
+    a.open_market(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 100)])
+    a.open_market("XAG/USDT:USDT", "short", 300, 2, stop=48.0)
+    r = a.close_all()
+    assert len(r["closed"]) == 2 and r["errors"] == [] and r["cancelled"] == 3
+    assert a.fake.tpsl == [] and a.positions() == []
+    b = adapter()
+    b.open_market(XAU_SYM, "long", 1000, 2)
+    b.open_market("XAG/USDT:USDT", "long", 300, 2)
+    b.fake.liquidity[XAG] = False
+    r = b.close_all()
+    assert [x["symbol"] for x in r["closed"]] == ["XAU/USDC"] and len(r["errors"]) == 1 and "XAG/USDC" in r["errors"][0]
+
+
+def test_not_configured_adapter_explains_how_to_connect():
+    a = RisexAdapter("", "", "testnet")
+    with pytest.raises(NotConfigured, match="/risex"):
+        a.positions()
+    assert a.describe()["name"] == "risex" and a.describe()["label"] == "RISEx" and a.describe()["net"] == "testnet" and a.describe()["testnet"] is True
+
+
+def test_verify_accepts_a_registered_api_key_and_rejects_bad_ones_with_clear_texts():
+    f = FakeRisex()
+    ok = verify_risex(ACC, SIGNER_KEY, "testnet", transport=f)
+    assert ok["account"] == ACC and ok["signer"] == SIGNER and ok["equity"] == 1000 and ok["net"] == "testnet"
+    assert verify_risex(ACC, SIGNER_KEY[2:], "testnet", transport=f)["signer"] == SIGNER                           # ключ без 0x тоже годится
+    with pytest.raises(ValueError, match="Адрес аккаунта"):
+        verify_risex("0x123", SIGNER_KEY, "testnet", transport=f)
+    with pytest.raises(ValueError, match="Приватный ключ"):
+        verify_risex(ACC, "не ключ", "testnet", transport=f)
+    with pytest.raises(ValueError, match="основного кошелька"):
+        verify_risex(ACC, MAIN_KEY, "testnet", transport=f)
+    f.registered = 0
+    with pytest.raises(ValueError, match="не зарегистрирован"):
+        verify_risex(ACC, SIGNER_KEY, "testnet", transport=f)
+    f.registered = 2
+    with pytest.raises(ValueError, match="отозван"):
+        verify_risex(ACC, SIGNER_KEY, "testnet", transport=f)
+
+
+def test_the_trading_log_never_contains_the_signer_key_even_inside_an_exchange_error(tmp_path, monkeypatch):
+    from app import tradelog
+    monkeypatch.setenv("TRADE_LOG_FILE", str(tmp_path / "t.log"))
+    tradelog._logger = None
+    a = adapter()
+    a.fake.fail_tpsl = "rejected for key " + SIGNER_KEY[2:]                                                         # биржа «эхом» вернула ключ в тексте ошибки
+    with pytest.raises(ExchangeError):
+        a.open_market(XAU_SYM, "long", 1000, 2, stop=3550.0)
+    text = (tmp_path / "t.log").read_text(encoding="utf-8")
+    assert "order_fail" in text and "exchange_fail" in text and SIGNER_KEY[2:] not in text and SIGNER_KEY not in text
+    tradelog._logger = None
+
+
+def test_adapter_for_builds_risex_from_the_saved_account_and_it_is_not_a_crypto_exchange(auth_env):
+    from app.db import EXCHANGES, TRADFI_EXCHANGES
+    from app.secrets_store import encrypt
+    from app.trading import adapters_for
+    db = auth_env
+    uid = db.check_login("alice", "alice-password")["id"]
+    assert isinstance(adapter_for(db, uid, "risex"), DryRunAdapter)
+    db.set_exchange_account(uid, "risex", ACC, encrypt(SIGNER_KEY, db.path), True, SIGNER, net="testnet")
+    a = adapter_for(db, uid, "risex")
+    assert isinstance(a, RisexAdapter) and a.account_addr == ACC and a.signer_key == SIGNER_KEY and a.net == "testnet" and a.testnet is True and a.user_id == uid
+    assert adapter_for(db, uid, "risex") is a
+    db.set_exchange_account(uid, "risex", ACC, encrypt(SIGNER_KEY, db.path), False, SIGNER, net="mainnet")
+    b = adapter_for(db, uid, "risex")
+    assert b is not a and b.net == "mainnet" and b.testnet is False
+    assert "risex" not in adapters_for(db, uid) and "risex" in adapters_for(db, uid, tradfi=True) and "risex" not in EXCHANGES and "risex" in TRADFI_EXCHANGES
+
+
+def test_panic_includes_a_connected_risex_account_even_though_crypto_lists_do_not(auth_env):
+    from app.secrets_store import encrypt
+    from app.trading import adapters_for
+    import app.trading as trading
+    db = auth_env
+    uid = db.check_login("alice", "alice-password")["id"]
+    sub = db.add_tradfi_sub(uid, "золото", "gold", {"x": 1}, {"closed": 0, "wins": 0, "pnl": 0, "positions": [], "outbox": []})
+    db.set_tradfi_auto(uid, sub["id"] if isinstance(sub, dict) else sub, "risex", open=True)
+    db.set_exchange_account(uid, "risex", ACC, encrypt(SIGNER_KEY, db.path), True, SIGNER, net="testnet")
+    fake = FakeRisex()
+    real = adapter_for(db, uid, "risex")
+    real._transport = fake
+    real._client = None
+    real._sleep = lambda s: None
+    real.client()._sleep = lambda s: None
+    real.open_market(XAU_SYM, "long", 1000, 2, stop=3550.0)
+    r = manage.panic(db, adapters_for(db, uid), uid)
+    assert any(c["symbol"] == "XAU/USDC" for c in r["closed"]) and r["errors"] == [] and fake.pos[XAU]["size"] == 0 and fake.tpsl == []
+    assert any(e["name"] == "risex" for e in r["exchanges"])
+    trading.forget_adapter(uid)
+    assert db.tradfi_sub(uid, sub["id"] if isinstance(sub, dict) else sub)["auto"]["risex"]["open"] is False        # автоторговля на RISEx выключена вместе со всем остальным

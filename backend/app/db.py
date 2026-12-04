@@ -167,6 +167,8 @@ def _hl_slots_n():
 
 HL_SLOTS = ("hyperliquid",) + tuple(f"hyperliquid{i}" for i in range(2, _hl_slots_n() + 1))
 EXCHANGES = HL_SLOTS + ("bybit", "upscale")                     # поддерживаемые биржи для торговли
+TRADFI_ONLY = ("risex",)                                        # биржи только для режима TradFi: в крипто-автомод (конфиги, монитор, сводка) не входят
+TRADFI_EXCHANGES = EXCHANGES + TRADFI_ONLY                      # куда может торговать автоторговля сигналами TradFi
 
 
 def is_hl(name):
@@ -575,17 +577,18 @@ class Database:
     def disable_all_auto(self, user_id, exchange=None):
         """Выключает открытие и управление у всех конфигов пользователя (выбранная база размера сохраняется). exchange — только на этой бирже (по умолчанию на всех).
         -> у скольких конфигов автомод был включён."""
-        names = EXCHANGES if exchange is None else (exchange,)
+        names = EXCHANGES if exchange is None else tuple(x for x in (exchange,) if x in EXCHANGES)            # крипто-конфиги знают только свои биржи (RISEx — только TradFi)
+        tnames = TRADFI_EXCHANGES if exchange is None else tuple(x for x in (exchange,) if x in TRADFI_EXCHANGES)
         n = 0
         with self.conn() as c:
             for row in c.execute("SELECT id, auto FROM tradfi_subs WHERE user_id=?", (user_id,)).fetchall():            # конфиги TradFi: открытие по сигналам выключается там же
                 auto = self.tradfi_auto(row["auto"])
-                if any(auto[x]["open"] for x in names):
-                    for x in names:
+                if any(auto[x]["open"] for x in tnames):
+                    for x in tnames:
                         auto[x]["open"] = False
                     c.execute("UPDATE tradfi_subs SET auto=? WHERE id=?", (json.dumps(auto, ensure_ascii=False), row["id"]))
                     n += 1
-            for row in c.execute("SELECT * FROM configs WHERE user_id=?", (user_id,)).fetchall():
+            for row in (c.execute("SELECT * FROM configs WHERE user_id=?", (user_id,)).fetchall() if names else []):
                 cfg = self._cfg(row)
                 if any(cfg["ex"][x]["open"] or cfg["ex"][x]["manage"] for x in names):
                     n += 1
@@ -815,7 +818,7 @@ class Database:
         trade_pct и leverage — свои доля и плечо для этой биржи поверх настроек конфига (None — как в конфиге)."""
         data = json.loads(raw) if isinstance(raw, str) and raw else (raw if isinstance(raw, dict) else {})
         out = {}
-        for name in EXCHANGES:
+        for name in TRADFI_EXCHANGES:
             x = data.get(name) if isinstance(data.get(name), dict) else {}
             out[name] = {"open": bool(x.get("open")), "base": x.get("base") if x.get("base") in Database.AUTO_BASES else "config",
                          "trade_pct": x.get("trade_pct") if isinstance(x.get("trade_pct"), (int, float)) and x.get("trade_pct") > 0 else None,

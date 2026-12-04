@@ -4,7 +4,7 @@ import pytest
 
 from app import db as db_mod, manage
 from app.config import load_settings
-from app.db import EXCHANGES, HL_SLOTS, hl_name, hl_slot, is_hl
+from app.db import EXCHANGES, HL_SLOTS, TRADFI_EXCHANGES, TRADFI_ONLY, hl_name, hl_slot, is_hl
 from app.main import create_app
 from app.trading import EXCHANGE_LABELS, DryRunAdapter, HyperliquidAdapter, adapter_for, adapters_for, forget_adapter
 from test_auth import H_, auth_env, client, login  # noqa: F401
@@ -22,7 +22,8 @@ def test_slots_are_exchanges_with_stable_names_and_labels():
     assert HL_SLOTS[0] == "hyperliquid" and HL_SLOTS == tuple(hl_name(i) for i in range(1, len(HL_SLOTS) + 1)) and len(HL_SLOTS) == 3
     assert EXCHANGES == HL_SLOTS + ("bybit", "upscale") and all(is_hl(n) for n in HL_SLOTS) and not is_hl("bybit")
     assert [hl_slot(n) for n in HL_SLOTS] == [1, 2, 3] and hl_name(1) == "hyperliquid" and hl_name("3") == "hyperliquid3"
-    assert EXCHANGE_LABELS["hyperliquid"] == "Hyperliquid" and EXCHANGE_LABELS["hyperliquid2"] == "Hyperliquid 2" and set(EXCHANGE_LABELS) == set(EXCHANGES)
+    assert EXCHANGE_LABELS["hyperliquid"] == "Hyperliquid" and EXCHANGE_LABELS["hyperliquid2"] == "Hyperliquid 2" and set(EXCHANGE_LABELS) == set(EXCHANGES) | set(TRADFI_ONLY)
+    assert EXCHANGE_LABELS["risex"] == "RISEx" and "risex" not in EXCHANGES and TRADFI_EXCHANGES == EXCHANGES + ("risex",)       # RISEx — только для TradFi
 
 
 def test_number_of_slots_is_an_env_setting_clamped_to_1_10(monkeypatch):

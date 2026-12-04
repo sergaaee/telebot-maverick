@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 
-from ..db import EXCHANGES, DbError, is_hl
+from ..db import TRADFI_EXCHANGES, DbError, is_hl
 from ..schemas import BacktestParams
 from ..timing import timings
 from ..service import ParamError, effective_params
@@ -410,7 +410,7 @@ class TradfiNotifier:
         """Биржи для страницы: подключён ли счёт (без него автоторговля — симуляция в журнале), боевой он или тестовый. Дополнительные счета Hyperliquid — только подключённые."""
         accounts = {a["exchange"]: a for a in self.db.list_exchange_accounts(user["id"])}
         out = []
-        for name in EXCHANGES:
+        for name in TRADFI_EXCHANGES:
             acc = accounts.get(name)
             if acc is None and is_hl(name) and name != "hyperliquid":
                 continue
@@ -425,7 +425,7 @@ class TradfiNotifier:
     def set_auto(self, user, sub_id, exchange, patch):
         """Настройки автоторговли конфига на одной бирже: open (открывать по сигналам), base ('config' | 'account'), trade_pct и leverage (своё для биржи; None — как в конфиге)."""
         sub = self.sub_of(user, sub_id)
-        if exchange not in EXCHANGES:
+        if exchange not in TRADFI_EXCHANGES:
             raise Refused(422, "Неизвестная биржа")
         clean = {}
         if "base" in patch:
@@ -465,7 +465,7 @@ class TradfiNotifier:
 
     def tickers_report(self, user, check=False):
         """Таблица тикеров инструментов по биржам; check=True — ещё и спрашивает рынки у подключённых счетов (есть ли контракт, цена, максимум плеча)."""
-        exchanges = [e for e in self.exchanges_of(user) if e["connected"] or e["name"] in ("hyperliquid", "bybit", "upscale")]
+        exchanges = [e for e in self.exchanges_of(user) if e["connected"] or e["name"] in ("hyperliquid", "bybit", "upscale", "risex")]
         table = tickers.table()
         rows = []
         for name in table:
@@ -501,7 +501,7 @@ class TradfiNotifier:
                 coin = sub["instrument"]
             subs.append({"id": sub["id"], "name": sub["name"], "instrument": sub["instrument"], "coin": coin, "paused": sub["paused"], "closed": st["closed"], "wins": st["wins"],
                          "pnl": st["pnl"], "open": len(st["positions"]), "queued": len(st["outbox"]), "problem": st.get("fault") or st.get("problem"), "error": st.get("error"), "created": sub["created"],
-                         "auto": sub["auto"], "trades": self.trades_of(sub), "tickers": {ex: self._ticker(sub["instrument"], ex) for ex in EXCHANGES}})
+                         "auto": sub["auto"], "trades": self.trades_of(sub), "tickers": {ex: self._ticker(sub["instrument"], ex) for ex in TRADFI_EXCHANGES}})
         return {"enabled": not self.off, "problem": self.off or None, "bot": None if self.off else self.bot[0], "telegram": bool((self.db.get_user(user["id"]) or user).get("telegram_id")), "max": self.max_subs,
                 "errors": list(dict.fromkeys(self.errors.values())), "subs": subs, "auto_enabled": self.auto is not None and autotrade.enabled(), "exchanges": self.exchanges_of(user)}
 

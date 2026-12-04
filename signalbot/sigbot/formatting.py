@@ -315,7 +315,7 @@ def list_message(configs, latest_by_id=None):
 
 
 # ---------- конфиги TradFi (настраиваются на сайте: панель TradFi → «Сигналы в Telegram») ----------
-EX_NAMES = {"bybit": "Bybit", "upscale": "Upscale"}
+EX_NAMES = {"bybit": "Bybit", "upscale": "Upscale", "risex": "RISEx"}
 TF_STATUS = {"pending": "ждёт входа", "opening": "входит", "open": "открыта", "closing": "закрывается", "unknown": "проверьте счёт"}
 LIVE = ("pending", "opening", "open", "closing", "unknown")
 
@@ -384,6 +384,7 @@ HELP = """🤖 <b>Бот сигналов Maverick</b>
 /hl [N] — подключить счёт Hyperliquid (адрес кошелька + ключ API-кошелька) и посмотреть его; N — номер аккаунта (/hl 2, /hl 3 — дополнительные)
 /bybit — подключить счёт Bybit (только USDT-фьючерсы; API-ключ и секрет без права вывода) и посмотреть его
 /upscale — подключить счёт Upscale (проп-трейдинг: личный API-ключ и выбор счёта; начните с демо-счёта)
+/risex — подключить счёт RISEx (только для автоторговли TradFi: адрес аккаунта и ключ API-кошелька; начните с тестовой сети)
 /ex &lt;№&gt; [hl|hl2|bybit|upscale …] — настройки конфига отдельно для биржи: доля, плечо, лимитный вход
 /close [hl|hl2|bybit|upscale] — закрыть любую позицию на счёте по рынку (целиком или долей)
 /tradelog [N] — лог автоторговли файлом (решения автомода, запросы к бирже, ошибки)

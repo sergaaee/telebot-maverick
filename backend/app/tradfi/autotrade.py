@@ -189,6 +189,8 @@ class AutoTrader:
             note += f"\nИсполнено по {real:g} (цена перед ордером {rec['entry_ref']:g})."
         if res.get("leverage_clamped"):
             note += f"\nℹ️ Плечо {res['leverage_requested']:g}x на бирже недоступно — вход с плечом {res['leverage']:g}x и тем же объёмом."
+        if res.get("warn"):                                              # биржа приняла вход, но часть защиты не поставлена (например тейк меньше минимального ордера)
+            note = (note or "") + f"\n⚠️ {res['warn']}."
         say(messages.auto_opened(t, rec, coin, sub["name"], label, tickers.label(t["instrument"], ex), note))
 
     @staticmethod

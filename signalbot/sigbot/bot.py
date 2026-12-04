@@ -22,6 +22,7 @@ from app.service import ParamError
 from app.secrets_store import SecretError, encrypt
 from app.tradelog import read_tail, trade_error, trade_log
 from app.trading import EXCHANGE_LABELS, adapter_for, adapters_for, forget_adapter, mask_address, verify_bybit, verify_hyperliquid
+from app.risex import verify_risex
 from app.upscale import ACCOUNT_TYPES as UP_TYPES, verify_upscale
 
 from app.trading import BYBIT_KEY
@@ -52,6 +53,7 @@ class SignalService:
         self._hl = {}                       # user_id -> шаг подключения Hyperliquid (ждём адрес кошелька / ключ API-кошелька)
         self._by = {}                       # user_id -> шаг подключения Bybit (ждём API-ключ / секрет)
         self._up = {}                       # user_id -> шаг подключения Upscale (ждём API-ключ, затем выбор счёта); ключ живёт только в памяти до выбора счёта
+        self._rx = {}                       # user_id -> шаг подключения RISEx (ждём адрес аккаунта, затем ключ API-кошелька); только для TradFi
         self._sl_err = {}                   # (конфиг, биржа) -> (текст, время) последней ошибки синхронизации стопа: не повторять сообщение каждые 5 минут
 
     # ---------------- отправка ----------------
@@ -112,7 +114,8 @@ class SignalService:
         if not user:
             self.send(chat, fm.NOT_LINKED)
             return
-        if self._hl_pending(chat, user, msg, text, cmd) or self._by_pending(chat, user, msg, text, cmd) or self._up_pending(chat, user, msg, text, cmd):         # идёт подключение счёта: сообщение — адрес кошелька / ключ
+        if (self._hl_pending(chat, user, msg, text, cmd) or self._by_pending(chat, user, msg, text, cmd) or self._up_pending(chat, user, msg, text, cmd)
+                or self._rx_pending(chat, user, msg, text, cmd)):         # идёт подключение счёта: сообщение — адрес кошелька / ключ
             return
         doc = msg.get("document")
         if doc:
@@ -340,8 +343,8 @@ class SignalService:
 
     @staticmethod
     def connect_cmd(exname):
-        """Команда подключения счёта биржи: /hl, /hl 2 …, /bybit, /upscale."""
-        return "/bybit" if exname == "bybit" else "/upscale" if exname == "upscale" else "/hl" + (f" {hl_slot(exname)}" if hl_slot(exname) > 1 else "")
+        """Команда подключения счёта биржи: /hl, /hl 2 …, /bybit, /upscale, /risex."""
+        return "/bybit" if exname == "bybit" else "/upscale" if exname == "upscale" else "/risex" if exname == "risex" else "/hl" + (f" {hl_slot(exname)}" if hl_slot(exname) > 1 else "")
 
     def cmd_hl(self, chat, user, arg):
         """Подключение счёта Hyperliquid (адрес кошелька + ключ API-кошелька) и состояние счёта. /hl — первый аккаунт, /hl 2, /hl 3 … — дополнительные (до HL_MAX_ACCOUNTS)."""
@@ -359,6 +362,7 @@ class SignalService:
         slot = slot if is_hl(slot) else "hyperliquid"
         self._by.pop(user["id"], None)
         self._up.pop(user["id"], None)
+        self._rx.pop(user["id"], None)
         self._hl[user["id"]] = {"step": "wallet", "testnet": bool(testnet), "until": time.time() + self.HL_TTL, "tries": 0, "slot": slot}
         net = "тестовая сеть" if testnet else "БОЕВАЯ сеть"
         label = EXCHANGE_LABELS[slot]
@@ -373,8 +377,8 @@ class SignalService:
 
     def cancel_hl(self, user):
         """Отменяет незавершённое подключение счёта (Hyperliquid или Bybit)."""
-        a, b, c = self._hl.pop(user["id"], None), self._by.pop(user["id"], None), self._up.pop(user["id"], None)
-        return a is not None or b is not None or c is not None
+        a, b, c, d = self._hl.pop(user["id"], None), self._by.pop(user["id"], None), self._up.pop(user["id"], None), self._rx.pop(user["id"], None)
+        return a is not None or b is not None or c is not None or d is not None
 
     def _delete(self, chat, msg):
         mid = (msg or {}).get("message_id")
@@ -456,6 +460,7 @@ class SignalService:
         net = net if net in self.BY_NETS else "testnet"
         self._hl.pop(user["id"], None)
         self._up.pop(user["id"], None)
+        self._rx.pop(user["id"], None)
         self._by[user["id"]] = {"step": "key", "net": net, "until": time.time() + self.HL_TTL, "tries": 0}
         keys = {"live": "Bybit → профиль → API → Create New Key", "testnet": "testnet.bybit.com → профиль → API → Create New Key",
                 "demo": "на bybit.com переключитесь в Demo Trading → профиль → API → Create New Key"}[net]
@@ -531,6 +536,7 @@ class SignalService:
     def start_upscale_connect(self, chat, user):
         self._hl.pop(user["id"], None)
         self._by.pop(user["id"], None)
+        self._rx.pop(user["id"], None)
         self._up[user["id"]] = {"step": "key", "until": time.time() + self.HL_TTL, "tries": 0}
         self.tg.send_message(chat, "🔌 <b>Подключение Upscale</b> (проп-трейдинг)\n\nПришлите <b>личный API-ключ</b> — он начинается с <code>usk_</code> и показывается один раз при создании в приложении Upscale. "
                                    "Торговля по API должна быть включена у нужного счёта (в приложении, у каждого счёта отдельно). Этим ключом нельзя выводить средства.\n\n"
@@ -607,6 +613,84 @@ class SignalService:
     def cmd_upscale(self, chat, user, arg):
         """Подключение счёта Upscale (личный API-ключ и выбор счёта) и состояние счёта."""
         self.ui.open(chat, user, "xu")
+
+    # ---------------- подключение счёта RISEx (только для TradFi: адрес аккаунта + ключ API-кошелька) ----------------
+    RX_NETS = {"testnet": "тестовая сеть", "mainnet": "БОЕВАЯ сеть"}
+
+    def start_risex_connect(self, chat, user, net="testnet"):
+        net = net if net in self.RX_NETS else "testnet"
+        self._hl.pop(user["id"], None)
+        self._by.pop(user["id"], None)
+        self._up.pop(user["id"], None)
+        self._rx[user["id"]] = {"step": "account", "net": net, "until": time.time() + self.HL_TTL, "tries": 0}
+        self.tg.send_message(chat, f"🔌 <b>Подключение RISEx</b> ({self.RX_NETS[net]}) — только для автоторговли <b>TradFi</b> (золото, серебро, нефть, SPY, QQQ).\n\n"
+                                   "Шаг 1 из 2: пришлите <b>адрес аккаунта RISEx</b> — адрес основного кошелька (0x… и 40 символов), под которым вы входите на RISEx.\n\n"
+                                   "Шаг 2: <b>приватный ключ API-кошелька</b>. Создайте его на сайте RISEx в разделе API: он умеет торговать, но не выводить средства. Ключ ОСНОВНОГО кошелька присылать нельзя — я его не приму.\n"
+                                   "Ваши сообщения с адресом и ключом я удалю из чата сразу после обработки; ключ хранится в базе зашифрованным. Отмена — кнопка ниже или /cancel.",
+                             keyboard=[[("Отмена", "rxx")]])
+
+    def _rx_pending(self, chat, user, msg, text, cmd):
+        """Сообщение в сценарии подключения RISEx: адрес аккаунта, затем ключ API-кошелька. True — сообщение съедено сценарием (команды сценарий отменяют)."""
+        st = self._rx.get(user["id"])
+        if not st:
+            return False
+        if time.time() > st["until"]:
+            self._rx.pop(user["id"], None)
+            self.send(chat, "⌛ Время подключения вышло. Начните заново: /risex")
+            return False
+        if cmd:
+            self._rx.pop(user["id"], None)
+            if cmd == "/cancel":
+                self.send(chat, "Подключение счёта отменено.")
+                return True
+            return False
+        tokens = text.split()
+        if not tokens:
+            return True
+        deleted = self._delete(chat, msg)                                              # адрес и ключ в чате не оставляем
+        if st["step"] == "account" and len(tokens) == 1:
+            account = tokens[0]
+            if not (account.startswith("0x") and len(account) == 42):
+                self.send(chat, "Адрес должен быть вида <code>0x…</code> (42 символа). Пришлите ещё раз или нажмите «Отмена».", keyboard=[[("Отмена", "rxx")]])
+                return True
+            st.update(account=account, step="key")
+            self.send(chat, "Шаг 2 из 2: пришлите <b>приватный ключ API-кошелька</b> (64 символа, можно с 0x). Сообщение с ключом я удалю сразу.", keyboard=[[("Отмена", "rxx")]])
+            return True
+        account, key = (tokens[0], tokens[1]) if len(tokens) >= 2 else (st.get("account", ""), tokens[0])
+        st["tries"] += 1
+        try:
+            res = verify_risex(account, key, st["net"], user_id=user["id"])
+        except ValueError as e:
+            if st["tries"] >= 5:
+                self._rx.pop(user["id"], None)
+                self.send(chat, f"❌ {esc(str(e))}\n\nСлишком много попыток — подключение отменено. Начните заново: /risex")
+                return True
+            st.update(account=account, step="key")
+            self.send(chat, f"❌ {esc(str(e))}\n\nПришлите ключ ещё раз (или «Отмена»).", keyboard=[[("Отмена", "rxx")]])
+            return True
+        try:
+            enc = encrypt(key if key.startswith("0x") else "0x" + key, self.db.path)
+        except SecretError as e:
+            self._rx.pop(user["id"], None)
+            self.send(chat, f"⚠️ Не удалось сохранить ключ: {esc(str(e))}")
+            return True
+        testnet = st["net"] == "testnet"
+        self.db.set_exchange_account(user["id"], "risex", res["account"], enc, testnet, res["signer"], net=st["net"])
+        forget_adapter(user["id"], "risex")
+        self._rx.pop(user["id"], None)
+        self.db.add_auto_log(user["id"], None, "exchange_connected", None, None, "info", {"exchange": "risex", "net": st["net"], "account": mask_address(res["account"])})
+        trade_log("account_connected", user=user["id"], exchange="risex", net=st["net"], account=mask_address(res["account"]), signer=mask_address(res["signer"]), message_deleted=deleted)
+        eq = res.get("equity")
+        self.send(chat, f"✅ <b>RISEx подключён</b> ({'тестовая сеть' if testnet else '<b>БОЕВАЯ сеть</b>'})\nАккаунт <code>{mask_address(res['account'])}</code> · API-кошелёк <code>{mask_address(res['signer'])}</code>"
+                        + (f"\nКапитал: {fm.num(eq, 2)} $" if eq is not None else "")
+                        + ("\n🧹 Ваши сообщения с адресом и ключом удалены из чата." if deleted else "\n⚠️ Не удалось удалить ваше сообщение с ключом — удалите его вручную (у себя и «у всех»).")
+                        + "\n\nАвтоторговля TradFi на RISEx выключена у всех конфигов: включайте её на сайте (TradFi → «Сигналы в Telegram» → конфиг → RISEx). "
+                          "Код проверен на тестовой сети RISEx; на боевой начните с малой доли сделки.")
+        return True
+
+    def cmd_risex(self, chat, user, arg):
+        """Подключение счёта RISEx (адрес аккаунта и ключ API-кошелька; только для TradFi) и состояние счёта."""
+        self.ui.open(chat, user, "xr")
 
     EX_ALIASES = {"hl": "hyperliquid", "hyper": "hyperliquid", "by": "bybit", "bb": "bybit", "bybit": "bybit", "up": "upscale", "upscale": "upscale"} | {
         alias: name for name in HL_SLOTS for alias in (name, f"hl{hl_slot(name)}", f"hyper{hl_slot(name)}")}                    # hl, hl2, hl3 … = аккаунты Hyperliquid

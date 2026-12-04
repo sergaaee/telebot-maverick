@@ -1,35 +1,35 @@
 """Тикеры инструментов TradFi на биржах, где по ним можно торговать автоматически.
 
-Данные и сигналы режима TradFi идут по рынкам HIP-3 Hyperliquid (dex «xyz»), а торговать можно и на самом Hyperliquid, и на Bybit, и на Upscale — там те же активы называются
+Данные и сигналы режима TradFi идут по рынкам HIP-3 Hyperliquid (dex «xyz»), а торговать можно и на самом Hyperliquid, и на Bybit, Upscale и RISEx — там те же активы называются
 по-своему. Таблица ниже (подтверждена владельцем, в боевых списках бирж не сверялась: проверка — «Проверить тикеры» на странице, она спрашивает рынки у подключённых счетов):
 
-    инструмент  Hyperliquid     Bybit (linear USDT)   Upscale
-    GOLD        xyz:GOLD        XAUUSDT               XAU
-    SILVER      xyz:SILVER      XAGUSDT               XAG
-    CL (WTI)    xyz:CL          CLUSDT                WTI
-    SP500       xyz:SP500       SPYUSDT               SP500
-    XYZ100      xyz:XYZ100      — (нет)               NAS100
+    инструмент  Hyperliquid     Bybit (linear USDT)   Upscale     RISEx
+    GOLD        xyz:GOLD        XAUUSDT               XAU         XAU/USDC
+    SILVER      xyz:SILVER      XAGUSDT               XAG         XAG/USDC
+    CL (WTI)    xyz:CL          CLUSDT                WTI         CL/USDC
+    SP500       xyz:SP500       SPYUSDT               SP500       SPY/USDC (ETF, ≈ 1/10 индекса)
+    XYZ100      xyz:XYZ100      — (нет)               NAS100      QQQ/USDC (ETF Nasdaq-100)
 
 Адаптеры биржи принимают символ в виде «БАЗА/USDT:USDT» и сами переводят его в свой: Hyperliquid — «БАЗА/USDC:USDC» (у HIP-3 база — «XYZ-GOLD»: так ccxt называет рынок xyz:GOLD),
-Bybit — как есть («XAU/USDT:USDT» — linear-контракт XAUUSDT), Upscale — по базовому активу. Поэтому здесь хранится база. Другое имя можно задать в TRADFI_TICKERS
+Bybit — как есть («XAU/USDT:USDT» — linear-контракт XAUUSDT), Upscale — по базовому активу, RISEx — рынок «БАЗА/USDC» (XAU/USDC). Поэтому здесь хранится база. Другое имя можно задать в TRADFI_TICKERS
 («gold:bybit=XAU,upscale=XAU;cl:upscale=WTI»; пустое значение — на этой бирже не торговать: «xyz100:bybit=»)."""
 import os
 
 from ..db import is_hl
 
 DEFAULT = {
-    "gold": {"hyperliquid": "XYZ-GOLD", "bybit": "XAU", "upscale": "XAU"},
-    "silver": {"hyperliquid": "XYZ-SILVER", "bybit": "XAG", "upscale": "XAG"},
-    "cl": {"hyperliquid": "XYZ-CL", "bybit": "CL", "upscale": "WTI"},
-    "sp500": {"hyperliquid": "XYZ-SP500", "bybit": "SPY", "upscale": "SP500"},
-    "xyz100": {"hyperliquid": "XYZ-XYZ100", "bybit": None, "upscale": "NAS100"},
+    "gold": {"hyperliquid": "XYZ-GOLD", "bybit": "XAU", "upscale": "XAU", "risex": "XAU"},
+    "silver": {"hyperliquid": "XYZ-SILVER", "bybit": "XAG", "upscale": "XAG", "risex": "XAG"},
+    "cl": {"hyperliquid": "XYZ-CL", "bybit": "CL", "upscale": "WTI", "risex": "CL"},
+    "sp500": {"hyperliquid": "XYZ-SP500", "bybit": "SPY", "upscale": "SP500", "risex": "SPY"},
+    "xyz100": {"hyperliquid": "XYZ-XYZ100", "bybit": None, "upscale": "NAS100", "risex": "QQQ"},
 }
-FAMILIES = ("hyperliquid", "bybit", "upscale")
+FAMILIES = ("hyperliquid", "bybit", "upscale", "risex")
 BYBIT_NAMES = {"XAU": "XAUUSDT", "XAG": "XAGUSDT", "CL": "CLUSDT", "SPY": "SPYUSDT"}
 
 
-# Где цена контракта того же масштаба, что у Hyperliquid xyz (их можно сравнивать): золото, серебро, нефть — везде; SP500 — на HL и Upscale (у Bybit SPY — ETF, примерно 1/10 индекса);
-# XYZ100 — только на HL (масштаб NAS100 на Upscale не подтверждён). Там, где сравнивать нельзя, проверка расхождения цен перед входом не делается.
+# Где цена контракта того же масштаба, что у Hyperliquid xyz (их можно сравнивать): золото, серебро, нефть — везде; SP500 — на HL и Upscale (у Bybit и RISEx SPY — ETF, примерно 1/10 индекса);
+# XYZ100 — только на HL (масштаб NAS100 на Upscale не подтверждён, у RISEx QQQ — ETF). Там, где сравнивать нельзя, проверка расхождения цен перед входом не делается.
 SAME_SCALE = {"gold": FAMILIES, "silver": FAMILIES, "cl": FAMILIES, "sp500": ("hyperliquid", "upscale"), "xyz100": ("hyperliquid",)}
 
 
@@ -88,6 +88,8 @@ def label(instrument, exchange, overrides=None):
         return base.replace("XYZ-", "xyz:", 1)
     if fam == "bybit":
         return BYBIT_NAMES.get(base, f"{base}USDT")
+    if fam == "risex":
+        return f"{base}/USDC"
     return base
 
 
