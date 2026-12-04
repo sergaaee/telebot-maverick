@@ -59,6 +59,7 @@ class AutoTrader:
         self.db, self.adapter_for, self.clock = db, adapter_for, clock
         self.checkpoint = lambda: None          # уведомитель подставляет сохранение состояния подписки: оно нужно ДО ордера
         self.closed_at = {}                     # (конфиг, биржа) -> когда бот только что закрыл там позицию: список позиций на бирже может отставать на секунды
+        self.trades = []                        # сделки обрабатываемой подписки (для проверки «по тикеру уже ждёт другой вход»)
 
     # ---------- создание ----------
     def new_trade(self, sub, position, signal, max_leverage, calc_price):
@@ -98,6 +99,7 @@ class AutoTrader:
         say(text) — сообщение владельцу (в очередь Telegram); checkpoint() — сохранить состояние подписки (вызывается перед отправкой ордера)."""
         self.checkpoint = checkpoint or (lambda: None)
         trades = st.setdefault("trades", [])
+        self.trades = trades
         by_id = {t["id"]: t for t in trades}
         for t in trades:
             for ex, rec in t["ex"].items():
@@ -157,6 +159,13 @@ class AutoTrader:
             return self._skip(sub, t, ex, rec, f"на бирже открыта встречная позиция по {tickers.label(t['instrument'], ex)} — вход пропущен (встречные позиции бот не закрывает)", coin, say)
         if pre.get("skip"):
             return self._later(sub, t, ex, rec, pre["skip"], coin, say) if pre.get("retry") else self._skip(sub, t, ex, rec, pre["skip"], coin, say)
+        if t.get("limit") and ad.real:
+            try:
+                busy = self.entry_busy(t, ex, ad, symbol)
+            except Exception as e:                                       # noqa: BLE001 — не удалось прочитать ордера: до ордера повторим на следующем проходе
+                return self._later(sub, t, ex, rec, f"не удалось проверить ордера на бирже: {e}", coin, say)
+            if busy:
+                return self._skip(sub, t, ex, rec, busy, coin, say)
         acc = manage.account_quick(ad, sub["user_id"], ttl=0) if ad.real else None
         sz = self.size(t, rec["cfg"], ad, acc)
         if sz.get("skip"):
@@ -239,6 +248,19 @@ class AutoTrader:
         rec.update(status="open", entry=pos.get("entry") or t["entry"], amount=pos.get("size"), notional=pos.get("notional") or t["size"], margin=pos.get("margin") or t["margin"],
                    leverage=pos.get("leverage") or t["leverage"], adopted=True, opened=self.clock(), takes=[], stop=None)
         say(messages.auto_alert(coin, sub["name"], label, "вход прервался из-за перезапуска сервера, но позиция на бирже есть — я веду её дальше. Проверьте, что стоп и тейки встали!"))
+
+    def entry_busy(self, t, ex, ad, symbol):
+        """Лимитный вход не ставится, если по тикеру уже ждёт другой вход: два ордера сложились бы в одну позицию вдвое больше, а защита встала бы дважды (позиция по тикеру на бирже одна).
+        Ждущий вход — другой сигнал этого же конфига или любой ордер на вход на бирже (другого конфига, ручной). -> причина пропуска или None; ошибка чтения ордеров — исключение."""
+        for other in getattr(self, "trades", ()):
+            r = other["ex"].get(ex)
+            if other is not t and r and r["status"] in ("working", "opening", "open") and r.get("symbol") == symbol:
+                return "по этому тикеру уже ждёт ордер или открыта позиция по другому сигналу этого конфига — повторный вход пропущен"
+        base = symbol.split("/")[0]
+        for o in ad.open_orders() or []:
+            if (o.get("symbol") or "").split("/")[0] == base and not o.get("reduce_only") and not o.get("trigger"):
+                return f"на бирже уже стоит ордер на вход по {base} ({o.get('side')}, цена {o.get('price')}) — повторный вход пропущен"
+        return None
 
     def _later(self, sub, t, ex, rec, reason, coin, say):
         """Временное препятствие до ордера (биржа не ответила, не удалось узнать капитал): повторим на следующем проходе, пока сигнал свеж."""
