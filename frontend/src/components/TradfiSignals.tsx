@@ -62,7 +62,7 @@ export function useTradfiSignals() {
     watch: (name: string, params: Params) => act('watch', () => addTradfiSignal(name, params), `Сигналы по конфигу «${name}» включены — в Telegram пришло сообщение с настройками.`),
     pause: (s: TradfiSignalSub) => act(`pause${s.id}`, () => pauseTradfiSignal(s.id, !s.paused), s.paused ? `«${s.name}»: сигналы снова идут.` : `«${s.name}»: на паузе.`),
     remove: (s: TradfiSignalSub) => act(`remove${s.id}`, () => removeTradfiSignal(s.id, true), `«${s.name}»: сигналы выключены.`),
-    setAuto: (s: TradfiSignalSub, exchange: string, patch: { open?: boolean; base?: 'config' | 'account'; trade_pct?: number | null; leverage?: number | null; stack?: number }, done: string) =>
+    setAuto: (s: TradfiSignalSub, exchange: string, patch: { open?: boolean; base?: 'config' | 'account'; trade_pct?: number | null; leverage?: number | null; stack?: number; foreign?: boolean }, done: string) =>
       act(`auto${s.id}${exchange}`, () => setTradfiAuto(s.id, { exchange, ...patch }), done),
     tickers,
     /** Таблица тикеров по биржам; check — ещё и спросить у подключённых счетов, есть ли такие контракты. */
@@ -94,7 +94,7 @@ const num = (v: string): number | null => {
 
 /** Одна биржа в автоторговле конфига: «открывать», тикер, база размера, своя доля и плечо. */
 function AutoRow({ s, ex, api }: { s: TradfiSignalSub; ex: TradfiExchange; api: SignalsApi }) {
-  const a: TradfiAutoEx = s.auto[ex.name] ?? { open: false, base: 'config', trade_pct: null, leverage: null, stack: 1 };
+  const a: TradfiAutoEx = s.auto[ex.name] ?? { open: false, base: 'config', trade_pct: null, leverage: null, stack: 1, foreign: false };
   const ticker = s.tickers[ex.name];
   const [pct, setPct] = useState(a.trade_pct == null ? '' : String(a.trade_pct));
   const [lev, setLev] = useState(a.leverage == null ? '' : String(a.leverage));
@@ -129,6 +129,11 @@ function AutoRow({ s, ex, api }: { s: TradfiSignalSub; ex: TradfiExchange; api: 
                 if (!Number.isInteger(n) || n < 1) return setStack(String(a.stack ?? 1));
                 if (n !== (a.stack ?? 1)) void api.setAuto(s, ex.name, { stack: n }, `«${s.name}»: позиций по тикеру на ${ex.label} — ${n}.`);
               }} /><em>поз. по тикеру</em><Help text={HELP.tradfi_autotrade_stack} /></span>
+          <label className="check" title="Входить и рядом с позицией по тикеру, которую бот не вёл (ручная сделка, другой конфиг)">
+            <input type="checkbox" checked={!!a.foreign} disabled={!!api.busy} data-testid={`tf-auto-foreign-${s.id}-${ex.name}`}
+              onChange={(e) => void api.setAuto(s, ex.name, { foreign: e.target.checked }, `«${s.name}»: на ${ex.label} ${e.target.checked ? 'чужие позиции не мешают входу (бот ведёт только свои)' : 'при чужой позиции по тикеру вход пропускается'}.`)} />
+            <em> игнор. чужих поз.</em><Help text={HELP.tradfi_autotrade_foreign} />
+          </label>
         </div>
       )}
     </div>

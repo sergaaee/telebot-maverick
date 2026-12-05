@@ -278,6 +278,8 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         leverage: Optional[float] = Field(None, description="своё плечо для этой биржи (пусто — как в конфиге)")
         stack: Optional[int] = Field(None, description="сколько позиций конфига держать по одному тикеру на этой бирже: 1 — одна (по умолчанию), больше — каждый новый сигнал открывает свою позицию "
                                                        "со своим объёмом, стопом и тейками (предел задаёт TRADFI_AUTO_MAX_STACK)")
+        foreign: Optional[bool] = Field(None, description="игнорировать чужие позиции: входить и рядом с позицией по тикеру, которую бот не вёл (ручная сделка, другой конфиг), в ту же сторону; "
+                                                          "встречную позицию бот по-прежнему не трогает")
 
     def signal_call(action, *args):
         try:

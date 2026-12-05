@@ -816,7 +816,8 @@ class Database:
     def tradfi_auto(raw):
         """Настройки автоторговли подписки по всем биржам: {биржа: {open, base ('config' — от депозита конфига, 'account' — от капитала на бирже), trade_pct, leverage}}.
         trade_pct и leverage — свои доля и плечо для этой биржи поверх настроек конфига (None — как в конфиге). stack — сколько позиций конфига можно держать по одному тикеру на бирже
-        (1 — одна, как раньше; больше — каждый новый сигнал открывает свою позицию со своим объёмом, стопом и тейками)."""
+        (1 — одна, как раньше; больше — каждый новый сигнал открывает свою позицию со своим объёмом, стопом и тейками). foreign — «игнорировать чужие позиции»: входить и рядом с позицией
+        по тикеру, которую бот не вёл (ручная сделка, другой конфиг), в ту же сторону; по умолчанию выключено."""
         data = json.loads(raw) if isinstance(raw, str) and raw else (raw if isinstance(raw, dict) else {})
         out = {}
         for name in TRADFI_EXCHANGES:
@@ -824,7 +825,8 @@ class Database:
             out[name] = {"open": bool(x.get("open")), "base": x.get("base") if x.get("base") in Database.AUTO_BASES else "config",
                          "trade_pct": x.get("trade_pct") if isinstance(x.get("trade_pct"), (int, float)) and x.get("trade_pct") > 0 else None,
                          "leverage": x.get("leverage") if isinstance(x.get("leverage"), (int, float)) and x.get("leverage") > 0 else None,
-                         "stack": int(x["stack"]) if isinstance(x.get("stack"), (int, float)) and not isinstance(x.get("stack"), bool) and x.get("stack") >= 1 else 1}
+                         "stack": int(x["stack"]) if isinstance(x.get("stack"), (int, float)) and not isinstance(x.get("stack"), bool) and x.get("stack") >= 1 else 1,
+                         "foreign": x.get("foreign") is True}
         return out
 
     @staticmethod
@@ -835,7 +837,7 @@ class Database:
                 "state": json.loads(row["state"]), "paused": bool(row["paused"]), "created": row["created"], "auto": Database.tradfi_auto(row["auto"])}
 
     def set_tradfi_auto(self, user_id, sub_id, exchange, **patch):
-        """Меняет настройки автоторговли подписки на одной бирже (open, base, trade_pct, leverage, stack). -> новые настройки биржи или None, если подписки нет."""
+        """Меняет настройки автоторговли подписки на одной бирже (open, base, trade_pct, leverage, stack, foreign). -> новые настройки биржи или None, если подписки нет."""
         with self.conn() as c:
             c.execute("BEGIN IMMEDIATE")            # чтение и запись одной транзакцией под замком: два быстрых изменения подряд (доля, плечо) не затирают друг друга
             row = c.execute("SELECT auto FROM tradfi_subs WHERE id=? AND user_id=?", (sub_id, user_id)).fetchone()

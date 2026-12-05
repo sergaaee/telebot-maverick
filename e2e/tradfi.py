@@ -454,6 +454,10 @@ def signals_scenario(pg, fake, errors, base, presets_dir):
     stack.press("Enter")                                                                            # 0 — не число позиций: возвращается прежнее значение, на сервер не уходит
     pg.wait_for_timeout(500)
     check("«поз. по тикеру»: 0 не принимается", stack.input_value() == "1", stack.input_value())
+    foreign = pg.locator("[data-testid=tf-auto-foreign-1-bybit]")
+    check("галочка «игнор. чужих поз.» по умолчанию выключена и рядом есть «?»", not foreign.is_checked() and pg.locator("[data-testid=tf-auto-1-bybit] label:has([data-testid=tf-auto-foreign-1-bybit]) .help").count() == 1)
+    foreign.click()                                                                                 # галочка управляемая: состояние меняется после ответа сервера
+    pg.wait_for_selector("text=чужие позиции не мешают входу", timeout=10000)
     stack.fill("3")
     stack.press("Enter")
     pg.wait_for_selector("text=позиций по тикеру на Bybit — 3", timeout=10000)
@@ -468,6 +472,7 @@ def signals_scenario(pg, fake, errors, base, presets_dir):
           and pg.locator("[data-testid=tf-auto-1-bybit] input[aria-label$='доля на сделку']").input_value() == "5" and pg.locator("[data-testid=tf-auto-1-bybit] input[aria-label$='плечо']").input_value() == "4",
           str([pg.locator("[data-testid=tf-auto-1-bybit] select").input_value(), pg.locator("[data-testid=tf-auto-1-bybit] input[aria-label$='доля на сделку']").input_value(), pg.locator("[data-testid=tf-auto-1-bybit] input[aria-label$='плечо']").input_value()]))
     check("«поз. по тикеру» = 3 пережило перезагрузку", pg.locator("[data-testid=tf-auto-stack-1-bybit]").input_value() == "3", pg.locator("[data-testid=tf-auto-stack-1-bybit]").input_value())
+    check("галочка «игнор. чужих поз.» пережила перезагрузку", pg.locator("[data-testid=tf-auto-foreign-1-bybit]").is_checked())
     pg.locator("[data-testid=tf-tickers-check]").click()
     pg.wait_for_selector("[data-testid=tf-tickers-xyz100]", timeout=15000)
     check("таблица тикеров: у XYZ100 на Bybit тикера нет, на Upscale — NAS100; у CL на Upscale — WTI",

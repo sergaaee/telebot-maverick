@@ -436,7 +436,8 @@ class TradfiNotifier:
                 for t in autotrade.AutoTrader.live(sub["state"].get("trades") or [])]
 
     def set_auto(self, user, sub_id, exchange, patch):
-        """Настройки автоторговли конфига на одной бирже: open (открывать по сигналам), base ('config' | 'account'), trade_pct и leverage (своё для биржи; None — как в конфиге), stack (позиций конфига по одному тикеру на бирже; 1 — одна)."""
+        """Настройки автоторговли конфига на одной бирже: open (открывать по сигналам), base ('config' | 'account'), trade_pct и leverage (своё для биржи; None — как в конфиге), stack (позиций конфига по одному тикеру на бирже; 1 — одна),
+        foreign (игнорировать позиции по тикеру, которые бот не вёл, и входить рядом с ними в ту же сторону)."""
         sub = self.sub_of(user, sub_id)
         if exchange not in TRADFI_EXCHANGES:
             raise Refused(422, "Неизвестная биржа")
@@ -457,6 +458,10 @@ class TradfiNotifier:
             if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= cap:
                 raise Refused(422, f"Позиций по тикеру: целое число от 1 до {cap} (1 — одна, как раньше; предел задаёт TRADFI_AUTO_MAX_STACK)")
             clean["stack"] = v
+        if "foreign" in patch:
+            if not isinstance(patch["foreign"], bool):
+                raise Refused(422, "Игнорировать чужие позиции: да или нет")
+            clean["foreign"] = patch["foreign"]
         if patch.get("open"):
             if not autotrade.enabled():
                 raise Refused(409, "Автоторговля TradFi выключена на сервере (TRADFI_AUTOTRADE=false)")

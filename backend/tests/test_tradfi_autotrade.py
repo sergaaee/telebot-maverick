@@ -343,7 +343,7 @@ def test_risex_is_a_tradfi_exchange_with_its_own_tickers_and_never_a_crypto_one(
     with pytest.raises(tickers.NoTicker):
         tickers.trade_symbol("cl", "risex")
     auto = aw.db.tradfi_auto(None)
-    assert list(auto) == list(TRADFI_EXCHANGES) and auto["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1}
+    assert list(auto) == list(TRADFI_EXCHANGES) and auto["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1, "foreign": False}
 
 
 def test_turning_off_risex_automation_touches_only_tradfi_and_crypto_configs_do_not_know_it(aw):
@@ -439,11 +439,11 @@ def test_api_auto_settings_are_validated_and_shown(web, monkeypatch):
     sub_id = add_sub(client)
     status = client.get("/api/tradfi/signals").json()
     assert status["auto_enabled"] is True and [e["name"] for e in status["exchanges"]] == ["hyperliquid", "bybit", "upscale", "risex"]
-    assert status["subs"][0]["auto"]["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1} and status["subs"][0]["tickers"]["risex"] == "XAU/USDC"
-    assert status["subs"][0]["auto"]["bybit"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1}
+    assert status["subs"][0]["auto"]["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1, "foreign": False} and status["subs"][0]["tickers"]["risex"] == "XAU/USDC"
+    assert status["subs"][0]["auto"]["bybit"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1, "foreign": False}
     assert status["subs"][0]["tickers"]["bybit"] == "XAUUSDT" and status["subs"][0]["tickers"]["upscale"] == "XAU" and status["subs"][0]["tickers"]["hyperliquid"] == "xyz:GOLD"
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "bybit", "open": True, "base": "account", "trade_pct": 5, "leverage": 4})
-    assert r.status_code == 200 and r.json()["subs"][0]["auto"]["bybit"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4, "stack": 1}
+    assert r.status_code == 200 and r.json()["subs"][0]["auto"]["bybit"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4, "stack": 1, "foreign": False}
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "bybit", "trade_pct": None})                 # «как в конфиге»
     assert r.json()["subs"][0]["auto"]["bybit"]["trade_pct"] is None and r.json()["subs"][0]["auto"]["bybit"]["open"] is True
     r = client.put(f"/api/tradfi/signals/{sub_id}/auto", json={"exchange": "risex", "open": True, "trade_pct": 3})                      # RISEx — тоже биржа автоторговли TradFi
@@ -477,6 +477,19 @@ def test_api_stack_setting_is_validated_stored_and_capped_by_the_environment(web
     assert client.put(url, json={"exchange": "bybit", "stack": 4}).status_code == 200
     r = client.put(url, json={"exchange": "bybit", "stack": 5})
     assert r.status_code == 422 and "от 1 до 4" in r.json()["detail"] and "TRADFI_AUTO_MAX_STACK" in r.json()["detail"]
+
+
+def test_api_ignore_foreign_positions_setting_is_stored_per_exchange_and_validated(web):
+    client, notifier, db, fakes = web
+    sub_id = add_sub(client)
+    url = f"/api/tradfi/signals/{sub_id}/auto"
+    assert client.get("/api/tradfi/signals").json()["subs"][0]["auto"]["bybit"]["foreign"] is False                      # по умолчанию выключено
+    r = client.put(url, json={"exchange": "bybit", "foreign": True})
+    auto = r.json()["subs"][0]["auto"]
+    assert r.status_code == 200 and auto["bybit"]["foreign"] is True and auto["upscale"]["foreign"] is False              # у каждой биржи своё значение
+    assert client.put(url, json={"exchange": "bybit", "stack": 2}).json()["subs"][0]["auto"]["bybit"]["foreign"] is True  # другие поля его не сбрасывают
+    assert client.put(url, json={"exchange": "bybit", "foreign": "много"}).status_code == 422
+    assert client.put(url, json={"exchange": "bybit", "foreign": False}).json()["subs"][0]["auto"]["bybit"]["foreign"] is False
 
 
 def test_api_enabling_needs_a_linked_telegram(web):
@@ -530,7 +543,7 @@ def test_concurrent_setting_changes_do_not_overwrite_each_other(aw):
     threads = [threading.Thread(target=apply, args=(p,)) for p in patches * 5]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    assert errors == [] and aw.db.tradfi_subs(uid)[0]["auto"]["upscale"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4, "stack": 1}
+    assert errors == [] and aw.db.tradfi_subs(uid)[0]["auto"]["upscale"] == {"open": True, "base": "account", "trade_pct": 5, "leverage": 4, "stack": 1, "foreign": False}
 
 
 def test_the_entry_after_a_reversal_waits_while_the_exchange_still_lists_the_closed_position(aw):
@@ -554,6 +567,43 @@ def test_the_entry_after_a_reversal_waits_while_the_exchange_still_lists_the_clo
     aw.clock_value += 20
     aw.notifier.run_once()
     assert [c[0] for c in ex.calls][-1] == "open" and ex.calls[-1][2] == "short"
+
+
+def test_the_entry_after_a_reversal_waits_when_the_close_itself_did_not_go_through(aw):
+    """Закрытие по развороту не прошло с первой попытки (биржа не ответила), позиция на бирже ещё прежняя: вход в обратную сторону не отбрасывается как «встречная позиция» (это был
+    баг: на одной бирже позиция разворачивалась, на другой только закрывалась, а новый вход пропускался), а ждёт, пока закрытие повторится."""
+    start(aw, tradfi={"reverse": True, "exits": {"long": exit_(5, 5), "short": exit_(5, 5)}})
+    aw.feed(121, 4)
+    aw.notifier.run_once()
+    ex = aw.fakes["bybit"]
+    original, failures = ex.close_market, [2]                          # закрытие не проходит дважды подряд: и при разворотном сигнале, и при повторе в том же проходе
+
+    def failing(symbol, side, share=1.0):
+        if failures[0] > 0:
+            failures[0] -= 1
+            raise ExchangeError("биржа не ответила")
+        return original(symbol, side, share)
+    ex.close_market = failing
+    aw.feed(310, 10)
+    aw.notifier.run_once()
+    assert [t["ex"]["bybit"]["status"] for t in aw.trades()] == ["closing", "pending"]
+    assert not any("встречная позиция" in t or "Вход пропущен" in t for t in aw.api.texts)
+    assert ex.kinds() == ["open"]
+    aw.clock_value += 20
+    aw.notifier.run_once()                                             # закрытие повторилось и прошло: в том же проходе — вход в новую сторону
+    assert ex.kinds() == ["open", "close", "clear", "open"] and ex.calls[-1][2] == "short" and ex.calls[1][2] == "long"
+    assert not any("встречная позиция" in t for t in aw.api.texts)
+
+
+def test_a_really_foreign_opposite_position_still_skips_the_entry(aw):
+    """Встречная позиция, которую бот не вёл (ручная сделка), по-прежнему отменяет вход — ждать закрытия нечего."""
+    start(aw, tradfi={"reverse": True, "exits": {"long": exit_(5, 5), "short": exit_(5, 5)}})
+    ex = aw.fakes["bybit"]
+    ex.held.append({"symbol": "XAU/USDT:USDT", "side": "short", "size": 1.0, "entry": 100.0, "notional": 100.0, "margin": 10.0, "leverage": 10})
+    aw.feed(121, 4)
+    aw.notifier.run_once()
+    assert ex.kinds() == [] and aw.trades() == [] or aw.trades()[-1]["ex"]["bybit"]["status"] == "skipped"
+    assert any("встречная позиция" in t for t in aw.api.texts)
 
 
 def test_api_returns_the_tracked_config_so_it_can_be_applied_in_the_backtest(web):
