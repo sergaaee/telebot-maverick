@@ -18,6 +18,7 @@ class StackExchange(LimitExchange):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.live, self.n, self.hide, self.cancel_ids_broken = {}, 0, False, False
+        self.max_tp = None                                               # лимит TAKE_PROFIT-ордеров на рынок (None — биржа без лимита, как Bybit / HL)
 
     def _id(self):
         self.n += 1
@@ -50,6 +51,13 @@ class StackExchange(LimitExchange):
             self.live[oid] = {"kind": "take", "amount": amount * share / 100, "price": price, "side": side}
             orders.append({"kind": "take", "id": oid, "price": price, "share": share, "amount": amount * share / 100})
         return {"status": "sent", "price": self.price, "amount": amount, "notional": notional, "leverage": leverage, "margin": notional / leverage, "orders": orders}
+
+    def takes_cap(self, symbol, takes_count):
+        self._maybe_fail("takes_cap")
+        now = sum(1 for o in self.live.values() if o["kind"] == "take")
+        if self.max_tp is not None and now + takes_count > self.max_tp:
+            return f"на бирже по XAU уже стоит {now} TAKE_PROFIT-ордеров, а этот вход добавит ещё {takes_count}: биржа разрешает не больше {self.max_tp} на рынок — позиция не открыта"
+        return None
 
     def live_order_ids(self, symbol):
         self._maybe_fail("live")
@@ -632,3 +640,68 @@ def test_an_opposite_position_of_another_config_still_skips_the_entry(sw):
     run.add(sig(1, sw, reverse=True))
     run.step()
     assert run.rec(0)["status"] == "skipped" and any("встречная позиция" in t for t in run.said)
+
+
+# ---------- лимит биржи на число TAKE_PROFIT-ордеров на рынок (RISEx: 10) ----------
+def test_the_entry_that_would_exceed_the_take_profit_limit_is_skipped_before_any_order(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    ex.max_tp = 4
+    run = Run(sw, stack=5)
+    run.add(sig(1, sw), sig(2, sw), sig(3, sw))                                                          # у каждой по два тейка: 2 + 2 = 4, третья — уже 6
+    run.step()
+    assert [run.rec(i)["status"] for i in range(3)] == ["open", "open", "skipped"]
+    assert ex.kinds().count("open_own") == 2 and sum(1 for o in ex.live.values() if o["kind"] == "take") == 4        # третий вход не отправлялся вовсе
+    assert any("TAKE_PROFIT" in t and "не больше 4" in t for t in run.said) and "TAKE_PROFIT" in run.rec(2)["reason"]
+
+
+def test_the_entry_goes_through_again_once_take_profits_are_freed(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    ex.max_tp = 2
+    run = Run(sw, stack=5)
+    first = sig(1, sw)
+    run.add(first)
+    run.step()
+    run.add(sig(2, sw))
+    run.step()
+    assert run.rec(1)["status"] == "skipped"
+    run.step([fills(first, {"reason": "reverse", "take": None, "share": 1.0, "price": 99.0}, closed=True)])      # первая позиция закрыта, её тейки сняты
+    run.add(sig(3, sw))
+    run.step()
+    assert run.rec(0)["status"] == "closed" and run.rec(2)["status"] == "open"
+
+
+def test_a_failed_read_of_the_take_profit_orders_postpones_the_entry(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    run = Run(sw, stack=3)
+    run.add(sig(1, sw))
+    ex.fail["takes_cap"] = "биржа не ответила"
+    run.step()
+    assert run.rec(0)["status"] == "pending" and ex.calls == []                                          # ордера не читаются — вход не отправляется, повтор на следующем проходе
+    sw.clock_value += 20
+    run.step()
+    assert run.rec(0)["status"] == "open"
+
+
+def test_a_breakout_entry_over_the_take_profit_limit_is_dropped_when_the_price_arrives(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    run = Run(sw, stack=3)
+    limit = {"level": 100.5, "ref": 100.0, "dir": "breakout", "pct": 0.5, "ttl": 4, "until": sw.clock_value + 4 * 3600}
+    run.add(sig(1, sw), sig(2, sw, limit=limit))
+    run.step()                                                                                           # первая — по рынку, вторая ждёт цену
+    assert run.rec(0)["status"] == "open" and run.rec(1)["status"] == "working"
+    ex.max_tp = 2                                                                                        # к моменту, когда цена дошла до уровня, свободных тейков уже нет
+    ex.price = 101.0
+    run.step()
+    assert run.rec(1)["status"] == "skipped" and ex.kinds().count("open_own") == 1 and any("TAKE_PROFIT" in t for t in run.said)
+
+
+def test_a_limit_free_exchange_is_not_affected(sw):
+    start(sw)
+    run = Run(sw, stack=5)
+    run.add(*[sig(i, sw) for i in range(1, 6)])
+    run.step()
+    assert [run.rec(i)["status"] for i in range(5)] == ["open"] * 5

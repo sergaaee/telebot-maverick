@@ -193,6 +193,13 @@ class AutoTrader:
                 return self._later(sub, t, ex, rec, f"не удалось проверить ордера на бирже: {e}", coin, say)
             if busy:
                 return self._skip(sub, t, ex, rec, busy, coin, say)
+        if ad.real:                                                      # лимит биржи на число ордеров (RISEx: не больше N тейков на рынок) — до ордера, чтобы позиция не открылась без защиты
+            try:
+                over = ad.takes_cap(symbol, len(t["takes"]))
+            except Exception as e:                                       # noqa: BLE001 — не удалось прочитать ордера: до ордера повторим на следующем проходе
+                return self._later(sub, t, ex, rec, f"не удалось проверить число TP-ордеров на бирже: {e}", coin, say)
+            if over:
+                return self._skip(sub, t, ex, rec, over, coin, say)
         acc = manage.account_quick(ad, sub["user_id"], ttl=0) if ad.real else None
         sz = self.size(t, rec["cfg"], ad, acc)
         if sz.get("skip"):
@@ -732,6 +739,13 @@ class AutoTrader:
         if pre.get("close_first") or pre.get("skip"):
             rec["status"], rec["reason"] = "skipped", pre.get("skip") or "на бирже открыта встречная позиция"
             return say(messages.auto_skipped(coin, sub["name"], label, f"цена дошла до уровня, но {rec['reason']}", False))
+        try:
+            over = ad.takes_cap(symbol, len(t["takes"])) if ad.real else None
+        except Exception as e:                                           # noqa: BLE001 — не удалось прочитать ордера: цена всё ещё за уровнем, повторим на следующем проходе
+            return log.warning("автоторговля TradFi: число TP-ордеров перед входом по ходу (%s): %s", ex, e)
+        if over:
+            rec["status"], rec["reason"] = "skipped", over
+            return say(messages.auto_skipped(coin, sub["name"], label, f"цена дошла до уровня, но {over}", False))
         stop = None if t["stop_pct"] >= t["liq_pct"] else price * (1 - d * t["stop_pct"] / 100)
         takes = [(price * (1 + d * x["pct"] / 100), x["share"] * 100) for x in t["takes"]]
         if own_mode:

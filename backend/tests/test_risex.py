@@ -817,3 +817,68 @@ def test_open_own_that_cannot_protect_closes_only_its_own_amount_and_keeps_the_o
     with pytest.raises(ExchangeError, match="стоп/тейки не поставлены.*позиция закрыта"):
         a.open_own(XAU_SYM, "long", 1000, 5, stop=3550.0, takes=[(3700.0, 100)])
     assert f.pos[XAU]["size"] == Decimal(str(one["amount"])) and a.live_order_ids(XAU_SYM) == keep
+
+
+def _take_count(f, market=XAU):
+    return sum(1 for o in f.tpsl if o["stop_type"] == "TAKE_PROFIT" and o["market_id"] == market)
+
+
+def test_take_profit_limit_per_market_refuses_the_entry_before_any_order():
+    """RISEx разрешает не больше 10 TAKE_PROFIT-ордеров на рынок (в том числе от других входов): вход, который превысил бы лимит, не отправляется вообще — ни плеча, ни ордера."""
+    a = adapter()
+    f = a.fake
+    for _ in range(4):
+        a.open_own(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 50), (3800.0, 50)])
+    assert _take_count(f) == 8
+    assert a.takes_cap(XAU_SYM, 2) is None                                                                          # 8 + 2 = 10 — ещё можно
+    a.open_own(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 50), (3800.0, 50)])
+    assert _take_count(f) == 10
+    reason = a.takes_cap(XAU_SYM, 1)
+    assert "уже стоит 10" in reason and "добавит ещё 1" in reason and "не больше 10" in reason and "RISEX_MAX_TP_PER_MARKET" in reason
+    writes, size = len(f.writes()), f.pos[XAU]["size"]
+    for opener in (a.open_own, a.open_market):
+        with pytest.raises(ExchangeError, match="не больше 10 на рынок"):
+            opener(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 100)])
+    assert len(f.writes()) == writes and f.pos[XAU]["size"] == size and _take_count(f) == 10                       # ни плеча, ни ордера, позиция не выросла
+    a.open_own(XAU_SYM, "long", 1000, 2, stop=3550.0)                                                              # вход без тейков лимит не задевает
+    assert _take_count(f) == 10
+
+
+def test_take_profit_limit_counts_only_take_profits_of_the_same_market_and_can_be_changed(monkeypatch):
+    a = adapter()
+    f = a.fake
+    for _ in range(5):
+        a.open_own(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 50), (3800.0, 50)])
+    assert a.takes_cap(XAU_SYM, 1)
+    assert a.takes_cap("XAG/USDT:USDT", 2) is None                                                                  # другой рынок — свои 10
+    stops_only = adapter()
+    for _ in range(12):
+        stops_only.open_own(XAU_SYM, "long", 1000, 2, stop=3550.0)                                                  # стопы лимит тейков не занимают
+    assert stops_only.takes_cap(XAU_SYM, 10) is None and stops_only.takes_cap(XAU_SYM, 11)
+    monkeypatch.setenv("RISEX_MAX_TP_PER_MARKET", "12")
+    assert a.takes_cap(XAU_SYM, 2) is None and a.takes_cap(XAU_SYM, 3)
+    monkeypatch.setenv("RISEX_MAX_TP_PER_MARKET", "0")                                                              # 0 — не проверять
+    assert a.takes_cap(XAU_SYM, 50) is None
+    monkeypatch.setenv("RISEX_MAX_TP_PER_MARKET", "много")
+    assert a.max_takes() == 10
+
+
+def test_a_read_failure_of_orders_does_not_send_the_entry():
+    a = adapter()
+    f = a.fake
+    original = f.r_tpsl_list
+    f.r_tpsl_list = lambda p, b: f.err(500, "Internal", "boom")
+    f.routes = lambda method, path, _orig=f.routes: f.r_tpsl_list if (method == "GET" and path == "/v1/orders/tpsl") else _orig(method, path)
+    with pytest.raises(ExchangeError):
+        a.open_own(XAU_SYM, "long", 1000, 2, stop=3550.0, takes=[(3700.0, 100)])
+    assert f.writes("/v1/orders/place") == [] and f.pos == {}
+    f.r_tpsl_list = original
+
+
+def test_the_exchange_message_about_the_take_profit_limit_is_explained():
+    assert "лимит TAKE_PROFIT" in explain("maximum 10 TAKE_PROFIT orders allowed per market")
+
+
+def test_the_non_risex_adapters_have_no_take_limit():
+    from app.trading import DryRunAdapter
+    assert DryRunAdapter().takes_cap("XAU/USDT:USDT", 50) is None
