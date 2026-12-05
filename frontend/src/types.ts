@@ -515,7 +515,7 @@ export interface TradfiSignalSub {
   /** тикер инструмента на каждой бирже (null — на бирже его нет) */
   tickers: Record<string, string | null>;
 }
-export interface TradfiAutoEx { open: boolean; base: 'config' | 'account'; trade_pct: number | null; leverage: number | null; stack: number }
+export interface TradfiAutoEx { open: boolean; base: 'config' | 'account'; trade_pct: number | null; leverage: number | null; stack: number; foreign: boolean }
 export interface TradfiExchange { name: string; label: string; connected: boolean; testnet: boolean; net: string | null }
 export interface TradfiTickerCheck { ok: boolean | null; symbol?: string; price?: number | null; max_leverage?: number | null; note?: string }
 export interface TradfiTickers {

@@ -507,3 +507,128 @@ def test_the_setting_is_above_the_cap_and_is_limited_by_it(sw, monkeypatch):
     run.add(sig(1, sw), sig(2, sw), sig(3, sw))
     run.step()
     assert [run.rec(i)["status"] for i in range(3)] == ["open", "open", "skipped"] and any("2 из 2" in t for t in run.said)
+
+
+# ---------- галочка «игнорировать чужие позиции» ----------
+MANUAL = {"symbol": XAU, "side": "long", "size": 5.0, "entry": 99.0, "notional": 495.0, "margin": 50.0, "leverage": 10}
+
+
+def test_ignore_foreign_flag_opens_next_to_a_manual_position_and_never_touches_it(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    ex.held.append(dict(MANUAL))                                                                         # ручная позиция владельца
+    run = Run(sw, stack=1, foreign=True)
+    run.add(sig(1, sw))
+    run.step()
+    a = run.rec(0)
+    assert a["status"] == "open" and ex.kinds() == ["open_own"] and not WHOLE_POSITION_CALLS & set(ex.kinds())
+    assert ex.pos()["size"] == pytest.approx(5.0 + a["own"]["amount"])
+    assert a["entry"] == pytest.approx(100.2)                                                            # цена входа — своя, а не средняя с ручной позицией по 99
+    assert any("не от бота" in t for t in run.said)                                                      # в сообщении о входе сказано, что чужая часть не ведётся и не трогается
+    run.step([fills(run.all[0], {"reason": "reverse", "take": None, "share": 1.0, "price": 99.0})])     # закрытие по развороту: только своя доля
+    assert a["status"] == "closed" and ex.pos()["size"] == pytest.approx(5.0) and ex.live == {}
+    assert [c for c in ex.calls if c[0] == "close_amount"] == [("close_amount", XAU, "long", pytest.approx(a["own"]["amount"]))]
+
+
+def test_ignore_foreign_flag_keeps_the_limit_of_bot_positions(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    ex.held.append(dict(MANUAL))
+    run = Run(sw, stack=1, foreign=True)
+    run.add(sig(1, sw), sig(2, sw))
+    run.step()
+    assert [run.rec(0)["status"], run.rec(1)["status"]] == ["open", "skipped"] and any("уже открыто 1 из 1" in t for t in run.said)
+    assert ex.kinds() == ["open_own"]
+
+
+def test_ignore_foreign_flag_does_not_help_against_an_opposite_position(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    ex.held.append({**MANUAL, "side": "short"})
+    run = Run(sw, stack=1, foreign=True)
+    run.add(sig(1, sw))
+    run.step()
+    assert run.rec(0)["status"] == "skipped" and any("встречная позиция" in t for t in run.said) and ex.calls == []
+
+
+def test_without_the_flag_the_skip_says_where_to_turn_it_on(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    ex.held.append(dict(MANUAL))
+    for stack in (1, 3):                                                                                 # и обычный режим, и режим нескольких позиций
+        run = Run(sw, stack=stack)
+        run.add(sig(stack, sw))
+        run.step()
+        assert run.rec(0)["status"] == "skipped" and any("игнор. чужих поз." in t for t in run.said), stack
+    assert ex.calls == []
+
+
+def test_ignore_foreign_flag_on_an_exchange_without_per_position_orders_changes_nothing(tmp_path, monkeypatch):
+    w = AutoWorld(tmp_path, monkeypatch, exchanges={"bybit": FakeExchange("bybit")})                       # stackable = False: свой объём и ордера вести нечем
+    start(w)
+    w.fakes["bybit"].held.append(dict(MANUAL))
+    run = Run(w, stack=1, foreign=True)
+    run.add(sig(1, w))
+    run.step()
+    assert run.rec(0)["status"] == "skipped" and w.fakes["bybit"].calls == []
+
+
+def test_a_breakout_entry_also_enters_next_to_a_manual_position_with_the_flag(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    ex.held.append(dict(MANUAL))
+    run = Run(sw, stack=1, foreign=True)
+    limit = {"level": 100.5, "ref": 100.0, "dir": "breakout", "pct": 0.5, "ttl": 4, "until": sw.clock_value + 4 * 3600}
+    run.add(sig(1, sw, limit=limit))
+    run.step()
+    assert run.rec(0)["status"] == "working"
+    ex.price = 101.0                                                                                     # цена дошла до уровня
+    run.step()
+    assert run.rec(0)["status"] == "open" and ex.kinds() == ["open_own"] and ex.pos()["size"] > 5.0
+
+
+def test_the_flag_is_stored_and_junk_in_the_database_means_off(sw):
+    start(sw)
+    assert sw.db.tradfi_auto(None)["bybit"]["foreign"] is False
+    sw.db.set_tradfi_auto(sw.user["id"], 1, "bybit", foreign=True)
+    assert sw.db.tradfi_subs(sw.user["id"])[0]["auto"]["bybit"]["foreign"] is True
+    for junk in (1, "true", "да", None, 0):
+        assert sw.db.tradfi_auto({"bybit": {"foreign": junk}})["bybit"]["foreign"] is False, junk
+
+
+# ---------- разворот: вход в новую сторону ждёт закрытия прежней позиции ----------
+def test_the_opposite_entry_waits_while_the_previous_position_of_the_config_is_still_being_closed(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    run = Run(sw, stack=1)
+    first = sig(1, sw)
+    run.add(first)
+    run.step()
+    assert run.rec(0)["status"] == "open"
+    short = sig(2, sw, side="short", reverse=True)
+    run.add(short)
+    original = ex.close_market
+
+    def failing(symbol, side, share=1.0):                                                                # и повтор в том же проходе тоже
+        if ex.fail_close:
+            raise ExchangeError("биржа не ответила")
+        return original(symbol, side, share)
+    ex.fail_close = True
+    ex.close_market = failing
+    run.step([fills(first, {"reason": "reverse", "take": None, "share": 1.0, "price": 99.0}, closed=True)])
+    assert run.rec(0)["status"] == "closing" and run.rec(1)["status"] == "pending"                       # вход не отброшен как «встречная позиция»
+    assert not any("встречная позиция" in t for t in run.said)
+    ex.fail_close = False
+    sw.clock_value += 20
+    run.step()
+    assert run.rec(0)["status"] == "closed" and run.rec(1)["status"] == "open" and ex.pos("short") is not None and ex.pos("long") is None
+
+
+def test_an_opposite_position_of_another_config_still_skips_the_entry(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    ex.held.append({**MANUAL, "side": "short"})
+    run = Run(sw, stack=1)
+    run.add(sig(1, sw, reverse=True))
+    run.step()
+    assert run.rec(0)["status"] == "skipped" and any("встречная позиция" in t for t in run.said)

@@ -85,7 +85,7 @@ class AutoTrader:
         return {"id": position["id"], "instrument": sub["instrument"], "name": sub["name"], "side": "long" if position["side"] == 1 else "short", "time": position["time"],
                 "entry": position["entry"], "stop_pct": position["stop_pct"], "liq_pct": position["liquidation_pct"], "takes": position["takes"], "breakeven": position["breakeven"],
                 "margin": position["margin"], "size": position["size"], "share": signal["share"], "leverage": signal["leverage"], "max_leverage": max_leverage,
-                "calc_price": calc_price, "closed_at": None, "limit": position.get("limit"),
+                "calc_price": calc_price, "closed_at": None, "limit": position.get("limit"), "reverse": bool(position.get("reverse")),
                 "ex": {ex: {"status": "pending", "tries": 0, "cfg": {k: a[k] for k in ("base", "trade_pct", "leverage")}} for ex, a in on.items()}}
 
     @staticmethod
@@ -170,17 +170,23 @@ class AutoTrader:
         ad = self.adapter_for(sub["user_id"], ex)
         label = EXCHANGE_LABELS.get(ex, ex)
         stack = self.stack_for(sub, t, ex, ad)                           # сколько позиций по тикеру можно держать (1 — одна, как раньше)
-        pre = self.stack_check(t, ex, rec, ad, symbol, stack) if stack > 1 else manage.preflight_open(ad, symbol, t["side"], False)
+        own_mode = self.own_mode(sub, t, ex, ad)                         # вход ведётся «своей» позицией: свой объём, свои ордера и закрытие
+        foreign_ok = own_mode and self.foreign_ok(sub, ex)               # галочка «игнорировать чужие позиции»: рядом с позицией, которую бот не вёл, в ту же сторону входим
+        pre = self.stack_check(t, ex, rec, ad, symbol, stack, foreign_ok) if own_mode else manage.preflight_open(ad, symbol, t["side"], False)
         just_closed = self.clock() - self.closed_at.get((sub["id"], ex), -1e9) < RECENT_CLOSE
         if just_closed and (pre.get("close_first") or pre.get("foreign") or "уже есть позиция" in (pre.get("skip") or "")):
             return self._later(sub, t, ex, rec, "закрытая только что позиция ещё видна на бирже", coin, say)         # разворот: сначала закрытие, потом вход — даём бирже обновить список позиций
+        if pre.get("close_first") and self.closing_opposite(t, ex, symbol):
+            return self._later(sub, t, ex, rec, "позиция в обратную сторону ещё закрывается", coin, say)            # разворот: закрытие прежней позиции этого конфига не прошло / не завершено — вход ждёт его, а не отменяется
         if pre.get("close_first"):
-            return self._skip(sub, t, ex, rec, f"на бирже открыта встречная позиция по {tickers.label(t['instrument'], ex)} — вход пропущен (встречные позиции бот не закрывает)", coin, say)
+            return self._skip(sub, t, ex, rec, f"на бирже открыта встречная позиция по {tickers.label(t['instrument'], ex)} — вход пропущен (встречные позиции бот не закрывает: ни чужие, ни свои из другого конфига)", coin, say)
         if pre.get("skip"):
             hint = " Несколько позиций по тикеру работают при входе по рынку и «по ходу цены»; лимитный вход «на откат» — по одной." if (
                 stack == 1 and self.stack_limit(sub, ex) > 1 and (t.get("limit") or {}).get("dir") == "pullback" and "уже есть позиция" in pre["skip"]) else ""
+            if not hint and not foreign_ok and (pre.get("foreign") or (not own_mode and "уже есть позиция" in pre["skip"])) and self.foreign_possible(t, ad):
+                hint = ". Чтобы бот входил и рядом с позицией, которую он не вёл, включите у этой биржи галочку «игнор. чужих поз.» в настройках автоторговли."
             return self._later(sub, t, ex, rec, pre["skip"], coin, say) if pre.get("retry") else self._skip(sub, t, ex, rec, pre["skip"] + hint, coin, say)
-        if t.get("limit") and ad.real and stack == 1:
+        if t.get("limit") and ad.real and not own_mode:
             try:
                 busy = self.entry_busy(t, ex, ad, symbol)
             except Exception as e:                                       # noqa: BLE001 — не удалось прочитать ордера: до ордера повторим на следующем проходе
@@ -210,13 +216,13 @@ class AutoTrader:
         stop = None if t["stop_pct"] >= t["liq_pct"] else ref * (1 - d * t["stop_pct"] / 100)
         takes = [(ref * (1 + d * x["pct"] / 100), x["share"] * 100) for x in t["takes"]]
         notional, margin, lev = sz["notional"], sz["margin"], sz["leverage"]
-        if stack > 1:
+        if own_mode:
             rec["stack"] = stack
         rec["status"] = "opening"                                        # метка до ордера: если процесс упадёт посреди входа, при перезапуске вход заново не пробуется
         self.checkpoint()
-        opener = ad.open_own if stack > 1 else ad.open_market            # open_own: стоп и тейки на объём ЭТОГО входа, а не на всю позицию по тикеру
+        opener = ad.open_own if own_mode else ad.open_market             # open_own: стоп и тейки на объём ЭТОГО входа, а не на всю позицию по тикеру
         status, res = self._do(sub, t, "open", ex, ad, symbol, lambda: opener(symbol, t["side"], notional, lev, stop, takes),
-                               {"signal_ts": t["time"], "notional": notional, "margin": margin, "leverage": lev, "size_note": sz["note"], "stop": stop, "takes": takes, **({"stack": stack} if stack > 1 else {})})
+                               {"signal_ts": t["time"], "notional": notional, "margin": margin, "leverage": lev, "size_note": sz["note"], "stop": stop, "takes": takes, **({"stack": stack} if own_mode else {})})
         if status == "error":
             rec["status"] = "failed"
             rec["reason"] = res.get("error")
@@ -225,11 +231,11 @@ class AutoTrader:
         rec.update(status="open", dry=status == "dry_run", entry=res.get("price") or ref, amount=res.get("amount"), notional=res.get("notional") or notional, margin=res.get("margin") or margin,
                    leverage=res.get("leverage") or lev, stop=stop, takes=takes, opened=self.clock())
         note = sz["note"] and f"Размер: {sz['note']}"
-        if stack > 1 and status != "dry_run":
+        if own_mode and status != "dry_run":
             ok, real = self.stack_opened(sub, t, ex, rec, ad, symbol, res, pre.get("pos"), coin, say)
             if not ok:
                 return                                                   # объём входа неизвестен — позиция в учёт не взята (сообщение уже ушло)
-            note += self.stack_note(rec, ex, symbol, stack)
+            note += self.stack_note(rec, ex, symbol, stack, pre.get("pos") if foreign_ok else None)
         else:
             real = None if status == "dry_run" else self.real_entry(ad, symbol, t["side"], ref)
             if real:                                                     # средняя цена из позиции на бирже: от неё безубыток (цена тикера перед ордером от исполнения отличается на проскальзывание)
@@ -306,21 +312,48 @@ class AutoTrader:
         except (KeyError, TypeError, ValueError):
             return 1
 
+    @staticmethod
+    def foreign_ok(sub, ex):
+        """Галочка «игнорировать чужие позиции» (foreign) у конфига на бирже: входить и рядом с позицией по тикеру, которую бот не вёл (ручная сделка, другой конфиг, позиция до включения режима)."""
+        try:
+            return bool(sub["auto"][ex].get("foreign"))
+        except (KeyError, TypeError, AttributeError):
+            return False
+
+    @staticmethod
+    def foreign_possible(t, ad):
+        """Можно ли для этого входа вести «свою» позицию (тогда галочка «игнорировать чужие позиции» применима): настоящий счёт биржи, которая умеет вести ордера каждой позиции отдельно, и не лимитка «на откат»."""
+        return bool(ad.real and getattr(ad, "stackable", False) and (t.get("limit") or {}).get("dir") != "pullback")
+
+    def own_mode(self, sub, t, ex, ad):
+        """Ведём ли вход как «свою» позицию (свой объём, свои стоп и тейки, закрытие только своего): когда можно держать больше одной позиции по тикеру или включена галочка «игнорировать чужие
+        позиции». Иначе — одна позиция по тикеру, как раньше."""
+        return self.foreign_possible(t, ad) and (self.stack_limit(sub, ex) > 1 or self.foreign_ok(sub, ex))
+
     def stack_for(self, sub, t, ex, ad):
         """Сколько позиций по тикеру ведём для этой сделки: больше одной — только на настоящем счёте биржи, которая умеет вести ордера каждой позиции отдельно, и не для лимитки «на откат»
         (её исполнение и объём бот по ордеру биржи не определяет). 1 — одна позиция, как раньше."""
-        n = self.stack_limit(sub, ex)
-        if n <= 1 or not ad.real or not getattr(ad, "stackable", False) or (t.get("limit") or {}).get("dir") == "pullback":
-            return 1
-        return n
+        return self.stack_limit(sub, ex) if self.foreign_possible(t, ad) else 1
+
+    def closing_opposite(self, t, ex, symbol):
+        """Есть ли у этого конфига на бирже позиция в обратную сторону, которую бот ещё закрывает: закрытие не прошло / повторяется, либо расчёт её уже закрыл (стоп, тейк, разворот), а биржа ещё держит.
+        Вход в новую сторону при этом ждёт, а не отменяется как «встречная позиция»: после закрытия встречной позиции не будет."""
+        for o in self.trades:
+            r = o["ex"].get(ex)
+            if o is t or r is None or o["side"] == t["side"] or r.get("symbol") != symbol:
+                continue
+            if r["status"] == "closing" or (r["status"] == "open" and (o["closed_at"] is not None or t.get("reverse"))):
+                return True
+        return False
 
     def stack_mine(self, ex, rec, symbol):
         """Позиции этого режима по тикеру на бирже (кроме rec): открытые и закрывающиеся."""
         return [r for other in self.trades for r in [other["ex"].get(ex)]
                 if r is not None and r is not rec and r.get("symbol") == symbol and r["status"] in ("open", "closing", "opening") and (r.get("own") or r.get("stack"))]
 
-    def stack_check(self, t, ex, rec, ad, symbol, n):
-        """Сверка с биржей перед входом, когда по тикеру можно держать несколько позиций. -> {"pos": позиция по тикеру до входа или None} (можно), {"skip", "retry", "foreign"} или {"close_first"}."""
+    def stack_check(self, t, ex, rec, ad, symbol, n, foreign_ok=False):
+        """Сверка с биржей перед входом своей позиции (несколько позиций по тикеру или галочка «игнорировать чужие позиции»). -> {"pos": позиция по тикеру до входа или None} (можно),
+        {"skip", "retry", "foreign"} или {"close_first"}. foreign_ok — позиция, которую бот не вёл, в ту же сторону не мешает; встречная — по-прежнему мешает (на бирже она одна, нетто)."""
         try:
             positions = ad.positions()
         except Exception as e:                                           # noqa: BLE001
@@ -336,7 +369,7 @@ class AutoTrader:
             return {"skip": f"по этому тикеру уже открыто {len(mine)} из {n} позиций конфига — предел из настроек автоторговли («Позиций по тикеру»)"}
         own = sum(r["own"]["remaining"] for r in mine if r.get("own") and r["status"] in ("open", "closing"))
         size = float(cur.get("size") or 0)
-        if size - own > max(size * 0.02, 1e-9):
+        if not foreign_ok and size - own > max(size * 0.02, 1e-9):
             return {"skip": f"на бирже по {base} есть позиция {cur['side']} {size:g}, а под управлением этого режима из неё только {own:g}: остальное — ручная сделка, другой конфиг или позиция, открытая "
                             f"до включения режима. К чужой позиции не добавляю — вход пропущен", "foreign": True}
         return {"pos": cur}
@@ -397,9 +430,16 @@ class AutoTrader:
             return True, entry
         return True, None
 
-    def stack_note(self, rec, ex, symbol, n):
+    def stack_note(self, rec, ex, symbol, n, before=None):
+        """Строка в сообщение о входе. before — позиция по тикеру до входа, если включена галочка «игнорировать чужие позиции»: что из неё бот не вёл, он не трогает."""
         k = len(self.stack_mine(ex, rec, symbol)) + 1
-        return f"\n📚 Позиция {k} из {n} по этому тикеру. Объём {rec['own']['amount']:g}: стоп, тейки и закрытие касаются только его."
+        text = f"\n📚 Позиция {k} из {n} по этому тикеру. Объём {rec['own']['amount']:g}: стоп, тейки и закрытие касаются только его."
+        if before:
+            mine = sum(r["own"]["remaining"] for r in self.stack_mine(ex, rec, symbol) if r.get("own") and r["status"] in ("open", "closing"))
+            size = float(before.get("size") or 0)
+            if size - mine > max(size * 0.02, 1e-9):
+                text += f"\n👤 Позиция на бирже до входа — {size:g}, из неё {size - mine:g} не от бота: её бот не ведёт и не трогает."
+        return text
 
     @staticmethod
     def stack_remaining(own, live):
@@ -686,31 +726,33 @@ class AutoTrader:
         d = 1 if t["side"] == "long" else -1
         label, symbol = EXCHANGE_LABELS.get(ex, ex), rec["symbol"]
         stack = self.stack_for(sub, t, ex, ad)
-        pre = self.stack_check(t, ex, rec, ad, symbol, stack) if stack > 1 else manage.preflight_open(ad, symbol, t["side"], False)
+        own_mode = self.own_mode(sub, t, ex, ad)
+        foreign_ok = own_mode and self.foreign_ok(sub, ex)
+        pre = self.stack_check(t, ex, rec, ad, symbol, stack, foreign_ok) if own_mode else manage.preflight_open(ad, symbol, t["side"], False)
         if pre.get("close_first") or pre.get("skip"):
             rec["status"], rec["reason"] = "skipped", pre.get("skip") or "на бирже открыта встречная позиция"
             return say(messages.auto_skipped(coin, sub["name"], label, f"цена дошла до уровня, но {rec['reason']}", False))
         stop = None if t["stop_pct"] >= t["liq_pct"] else price * (1 - d * t["stop_pct"] / 100)
         takes = [(price * (1 + d * x["pct"] / 100), x["share"] * 100) for x in t["takes"]]
-        if stack > 1:
+        if own_mode:
             rec["stack"] = stack
         rec["status"] = "opening"
         self.checkpoint()
-        opener = ad.open_own if stack > 1 else ad.open_market
+        opener = ad.open_own if own_mode else ad.open_market
         status, res = self._do(sub, t, "open", ex, ad, symbol, lambda: opener(symbol, t["side"], rec["notional"], rec["leverage"], stop, takes),
                                {"signal_ts": t["time"], "notional": rec["notional"], "margin": rec["margin"], "leverage": rec["leverage"], "level": rec["level"], "mode": "breakout", "stop": stop, "takes": takes,
-                                **({"stack": stack} if stack > 1 else {})})
+                                **({"stack": stack} if own_mode else {})})
         if status == "error":
             rec["status"], rec["reason"] = "failed", res.get("error")
             return say(messages.auto_skipped(coin, sub["name"], label, str(res.get("error"))[:300], failed=True))
         rec.update(status="open", entry=res.get("price") or price, amount=res.get("amount"), notional=res.get("notional") or rec["notional"], margin=res.get("margin") or rec["margin"],
                    leverage=res.get("leverage") or rec["leverage"], stop=stop, takes=takes, opened=self.clock())
         extra = ""
-        if stack > 1:
+        if own_mode:
             ok, real = self.stack_opened(sub, t, ex, rec, ad, symbol, res, pre.get("pos"), coin, say)
             if not ok:
                 return
-            extra = self.stack_note(rec, ex, symbol, stack)
+            extra = self.stack_note(rec, ex, symbol, stack, pre.get("pos") if foreign_ok else None)
         else:
             real = self.real_entry(ad, symbol, t["side"], price)
             if real:
