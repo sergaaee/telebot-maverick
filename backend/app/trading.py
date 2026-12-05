@@ -85,6 +85,10 @@ class ExchangeAdapter:
     # не должно задевать чужое. Поэтому здесь — действия только над СВОИМИ ордерами (по id) и с точным объёмом, а не над всей позицией (set_stop / clear_orders / close_market(1.0)).
     stackable = False
 
+    def takes_cap(self, symbol, takes_count):
+        """Лимит биржи на число ордеров, которое добавит этот вход (стоп и тейки), проверяется ДО ордера: у RISEx не больше N TAKE_PROFIT на рынок. -> текст причины отказа или None (можно)."""
+        return None
+
     def open_own(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
         """Вход по рынку для режима нескольких позиций: стоп и тейки ставятся на объём ЭТОГО входа (не «на всю позицию»); если защита не встала, закрывается только этот вход.
         В ответе amount — объём входа, orders — [{kind, id, price, amount}]."""

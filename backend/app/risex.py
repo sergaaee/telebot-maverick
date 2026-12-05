@@ -67,6 +67,7 @@ ERRORS = (
     ("reduce-only mode", "рынок RISEx сейчас в режиме «только закрытие»"),
     ("not available for trading", "рынок RISEx сейчас недоступен для торговли"),
     ("under maintenance", "RISEx на техническом обслуживании"),
+    ("TAKE_PROFIT orders allowed", "достигнут лимит TAKE_PROFIT-ордеров на рынок (RISEX_MAX_TP_PER_MARKET)"),
     ("Maximum TP/SL", "достигнут лимит TP/SL-ордеров на позицию"),
     ("quota", "исчерпан лимит запросов RISEx"),
 )
@@ -473,6 +474,27 @@ class RisexAdapter(ExchangeAdapter):
             params["market_id"] = str(m["market_id"])
         return list((self.client().get("/v1/orders/tpsl", params=params, what="TP/SL-ордера") or {}).get("orders") or [])
 
+    @staticmethod
+    def max_takes():
+        """Сколько TAKE_PROFIT-ордеров биржа разрешает на один рынок (RISEX_MAX_TP_PER_MARKET, по умолчанию 10; 0 — не проверять)."""
+        try:
+            return max(0, int(float(os.getenv("RISEX_MAX_TP_PER_MARKET") or 10)))
+        except ValueError:
+            return 10
+
+    def takes_cap(self, symbol, takes_count):
+        """Не больше max_takes() TAKE_PROFIT-ордеров на рынок (в том числе чужих и от других входов): уже стоящие + тейки этого входа. Проверяется до ордера — иначе вход прошёл бы, а тейки
+        биржа отвергла бы, и позицию пришлось бы закрывать. -> причина отказа или None. Не удалось прочитать ордера — исключение (вход не отправляется)."""
+        limit = self.max_takes()
+        if not limit or not takes_count:
+            return None
+        m = self._market(symbol)
+        now = sum(1 for o in self._tpsl_orders(m) if o.get("stop_type") == "TAKE_PROFIT")
+        if now + takes_count > limit:
+            return (f"на RISEx по {self._name(m) or symbol} уже стоит {now} TAKE_PROFIT-ордеров, а этот вход добавит ещё {takes_count}: биржа разрешает не больше {limit} на рынок "
+                    f"(RISEX_MAX_TP_PER_MARKET) — позиция не открыта. Войти получится, когда часть позиций закроется")
+        return None
+
     def _resting(self, m=None):
         params = {"account": self.client().account, "limit": "100"}
         if m is not None:
@@ -581,6 +603,9 @@ class RisexAdapter(ExchangeAdapter):
         base = self.base_of(symbol)
         ref = self._fresh_mark(m)
         self._levels(m, side, ref, stop, takes)
+        over = self.takes_cap(symbol, len(takes or []))                             # лимит тейков на рынок: проверяем до плеча и ордера
+        if over:
+            raise ExchangeError(over[0].upper() + over[1:])
         lev_req = max(1.0, float(leverage))
         lev = int(min(lev_req, cfg["max_lev"]))                                       # плечо — целое, не выше максимума рынка
         lev = max(1, lev)
