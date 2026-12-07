@@ -909,8 +909,13 @@ def adapter_for(db, user_id, exchange="hyperliquid"):
         from .upscale import UpscaleAdapter                      # wallet — идентификатор счёта Upscale, ключ — личный API-ключ, net — тип счёта (demo / real / tournament)
         a = UpscaleAdapter(key, acc["wallet"], acc.get("net") or ("demo" if acc["testnet"] else "real"))
     elif exchange == "blofin":
-        from .blofin import BlofinAdapter                        # wallet — публичный API-ключ BloFin, key_enc — секрет и passphrase (одной зашифрованной строкой), net — live / demo
-        a = BlofinAdapter(acc["wallet"], key, acc.get("net") or ("demo" if acc["testnet"] else "live"))
+        from .blofin import BlofinAdapter, unpack_copy           # wallet — публичный API-ключ BloFin, key_enc — секрет и passphrase (одной зашифрованной строкой, там же флаг copy trading), net — live / demo
+        if unpack_copy(key):
+            from .blofin_copy import BlofinCopyAdapter           # ключ счёта лидера (copy trading): свои эндпоинты и позиции «по ордеру»
+            cls = BlofinCopyAdapter
+        else:
+            cls = BlofinAdapter
+        a = cls(acc["wallet"], key, acc.get("net") or ("demo" if acc["testnet"] else "live"))
     elif exchange == "risex":
         from .risex import RisexAdapter                          # wallet — основной адрес счёта RISEx (публичный), ключ — приватный ключ API-подписанта, net — mainnet / testnet
         a = RisexAdapter(acc["wallet"], key, acc.get("net") or ("testnet" if acc["testnet"] else "mainnet"))

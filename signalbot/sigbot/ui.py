@@ -158,7 +158,7 @@ class MonitorUI:
         kind, *a = screen.split(":")
         fn = {"m": self._s_list, "c": self._s_card, "v": self._s_tab, "x": self._s_exchange_hl, "xb": self._s_exchange_bybit, "xu": self._s_exchange_upscale, "xf": self._s_exchange_blofin, "t": self._s_test, "ca": self._s_confirm_auto, "cd": self._s_confirm_del,
               "cty": self._s_confirm_test, "ctc": self._s_confirm_close, "coff": self._s_confirm_off, "cpn": self._s_confirm_panic, "sz": self._s_sizing, "chl": self._s_confirm_hl, "cdx": self._s_confirm_disconnect,
-              "cx": self._s_exsettings, "cl": self._s_close_list, "clc": self._s_close_confirm, "cby": self._s_confirm_bybit_live, "cdb": self._s_confirm_disconnect_bybit, "cdu": self._s_confirm_disconnect_upscale, "cbf": self._s_confirm_blofin_live, "cdf": self._s_confirm_disconnect_blofin, "cup": self._s_confirm_upscale_account,
+              "cx": self._s_exsettings, "cl": self._s_close_list, "clc": self._s_close_confirm, "cby": self._s_confirm_bybit_live, "cdb": self._s_confirm_disconnect_bybit, "cdu": self._s_confirm_disconnect_upscale, "cbf": self._s_confirm_blofin_live, "cbc": self._s_confirm_blofin_copy, "cdf": self._s_confirm_disconnect_blofin, "cup": self._s_confirm_upscale_account,
               "xr": self._s_exchange_risex, "crm": self._s_confirm_risex_live, "cdr": self._s_confirm_disconnect_risex, "crc": self._s_confirm_close_risex}.get(kind)
         if fn is None:
             return self._s_list(user, live)
@@ -366,7 +366,9 @@ class MonitorUI:
                         "Подключение: <b>API-ключ, секрет и passphrase</b> (ключ с правом торговли, без права вывода и переводов) вы присылаете сюда в чат; бот проверит права ключа и определит режим позиций (подойдёт любой: net — одна позиция на контракт, long/short «multi-mode» — лонг и шорт одновременно, независимо), "
                         "сохранит секрет зашифрованным и сразу удалит ваши сообщения.\n"
                         "<i>Демо-торговля BloFin — для проверки без реальных денег (у неё свои ключи); сначала прогоните бота там.</i>")
-                kb = [[("🔌 Демо-торговля", "bf:d")], [("🔌 БОЕВАЯ сеть", "cbf")], *nav]
+                body += ("\n<b>Copy Trading</b> (счёт лид-трейдера BloFin): отдельный ключ, создаётся для копи-счёта; сделки бота копируют ваши подписчики. Только боевая сеть, без демо; "
+                         "позиции там ведутся «по ордеру», торговать можно контрактами из списка Copy Trading.")
+                kb = [[("🔌 Демо-торговля", "bf:d")], [("🔌 БОЕВАЯ сеть", "cbf")], [("👥 Copy Trading (лид-трейдер)", "cbc")], *nav]
             elif exn == "upscale":
                 body = ("🏦 <b>Upscale</b> (проп-трейдинг)\nСчёт Upscale не подключён — автомод на Upscale работает как симуляция (ордера не отправляются).\n"
                         "Подключение: <b>личный API-ключ</b> (<code>usk_…</code>, создаётся в приложении Upscale; торговля по API включается у каждого счёта отдельно) вы присылаете сюда в чат; бот проверит его, "
@@ -387,7 +389,12 @@ class MonitorUI:
             who = f"Счёт <code>{info['wallet']}</code> · {esc(UP_TYPES.get(info.get('net'), str(info.get('net') or '–')))}"
         else:
             who = f"Кошелёк <code>{info['wallet']}</code> · API-кошелёк <code>{info['agent'] or '–'}</code>"
-        lines = [f"🏦 <b>{label}</b> ({net})" + (" · USDT-фьючерсы" if exn in ("bybit", "blofin") else " · проп-трейдинг" if exn == "upscale" else ""), who]
+        kind = " · USDT-фьючерсы" if exn in ("bybit", "blofin") else " · проп-трейдинг" if exn == "upscale" else ""
+        if d.get("copy"):
+            kind = " · 👥 Copy Trading (лид-трейдер)"
+        lines = [f"🏦 <b>{label}</b> ({net})" + kind, who]
+        if d.get("copy"):
+            lines.append("⚠️ Сделки на этом счёте копируют подписчики лидера.")
         acc = info["account"]
         if info["error"]:
             lines.append(f"⚠️ {esc(str(info['error']))}")
@@ -559,7 +566,8 @@ class MonitorUI:
         exn = _exn(code)
         d = self._ad(user, exn).describe()
         sfx = "" if exn == "hyperliquid" else f":{code}"
-        return self._confirm(f"🧪 Открыть тестовую позицию по BTC ({'лонг' if side == 'long' else 'шорт'}), маржа {'1–5 $ (плечо — под минимум биржи)' if exn == 'bybit' else '1 $'}?" + (f" Это <b>реальный</b> ордер на {EXC_LABEL[exn]}." if d["real"] else " Биржа не подключена — симуляция."), f"tgo:{side}{sfx}", f"t{sfx}")
+        return self._confirm(f"🧪 Открыть тестовую позицию по BTC ({'лонг' if side == 'long' else 'шорт'}), маржа {'1–5 $ (плечо — под минимум биржи)' if exn == 'bybit' else '1 $'}?" + (f" Это <b>реальный</b> ордер на {EXC_LABEL[exn]}." if d["real"] else " Биржа не подключена — симуляция.")
+                             + (" ⚠️ Счёт лид-трейдера Copy Trading: <b>подписчики скопируют эту позицию</b>, а её закрытие закроет и их позиции." if d.get("copy") else ""), f"tgo:{side}{sfx}", f"t{sfx}")
 
     def _s_confirm_close(self, user, code="h", live=False):
         exn = _exn(code)
@@ -592,6 +600,10 @@ class MonitorUI:
 
     def _s_confirm_blofin_live(self, user, live=False):
         return self._confirm("🔌 Подключить <b>БОЕВОЙ</b> счёт BloFin? Автомод и автоторговля TradFi смогут торговать USDT-фьючерсами на реальные деньги. Ключ — только с правом торговли, без права вывода и переводов.", "bf:m", "xf")
+
+    def _s_confirm_blofin_copy(self, user, live=False):
+        return self._confirm("👥 Подключить счёт <b>Copy Trading</b> лид-трейдера BloFin? <b>Все</b> сделки бота — автомод, автоторговля TradFi и тестовая позиция — будут <b>копировать ваши подписчики</b> на реальные деньги, "
+                             "а закрытие позиции закроет и их позиции. Ключ — тот, что создан для копи-счёта, с правом торговли и без права вывода.", "bf:c", "xf")
 
     def _s_confirm_disconnect_blofin(self, user, live=False):
         return self._confirm("🔌 Отключить счёт BloFin? Сохранённые ключ, секрет и passphrase будут удалены, автомод и автоторговля TradFi на BloFin выключатся у всех конфигов. Открытые на бирже позиции это не закрывает.", "dxf", "xf")
@@ -759,7 +771,7 @@ class MonitorUI:
             self.svc.cancel_hl(user)
             return "Подключение отменено", False, "xb"
         if kind == "bf":                                                           # начать подключение BloFin: дальше бот ждёт API-ключ, секрет и passphrase обычными сообщениями
-            self.svc.start_blofin_connect(chat, user, {"d": "demo", "m": "live"}.get(a[0], "demo"))
+            self.svc.start_blofin_connect(chat, user, {"d": "demo", "m": "live", "c": "live"}.get(a[0], "demo"), copy=a[0] == "c")
             return "Жду API-ключ", False, None
         if kind == "bfx":
             self.svc.cancel_hl(user)

@@ -614,7 +614,7 @@ function ExchangeBlock({ name = 'hyperliquid', state, error, moreHl = 0, onDisco
       <section className="mon-card" data-testid={tid}>
         <div className="mon-head"><b>{bybit ? 'Биржа: Bybit (USDT-фьючерсы)' : upscale ? 'Биржа: Upscale (проп-трейдинг)' : blofin ? 'Биржа: BloFin (USDT-фьючерсы)' : hlTitle}</b><Help text={help} /></div>
         {blofin
-          ? <div className="muted small">Счёт BloFin не подключён — автомод на BloFin работает как симуляция. Подключить: в Telegram-боте команда <b>/blofin</b> (API-ключ, секрет и passphrase присылаются боту, который проверит права ключа — торговля да, вывод и переводы нет, — и определит режим позиций (net или long/short — подойдёт любой), сохранит секрет и passphrase зашифрованными и удалит ваши сообщения). Только USDT-фьючерсы; работает и для крипто-конфигов, и для автоторговли TradFi. Начните с демо-торговли BloFin (у неё свои ключи). Работает только после привязки Telegram к этому аккаунту.</div>
+          ? <div className="muted small">Счёт BloFin не подключён — автомод на BloFin работает как симуляция. Подключить: в Telegram-боте команда <b>/blofin</b> (API-ключ, секрет и passphrase присылаются боту, который проверит права ключа — торговля да, вывод и переводы нет, — и определит режим позиций (net или long/short — подойдёт любой), сохранит секрет и passphrase зашифрованными и удалит ваши сообщения). Только USDT-фьючерсы; работает и для крипто-конфигов, и для автоторговли TradFi. Начните с демо-торговли BloFin (у неё свои ключи). Для счёта лид-трейдера <b>Copy Trading</b> — отдельный пункт в том же меню бота (ключ создаётся для копи-счёта, только боевая сеть; сделки бота копируют ваши подписчики). Работает только после привязки Telegram к этому аккаунту.</div>
           : upscale
           ? <div className="muted small">Счёт Upscale не подключён — автомод на Upscale работает как симуляция. Подключить: в Telegram-боте команда <b>/upscale</b> (личный API-ключ <code>usk_…</code> присылается боту, он проверит ключ, предложит выбрать счёт, сохранит ключ зашифрованным и удалит ваше сообщение). Ключом нельзя выводить средства. Торговля по API включается у счёта в приложении Upscale. Начните с демо-счёта: правила платного счёта действуют и для бота. Работает только после привязки Telegram к этому аккаунту.</div>
           : bybit
@@ -624,16 +624,18 @@ function ExchangeBlock({ name = 'hyperliquid', state, error, moreHl = 0, onDisco
     );
   }
   const net = state.exchange.net === 'demo' ? 'демо-торговля' : state.exchange.testnet ? 'тестовая сеть' : 'БОЕВАЯ сеть';
+  const copy = blofin && !!state.exchange.copy;
   const acc = state.account;
   return (
     <section className="mon-card" data-testid={tid}>
       <div className="mon-head">
-        <b>Биржа: {exchangeLabel(state.exchange)}</b><Help text={help} />
+        <b>Биржа: {exchangeLabel(state.exchange)}{copy ? ' · Copy Trading (лид-трейдер)' : ''}</b><Help text={help} />
         <span className="muted small"> · {upscale ? `счёт ${state.wallet} · ${UP_TYPES[state.net ?? ''] ?? '–'}` : bybit || blofin ? `API-ключ ${state.wallet}` : `кошелёк ${state.wallet} · API-кошелёк ${state.agent ?? '–'}`} · {net} · проверен {state.verified ? fmtTs(state.verified * 1000) : '–'}</span>
         <span className="mon-spacer" />
         <button type="button" className="ghost bad-text" onClick={onDisconnect} data-testid={`exchange-disconnect${sfx}`}>Отключить счёт</button>
       </div>
       {moreHl > 0 && name === 'hyperliquid' && <div className="muted small" data-testid="mon-more-hl">{hlMore.trim()}</div>}
+      {copy && <div className="muted small" data-testid="exchange-copy-note">⚠️ Это счёт лид-трейдера Copy Trading: сделки бота — в том числе тестовая позиция и закрытие — копируют ваши подписчики. Позиции здесь ведутся «по ордеру»: каждый вход — отдельная позиция со своими стопом и тейками.</div>}
       {state.error && <div className="bad-text small">Биржа: {state.error}</div>}
       {!state.error && (
         <>
@@ -777,7 +779,7 @@ export default function MonitorPage() {
     const mn = info?.min_notional ?? 0;
     const lev = mn ? Math.ceil(mn * 1.1) : 1;
     const sizeText = testEx === 'upscale' && info?.real ? 'маржа от 1 $, плечо подберётся под минимальный ордер Upscale (≈ 10 $ объёма; биржа может отклонить меньший)' : (testEx === 'bybit' || testEx === 'blofin') && info?.real ? 'маржа от 1 $ (до 5 $), плечо подберётся под минимальный ордер биржи (минимальное количество BTC)' : `маржа 1 $ × ${lev}× = объём ${lev} $`;
-    if (!window.confirm(`Открыть тестовую позицию по BTC (${testSide === 'long' ? 'лонг' : 'шорт'}): ${sizeText}?${info?.real ? ` Это реальный ордер на ${exchangeLabel(info)}.` : ` Счёт ${exLabel(testEx)} не подключён — будет симуляция.`}`)) return;
+    if (!window.confirm(`Открыть тестовую позицию по BTC (${testSide === 'long' ? 'лонг' : 'шорт'}): ${sizeText}?${info?.real ? ` Это реальный ордер на ${exchangeLabel(info)}.` : ` Счёт ${exLabel(testEx)} не подключён — будет симуляция.`}${info?.copy ? ' ВНИМАНИЕ: это счёт лид-трейдера Copy Trading — подписчики скопируют позицию, а её закрытие закроет и их позиции.' : ''}`)) return;
     setBusy(true);
     setMsg(null);
     try {

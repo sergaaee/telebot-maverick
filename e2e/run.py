@@ -1150,6 +1150,18 @@ def scenario(pg, base, state_url):
     pg.get_by_test_id("exchange-disconnect-blofin").click(); pg.wait_for_timeout(1500)
     check("отключение BloFin: ключа в базе нет, блок снова «не подключён»", E2E_DB.get_exchange_account(tid, "blofin") is None and "не подключён" in pg.get_by_test_id("mon-exchange-blofin").inner_text()
           and card("Переименован").get_by_test_id("mon-auto-blofin").count() == 0)
+    # ключ счёта лид-трейдера Copy Trading: флаг лежит внутри зашифрованного ключа, блок помечен и предупреждает про подписчиков (сеть BloFin в e2e недоступна — блок покажет ошибку счёта, но подпись и предупреждение на месте)
+    from app.blofin import pack_secret as bf_pack
+    from app.secrets_store import encrypt as bf_encrypt
+    E2E_DB.set_exchange_account(tid, "blofin", "bf-copy-key-0123456789abcdef", bf_encrypt(bf_pack("S" * 32, "pass-copy", copy=True), E2E_DB.path), False, None, net="live")
+    pg.get_by_role("button", name="Обновить", exact=True).click(); pg.get_by_test_id("exchange-disconnect-blofin").wait_for(timeout=30000)
+    cp_text = pg.get_by_test_id("mon-exchange-blofin").inner_text()
+    check("блок BloFin с ключом лид-трейдера: подпись «Copy Trading (лид-трейдер)», предупреждение про подписчиков, секрета на странице нет",
+          "Copy Trading (лид-трейдер)" in cp_text and pg.get_by_test_id("exchange-copy-note").count() == 1 and "подписчики" in pg.get_by_test_id("exchange-copy-note").inner_text() and "S" * 32 not in pg.content() and "pass-copy" not in pg.content())
+    pg.once("dialog", lambda d: d.accept())
+    pg.get_by_test_id("exchange-disconnect-blofin").click(); pg.wait_for_timeout(1500)
+    check("отключение счёта лид-трейдера: ключа в базе нет, блок снова «не подключён» и без пометки Copy Trading",
+          E2E_DB.get_exchange_account(tid, "blofin") is None and "не подключён" in pg.get_by_test_id("mon-exchange-blofin").inner_text() and pg.get_by_test_id("exchange-copy-note").count() == 0)
     # несколько аккаунтов Hyperliquid: второй — отдельная «биржа» со своим блоком, переключателями и настройками конфига (появляются, только когда аккаунт подключён через бота)
     check("второй аккаунт Hyperliquid: пока не подключён — блока и переключателей нет, у первого блока подсказка про /hl 2; в тестовой позиции четыре биржи",
           pg.get_by_test_id("mon-exchange-hyperliquid2").count() == 0 and "/hl 2" in pg.get_by_test_id("mon-exchange").inner_text() and card("Переименован").get_by_test_id("mon-auto-hyperliquid2").count() == 0
@@ -1452,7 +1464,7 @@ def main():
                    COOL_DECLINES="", LIQ_HOURS="", COOLDOWN_H="0", FEE="0.0005", SLIPPAGE="0", ORDER_SIZE="0.1",
                    TOP_ENABLED="false", TOP_SIDES="long", TOP_TP_LEVELS="", TOP_TP_PCT="5", TOP_SL_PCT="3", TOP_SIZE_USD="100", TOP_FEE="0.0005",
                    HISTORY_SYNC="false", HISTORY_SYNC_MIN="600", HISTORY_SYNC_AT="", CANDLES_SYNC="false", TOP_SLIPPAGE="0", TOP_DAYS="3", TOP_MIN_VALUE="0", TOP_BE_AFTER_TP1="",
-                   VITE_PROXY_TARGET=f"http://127.0.0.1:{bp}", VITE_PORT=str(fp))
+                   VITE_PROXY_TARGET=f"http://127.0.0.1:{bp}", VITE_PORT=str(fp), BLOFIN_API_URL="http://127.0.0.1:9")
         procs.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "server:app", "--app-dir", str(ROOT / "e2e"), "--port", str(bp),
                                        "--log-level", "warning"], cwd=ROOT / "backend", env=env, start_new_session=True))
         procs.append(subprocess.Popen(["npx", "vite", "preview", "--host", "127.0.0.1", "--port", str(fp), "--strictPort"],

@@ -516,7 +516,7 @@ export interface TradfiSignalSub {
   tickers: Record<string, string | null>;
 }
 export interface TradfiAutoEx { open: boolean; base: 'config' | 'account'; trade_pct: number | null; leverage: number | null; stack: number; foreign: boolean }
-export interface TradfiExchange { name: string; label: string; connected: boolean; testnet: boolean; net: string | null }
+export interface TradfiExchange { name: string; label: string; connected: boolean; testnet: boolean; net: string | null; copy?: boolean }
 export interface TradfiTickerCheck { ok: boolean | null; symbol?: string; price?: number | null; max_leverage?: number | null; note?: string }
 export interface TradfiTickers {
   exchanges: TradfiExchange[];
@@ -837,6 +837,7 @@ export interface ExchangeInfo {
   min_notional: number;
   label?: string;
   net?: 'live' | 'testnet' | 'demo' | 'real' | 'tournament';
+  copy?: boolean;                          // BloFin: ключ счёта лид-трейдера Copy Trading — сделки копируют подписчики
 }
 
 /** Подключённый счёт на бирже: кто подключён (адрес маскируется, ключ наружу не отдаётся), баланс, позиции, открытые ордера, последние исполнения. */

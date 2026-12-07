@@ -427,8 +427,20 @@ class TradfiNotifier:
             acc = accounts.get(name)
             if acc is None and is_hl(name) and name != "hyperliquid":
                 continue
-            out.append({"name": name, "label": EXCHANGE_LABELS.get(name, name), "connected": acc is not None, "testnet": bool(acc and acc.get("testnet")), "net": (acc or {}).get("net")})
+            out.append({"name": name, "label": EXCHANGE_LABELS.get(name, name), "connected": acc is not None, "testnet": bool(acc and acc.get("testnet")), "net": (acc or {}).get("net"),
+                        "copy": name == "blofin" and self._is_copy(acc)})
         return out
+
+    def _is_copy(self, acc):
+        """Подключён ключ счёта лид-трейдера BloFin (Copy Trading): флаг лежит внутри зашифрованного ключа."""
+        if not acc:
+            return False
+        from ..blofin import unpack_copy
+        from ..secrets_store import SecretError, decrypt
+        try:
+            return unpack_copy(decrypt(acc["key_enc"], self.db.path))
+        except SecretError:
+            return False
 
     def trades_of(self, sub):
         """Открытые по конфигу сделки на биржах: что сейчас происходит с позицией на каждой бирже."""
