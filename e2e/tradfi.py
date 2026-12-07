@@ -441,6 +441,8 @@ def signals_scenario(pg, fake, errors, base, presets_dir):
           "XAUUSDT" in row.inner_text() and "симуляция" in row.inner_text() and "XAU" in pg.locator("[data-testid=tf-auto-1-upscale]").inner_text() and "xyz:GOLD" in pg.locator("[data-testid=tf-auto-1-hyperliquid]").inner_text())
     rx = pg.locator("[data-testid=tf-auto-1-risex]").inner_text()
     check("в блоке биржи есть RISEx с тикером XAU/USDC и подсказкой про /risex в боте", "RISEx" in rx and "XAU/USDC" in rx and "/risex" in rx and "симуляция" in rx, rx)
+    bf = pg.locator("[data-testid=tf-auto-1-blofin]").inner_text()
+    check("в блоке биржи есть BloFin с тикером XAU-USDT и подсказкой про /blofin в боте", "BloFin" in bf and "XAU-USDT" in bf and "/blofin" in bf and "симуляция" in bf, bf)
     pg.locator("[data-testid=tf-auto-open-1-bybit]").click()
     pg.wait_for_selector("[data-testid=tf-sub-auto-summary-1]:has-text('торгует: Bybit')", timeout=15000)
     check("автоторговля включена на Bybit: видно в сводке и появились настройки размера", pg.locator("[data-testid=tf-auto-1-bybit] select").count() == 1)

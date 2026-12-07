@@ -1130,16 +1130,36 @@ def scenario(pg, base, state_url):
     pg.get_by_test_id("exchange-disconnect-upscale").click(); pg.wait_for_timeout(1500)
     check("отключение Upscale: ключа в базе нет, блок снова «не подключён»", E2E_DB.get_exchange_account(tid, "upscale") is None and "не подключён" in pg.get_by_test_id("mon-exchange-upscale").inner_text()
           and card("Переименован").get_by_test_id("mon-auto-upscale").count() == 0)
+    # BloFin (USDT-фьючерсы, режим позиций net / long-short): подключается только через бота; на сайте — блок счёта и свои переключатели
+    bf_box = pg.get_by_test_id("mon-exchange-blofin")
+    check("блок BloFin: счёт не подключён — инструкция про /blofin, совет начать с демо и про режим позиций, полей ввода ключей на сайте нет; в карточках только Hyperliquid",
+          "/blofin" in bf_box.inner_text() and "демо" in bf_box.inner_text() and "long/short" in bf_box.inner_text() and bf_box.locator("input").count() == 0 and card("Переименован").get_by_test_id("mon-auto-blofin").count() == 0)
+    E2E_DB.set_exchange_account(tid, "blofin", "bf-api-key-0123456789abcdef", "не-шифртекст", True, None, net="demo")
+    pg.get_by_role("button", name="Обновить", exact=True).click(); pg.get_by_test_id("exchange-disconnect-blofin").wait_for(timeout=15000)
+    bf_text = pg.get_by_test_id("mon-exchange-blofin").inner_text()
+    check("блок BloFin: подключённый счёт — замаскированный API-ключ, секрета на странице нет, баннер называет BloFin",
+          "BloFin" in bf_text and "не-шифртекст" not in pg.content() and "BloFin" in pg.get_by_test_id("mon-banner").inner_text())
+    check("у карточки появились отдельные переключатели BloFin (выключены по умолчанию)", card("Переименован").get_by_test_id("mon-auto-blofin").count() == 1
+          and not card("Переименован").get_by_test_id("mon-auto-blofin").locator("input").nth(0).is_checked() and card("Переименован").get_by_test_id("mon-base-blofin").input_value() == "config")
+    pg.once("dialog", lambda d: d.accept())
+    card("Переименован").get_by_test_id("mon-auto-blofin").locator("input").nth(0).click(); pg.wait_for_timeout(1500)
+    c_bf = E2E_DB.find_config(tid, "Переименован")
+    check("автомод BloFin включается отдельно от остальных бирж", c_bf["ex"]["blofin"]["open"] and not c_bf["ex"]["hyperliquid"]["open"] and not c_bf["ex"]["bybit"]["open"] and not c_bf["ex"]["upscale"]["open"])
+    card("Переименован").get_by_test_id("mon-auto-blofin").locator("input").nth(0).click(); pg.wait_for_timeout(1000)
+    pg.once("dialog", lambda d: d.accept())
+    pg.get_by_test_id("exchange-disconnect-blofin").click(); pg.wait_for_timeout(1500)
+    check("отключение BloFin: ключа в базе нет, блок снова «не подключён»", E2E_DB.get_exchange_account(tid, "blofin") is None and "не подключён" in pg.get_by_test_id("mon-exchange-blofin").inner_text()
+          and card("Переименован").get_by_test_id("mon-auto-blofin").count() == 0)
     # несколько аккаунтов Hyperliquid: второй — отдельная «биржа» со своим блоком, переключателями и настройками конфига (появляются, только когда аккаунт подключён через бота)
-    check("второй аккаунт Hyperliquid: пока не подключён — блока и переключателей нет, у первого блока подсказка про /hl 2; в тестовой позиции три биржи",
+    check("второй аккаунт Hyperliquid: пока не подключён — блока и переключателей нет, у первого блока подсказка про /hl 2; в тестовой позиции четыре биржи",
           pg.get_by_test_id("mon-exchange-hyperliquid2").count() == 0 and "/hl 2" in pg.get_by_test_id("mon-exchange").inner_text() and card("Переименован").get_by_test_id("mon-auto-hyperliquid2").count() == 0
-          and pg.get_by_test_id("test-exchange").locator("option").count() == 3)
+          and pg.get_by_test_id("test-exchange").locator("option").count() == 4)
     E2E_DB.set_exchange_account(tid, "hyperliquid2", "0x" + "cd" * 20, "не-шифртекст", True, "0x" + "ee" * 20)
     pg.get_by_role("button", name="Обновить", exact=True).click(); pg.get_by_test_id("exchange-disconnect-hyperliquid2").wait_for(timeout=15000)
     h2_text = pg.get_by_test_id("mon-exchange-hyperliquid2").inner_text()
     check("блок «Hyperliquid 2»: подключённый аккаунт — тестовая сеть, замаскированный кошелёк, ключа на странице нет, баннер и тестовая позиция знают о нём",
           "Hyperliquid 2" in h2_text and "тестовая сеть" in h2_text and "0xcdcd…cdcd" in h2_text and "не-шифртекст" not in pg.content() and "Hyperliquid 2" in pg.get_by_test_id("mon-banner").inner_text()
-          and pg.get_by_test_id("test-exchange").locator("option").count() == 4)
+          and pg.get_by_test_id("test-exchange").locator("option").count() == 5)
     check("у карточки появились отдельные переключатели Hyperliquid 2 (выключены), у первого аккаунта всё как было",
           card("Переименован").get_by_test_id("mon-auto-hyperliquid2").count() == 1 and not card("Переименован").get_by_test_id("mon-auto-hyperliquid2").locator("input").nth(0).is_checked()
           and card("Переименован").get_by_test_id("mon-base-hyperliquid2").input_value() == "config" and card("Переименован").get_by_test_id("mon-auto").count() == 1)
@@ -1159,7 +1179,7 @@ def scenario(pg, base, state_url):
     pg.get_by_test_id("exchange-disconnect-hyperliquid2").click(); pg.wait_for_timeout(1500)
     check("отключение второго аккаунта: ключа в базе нет, блок и переключатели исчезли, первый аккаунт не тронут",
           E2E_DB.get_exchange_account(tid, "hyperliquid2") is None and pg.get_by_test_id("mon-exchange-hyperliquid2").count() == 0 and card("Переименован").get_by_test_id("mon-auto-hyperliquid2").count() == 0
-          and card("Переименован").get_by_test_id("mon-auto").count() == 1 and pg.get_by_test_id("test-exchange").locator("option").count() == 3)
+          and card("Переименован").get_by_test_id("mon-auto").count() == 1 and pg.get_by_test_id("test-exchange").locator("option").count() == 4)
     # ручное закрытие любой позиции на бирже (поддельный счёт в e2e/server.py): доля и «Закрыть» в таблице позиций
     E2E_DB.set_exchange_account(tid, "hyperliquid3", "0x" + "ee" * 20, "не-шифртекст", True, "0x" + "ff" * 20)
     pg.get_by_role("button", name="Обновить", exact=True).click(); pg.get_by_test_id("exchange-account-hyperliquid3").wait_for(timeout=15000)

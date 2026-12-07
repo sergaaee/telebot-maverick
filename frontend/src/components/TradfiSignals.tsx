@@ -103,7 +103,7 @@ function AutoRow({ s, ex, api }: { s: TradfiSignalSub; ex: TradfiExchange; api: 
   useEffect(() => setPct(a.trade_pct == null ? '' : String(a.trade_pct)), [a.trade_pct]);
   useEffect(() => setLev(a.leverage == null ? '' : String(a.leverage)), [a.leverage]);
   const live = s.trades.map((t) => t.ex[ex.name]).filter((x): x is string => !!x && !['closed', 'skipped', 'failed'].includes(x));
-  const mode = ex.connected ? (ex.testnet ? 'тестовая сеть' : 'боевой счёт') : `симуляция: счёт не подключён${ex.name === 'risex' ? ' (в боте: /risex)' : ''}`;
+  const mode = ex.connected ? (ex.testnet ? 'тестовая сеть' : 'боевой счёт') : `симуляция: счёт не подключён${ex.name === 'risex' ? ' (в боте: /risex)' : ex.name === 'blofin' ? ' (в боте: /blofin)' : ''}`;
   return (
     <div className="tf-auto-row" data-testid={`tf-auto-${s.id}-${ex.name}`}>
       <label className="check">
