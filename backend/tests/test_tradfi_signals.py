@@ -164,6 +164,29 @@ def test_numbers_from_settings_are_whole_in_messages(tmp_path, monkeypatch):
     instrument, source, saved, fee = notifier_for(tmp_path, store).setup_of(cfg)
     found = signals.evaluate(store, instrument, saved, source, fee, since=0)
     text = messages.welcome({**found, "source": source}, "xyz:GOLD", "x")
-    assert "на 2-й стрелке подряд" in text and "на 1-й стрелке подряд" in text and "не больше 3" in text and ".0" not in text.replace("1.0", "").replace("0.0", "")
+    assert "не больше 3" in text and ".0" not in text.replace("1.0", "").replace("0.0", "")
     entry = messages.entry({**next(s for s in found["signals"] if s["side"] == "long"), "source": source}, "xyz:GOLD", "x")
-    assert "-я стрелка подряд" in entry and "2.0" not in entry
+    assert "2.0" not in entry
+
+
+def test_messages_do_not_reveal_the_entry_logic(tmp_path, monkeypatch):
+    """В Telegram не попадают значения стакана, условия входа, число стрелок подряд, фильтр тренда и источник стакана: по ним можно разгадать стратегию."""
+    from app.tradfi import messages
+    for key, value in dict(TP_LEVELS="", TP_PCT="2", SL_PCT="3", BE_AFTER_TP1="", COOLDOWN_H="0", FEE="0", SLIPPAGE="0").items():
+        monkeypatch.setenv(key, value)
+    store = build(tmp_path, 5)
+    cfg = variant(1)
+    cfg["tradfi"].update(streakUp="2", streakDown="1", streakMode="once", maxLong="3", maxShort="")
+    instrument, source, saved, fee = notifier_for(tmp_path, store).setup_of(cfg)
+    found = signals.evaluate(store, instrument, saved, source, fee, since=0)
+    signal = next(s for s in found["signals"] if s["side"] == "long")
+    assert signal["rules"] and signal["values"]                                    # данные в сигнале остаются (они нужны сайту), в текст не идут
+    texts = [messages.entry({**signal, "source": source}, "xyz:GOLD", "x"), messages.entry({**signal, "source": "l4"}, "xyz:GOLD", "x", example=True),
+             messages.welcome({**found, "source": "l4"}, "xyz:GOLD", "x")]
+    for text in texts:
+        for word in ("Стакан", "bids/asks", "Условие", "стрелк", "Фильтр", "EMA"):
+            assert word not in text, (word, text)
+        for rule in signal["rules"]:
+            assert rule not in text and rule.replace(">", "&gt;") not in text
+    assert "Вход:" not in texts[2]                                                  # в приветствии нет строки входа; в подписи сигнала «Вход:» — это цена
+    assert "Открыто по расчёту" in texts[0] and "🎯" in texts[2] and "Позиций сразу" in texts[2]

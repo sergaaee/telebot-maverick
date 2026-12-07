@@ -96,14 +96,8 @@ def entry(signal, coin, preset, current=None, example=False):
     lines += ["", f"💼 Маржа {money(signal['margin'])} · плечо {number(signal['leverage'])}x · объём {money(signal['size'])}"]
     if not stop["liquidation"]:
         lines.append(f"Ликвидация: <code>{price(signal['liquidation']['price'])}</code> ({percent(signal['liquidation']['pct'])})")
-    # отношения пишутся с точкой, как в подсказке свечи на дашборде и в условиях
-    values = " · ".join(f"{v['depth']} %: {v['value']:.2f}" for v in signal["values"] if v["value"] is not None)
-    streak = signal["streak"]
-    book = "Стакан L4" if signal.get("source") == "l4" else "Стакан"
-    lines += ["", f"📊 {book} bids/asks: {values}",
-              f"Условие: {escape(' или '.join(signal['rules']))}"
-              + (f" · {streak['length']}-я стрелка подряд" if streak["need"] > 1 or streak["length"] > 1 else ""),
-              f"Открыто по расчёту: лонг {signal['open']['long']}, шорт {signal['open']['short']}"]
+    # значения стакана, условия входа и число стрелок подряд в сообщение не попадают: по ним можно разгадать логику входа (в сигнале они остаются — для сайта)
+    lines += ["", f"Открыто по расчёту: лонг {signal['open']['long']}, шорт {signal['open']['short']}"]
     if current and abs(current / signal["entry"] - 1) >= 0.0005:
         lines.append(f"Сейчас <code>{price(current)}</code> ({percent((current / signal['entry'] - 1) * 100, True)} от входа)")
     return "\n".join(lines)
@@ -233,25 +227,15 @@ def welcome(own, coin, preset):
     if own.get("problem"):
         return "\n".join([*lines, "", f"⚠️ Сигналов не будет: {escape(own['problem'])}."])
     about = own["summary"]
-    if own.get("source") == "l4":
-        lines.append("Стакан: L4 (все заявки)")
+    # условия входа (правила по стакану, число стрелок подряд, фильтр тренда, источник стакана) не пишем — только выходы и размер
     for side in about["sides"]:
         sign = 1 if side["side"] == "long" else -1
-        need = side["need"]
-        if need is None:
-            streak = "число стрелок подряд заполнено неверно, входов не будет"
-        elif about["once"]:
-            streak = f"один раз за серию, на {need}-й стрелке подряд"
-        else:
-            streak = "на каждой стрелке" if need == 1 else f"с {need}-й стрелки подряд и на каждой следующей"
         takes = side["exit"]["takes"]
         take = ", ".join(percent(t["pct"]) + (f" ({percent(t['share'] * 100)})" if len(takes) > 1 else "") for t in takes)
         lines += ["", f"{SIDES[sign][0]} <b>{SIDES[sign][1].capitalize()}</b>",
-                  f"Вход: {escape(' или '.join(side['rules']))}; {streak}",
+                  *(["⚠️ Настройки входа заполнены неверно, входов не будет"] if side["need"] is None else []),
                   f"🎯 {take}   🛑 {percent(side['exit']['stop'])}"
                   + ("   ↪️ безубыток после тейка 1" if side["exit"]["breakeven"] else "")]
-        if side["trend"]:
-            lines.append(f"Фильтр: {escape(side['trend'])}")
         lines.append("Позиций сразу: " + ("без лимита" if side["limit"] is None else f"не больше {side['limit']}"))
     now = about["open"]
     if about.get("limit"):
