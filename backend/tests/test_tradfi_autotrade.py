@@ -438,7 +438,7 @@ def test_api_auto_settings_are_validated_and_shown(web, monkeypatch):
     client, notifier, db, fakes = web
     sub_id = add_sub(client)
     status = client.get("/api/tradfi/signals").json()
-    assert status["auto_enabled"] is True and [e["name"] for e in status["exchanges"]] == ["hyperliquid", "bybit", "upscale", "risex"]
+    assert status["auto_enabled"] is True and [e["name"] for e in status["exchanges"]] == ["hyperliquid", "bybit", "upscale", "blofin", "risex"]
     assert status["subs"][0]["auto"]["risex"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1, "foreign": False} and status["subs"][0]["tickers"]["risex"] == "XAU/USDC"
     assert status["subs"][0]["auto"]["bybit"] == {"open": False, "base": "config", "trade_pct": None, "leverage": None, "stack": 1, "foreign": False}
     assert status["subs"][0]["tickers"]["bybit"] == "XAUUSDT" and status["subs"][0]["tickers"]["upscale"] == "XAU" and status["subs"][0]["tickers"]["hyperliquid"] == "xyz:GOLD"

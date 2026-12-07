@@ -284,16 +284,16 @@ function SizingEditor({ e, exchange, onSaved, onError }: { e: MonitorEntry; exch
 }
 
 // Аккаунтов Hyperliquid может быть несколько: «hyperliquid» (первый), «hyperliquid2», «hyperliquid3» … — для страницы это отдельные биржи со своим счётом и настройками конфигов
-const DEFAULT_EX: ExchangeName[] = ['hyperliquid', 'bybit', 'upscale'];
+const DEFAULT_EX: ExchangeName[] = ['hyperliquid', 'bybit', 'upscale', 'blofin'];
 const isHl = (n: string) => n.startsWith('hyperliquid');
 const hlNo = (n: string) => (n === 'hyperliquid' ? 1 : Number(n.slice('hyperliquid'.length)) || 1);
-const isMain = (n: string) => n === 'hyperliquid' || n === 'bybit' || n === 'upscale';        // эти биржи показываются всегда, дополнительные аккаунты Hyperliquid — только подключённые
-const exLabel = (n: string) => (n === 'bybit' ? 'Bybit' : n === 'upscale' ? 'Upscale' : isHl(n) ? (hlNo(n) > 1 ? `Hyperliquid ${hlNo(n)}` : 'Hyperliquid') : n);
-const botCmd = (n: string) => (n === 'bybit' ? '/bybit' : n === 'upscale' ? '/upscale' : hlNo(n) > 1 ? `/hl ${hlNo(n)}` : '/hl');
-/** Биржи / аккаунты в привычном порядке (Hyperliquid 1, 2 …, Bybit, Upscale). Список берём из ответа сервера: число аккаунтов Hyperliquid задаёт администратор (HL_MAX_ACCOUNTS). */
+const isMain = (n: string) => n === 'hyperliquid' || n === 'bybit' || n === 'upscale' || n === 'blofin';        // эти биржи показываются всегда, дополнительные аккаунты Hyperliquid — только подключённые
+const exLabel = (n: string) => (n === 'bybit' ? 'Bybit' : n === 'upscale' ? 'Upscale' : n === 'blofin' ? 'BloFin' : isHl(n) ? (hlNo(n) > 1 ? `Hyperliquid ${hlNo(n)}` : 'Hyperliquid') : n);
+const botCmd = (n: string) => (n === 'bybit' ? '/bybit' : n === 'upscale' ? '/upscale' : n === 'blofin' ? '/blofin' : hlNo(n) > 1 ? `/hl ${hlNo(n)}` : '/hl');
+/** Биржи / аккаунты в привычном порядке (Hyperliquid 1, 2 …, Bybit, Upscale, BloFin). Список берём из ответа сервера: число аккаунтов Hyperliquid задаёт администратор (HL_MAX_ACCOUNTS). */
 const exNames = (known?: Record<string, unknown>): ExchangeName[] => {
-  const ks = Object.keys(known ?? {}).filter((k) => k === 'bybit' || k === 'upscale' || /^hyperliquid\d*$/.test(k));
-  const rank = (n: string) => (isHl(n) ? hlNo(n) : n === 'bybit' ? 100 : 101);
+  const ks = Object.keys(known ?? {}).filter((k) => k === 'bybit' || k === 'upscale' || k === 'blofin' || /^hyperliquid\d*$/.test(k));
+  const rank = (n: string) => (isHl(n) ? hlNo(n) : n === 'bybit' ? 100 : n === 'upscale' ? 101 : 102);
   return [...(ks.length ? ks : DEFAULT_EX)].sort((a, b) => rank(a) - rank(b)) as ExchangeName[];
 };
 const UP_TYPES: Record<string, string> = { demo: 'демо-счёт', real: 'платный счёт (челлендж / фондированный)', tournament: 'турнирный счёт' };
@@ -561,7 +561,7 @@ function Journal({ log }: { log: AutoLogItem[] }) {
 }
 
 const exchangeLabel = (x: ExchangeInfo) => {
-  if (x.name !== 'bybit' && x.name !== 'upscale' && !isHl(x.name)) return x.name;
+  if (x.name !== 'bybit' && x.name !== 'upscale' && x.name !== 'blofin' && !isHl(x.name)) return x.name;
   if (x.name === 'upscale') return `Upscale (${UP_TYPES[x.net ?? ''] ?? 'счёт'})`;
   const net = x.net === 'demo' ? 'демо-торговля' : x.testnet ? 'тестовая сеть' : 'БОЕВАЯ сеть';
   return `${exLabel(x.name)} (${net})`;
@@ -577,7 +577,7 @@ function ExchangeBanner({ info, all }: { info?: ExchangeInfo; all?: MonitorRespo
         {reals.length > 0 ? (
           <>Торговля: <b>{reals.map(exchangeLabel).join(' · ')}</b> — автомод {live ? <b>отправляет реальные ордера на настоящие деньги</b> : 'отправляет ордера в тестовую сеть'}. </>
         ) : (
-          <>Биржа для торговли не подключена — автомод работает как <b>симуляция</b> (действия пишутся в журнал, ордера не отправляются; чтобы торговать, подключите счёт в Telegram-боте: /hl — Hyperliquid, /bybit — Bybit, /upscale — Upscale). </>
+          <>Биржа для торговли не подключена — автомод работает как <b>симуляция</b> (действия пишутся в журнал, ордера не отправляются; чтобы торговать, подключите счёт в Telegram-боте: /hl — Hyperliquid, /bybit — Bybit, /upscale — Upscale, /blofin — BloFin). </>
         )}
         Позиции в списке ниже — расчёт стратегий по свечам и отчётам Binance, а не позиции на бирже{reals.length > 0 ? ': реальные позиции бирж — в отдельных блоках' : ''}.
       </span>
@@ -602,17 +602,20 @@ function PositionCloser({ onClose, testId }: { onClose: (share: number) => void;
 function ExchangeBlock({ name = 'hyperliquid', state, error, moreHl = 0, onDisconnect, onClosePosition }: { name?: ExchangeName; state: ExchangeAccount | null; error: string | null; moreHl?: number; onDisconnect: () => void; onClosePosition?: (p: ExchangePosition, share: number) => void }) {
   const bybit = name === 'bybit';
   const upscale = name === 'upscale';
+  const blofin = name === 'blofin';
   const sfx = name === 'hyperliquid' ? '' : `-${name}`;                                        // testid: у первого аккаунта Hyperliquid — прежние, у остальных с именем биржи
   const tid = `mon-exchange${sfx}`;
   const hlTitle = hlNo(name) > 1 ? `Биржа: ${exLabel(name)}` : 'Биржа';
   const hlMore = moreHl > 0 ? ` Ещё аккаунты Hyperliquid (до ${moreHl + 1} всего): в боте /hl 2${moreHl > 1 ? `, /hl 3${moreHl > 2 ? ' …' : ''}` : ''} — у каждого свой счёт и свои переключатели автомода в каждом конфиге.` : '';
-  const help = bybit ? HELP.bybit_block : upscale ? HELP.upscale_block : HELP.exchange_block;
+  const help = bybit ? HELP.bybit_block : upscale ? HELP.upscale_block : blofin ? HELP.blofin_block : HELP.exchange_block;
   if (!state) return error ? <section className="mon-card"><div className="bad-text small">{exLabel(name)}: {error}</div></section> : null;
   if (!state.connected) {
     return (
       <section className="mon-card" data-testid={tid}>
-        <div className="mon-head"><b>{bybit ? 'Биржа: Bybit (USDT-фьючерсы)' : upscale ? 'Биржа: Upscale (проп-трейдинг)' : hlTitle}</b><Help text={help} /></div>
-        {upscale
+        <div className="mon-head"><b>{bybit ? 'Биржа: Bybit (USDT-фьючерсы)' : upscale ? 'Биржа: Upscale (проп-трейдинг)' : blofin ? 'Биржа: BloFin (USDT-фьючерсы)' : hlTitle}</b><Help text={help} /></div>
+        {blofin
+          ? <div className="muted small">Счёт BloFin не подключён — автомод на BloFin работает как симуляция. Подключить: в Telegram-боте команда <b>/blofin</b> (API-ключ, секрет и passphrase присылаются боту, который проверит права ключа — торговля да, вывод и переводы нет, — и определит режим позиций (net или long/short — подойдёт любой), сохранит секрет и passphrase зашифрованными и удалит ваши сообщения). Только USDT-фьючерсы; работает и для крипто-конфигов, и для автоторговли TradFi. Начните с демо-торговли BloFin (у неё свои ключи). Работает только после привязки Telegram к этому аккаунту.</div>
+          : upscale
           ? <div className="muted small">Счёт Upscale не подключён — автомод на Upscale работает как симуляция. Подключить: в Telegram-боте команда <b>/upscale</b> (личный API-ключ <code>usk_…</code> присылается боту, он проверит ключ, предложит выбрать счёт, сохранит ключ зашифрованным и удалит ваше сообщение). Ключом нельзя выводить средства. Торговля по API включается у счёта в приложении Upscale. Начните с демо-счёта: правила платного счёта действуют и для бота. Работает только после привязки Telegram к этому аккаунту.</div>
           : bybit
           ? <div className="muted small">Счёт Bybit не подключён — автомод на Bybit работает как симуляция. Подключить: в Telegram-боте команда <b>/bybit</b> (API-ключ и секрет присылаются боту, который проверит права ключа — торговля контрактами да, вывод средств нет, — сохранит секрет зашифрованным и удалит ваши сообщения). Только USDT-фьючерсы. Работает только после привязки Telegram к этому аккаунту.</div>
@@ -626,7 +629,7 @@ function ExchangeBlock({ name = 'hyperliquid', state, error, moreHl = 0, onDisco
     <section className="mon-card" data-testid={tid}>
       <div className="mon-head">
         <b>Биржа: {exchangeLabel(state.exchange)}</b><Help text={help} />
-        <span className="muted small"> · {upscale ? `счёт ${state.wallet} · ${UP_TYPES[state.net ?? ''] ?? '–'}` : bybit ? `API-ключ ${state.wallet}` : `кошелёк ${state.wallet} · API-кошелёк ${state.agent ?? '–'}`} · {net} · проверен {state.verified ? fmtTs(state.verified * 1000) : '–'}</span>
+        <span className="muted small"> · {upscale ? `счёт ${state.wallet} · ${UP_TYPES[state.net ?? ''] ?? '–'}` : bybit || blofin ? `API-ключ ${state.wallet}` : `кошелёк ${state.wallet} · API-кошелёк ${state.agent ?? '–'}`} · {net} · проверен {state.verified ? fmtTs(state.verified * 1000) : '–'}</span>
         <span className="mon-spacer" />
         <button type="button" className="ghost bad-text" onClick={onDisconnect} data-testid={`exchange-disconnect${sfx}`}>Отключить счёт</button>
       </div>
@@ -773,7 +776,7 @@ export default function MonitorPage() {
     const info = infoOf(testEx);
     const mn = info?.min_notional ?? 0;
     const lev = mn ? Math.ceil(mn * 1.1) : 1;
-    const sizeText = testEx === 'upscale' && info?.real ? 'маржа от 1 $, плечо подберётся под минимальный ордер Upscale (≈ 10 $ объёма; биржа может отклонить меньший)' : testEx === 'bybit' && info?.real ? 'маржа от 1 $ (до 5 $), плечо подберётся под минимальный ордер биржи (минимальное количество BTC)' : `маржа 1 $ × ${lev}× = объём ${lev} $`;
+    const sizeText = testEx === 'upscale' && info?.real ? 'маржа от 1 $, плечо подберётся под минимальный ордер Upscale (≈ 10 $ объёма; биржа может отклонить меньший)' : (testEx === 'bybit' || testEx === 'blofin') && info?.real ? 'маржа от 1 $ (до 5 $), плечо подберётся под минимальный ордер биржи (минимальное количество BTC)' : `маржа 1 $ × ${lev}× = объём ${lev} $`;
     if (!window.confirm(`Открыть тестовую позицию по BTC (${testSide === 'long' ? 'лонг' : 'шорт'}): ${sizeText}?${info?.real ? ` Это реальный ордер на ${exchangeLabel(info)}.` : ` Счёт ${exLabel(testEx)} не подключён — будет симуляция.`}`)) return;
     setBusy(true);
     setMsg(null);

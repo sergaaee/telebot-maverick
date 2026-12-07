@@ -166,7 +166,7 @@ def _hl_slots_n():
 
 
 HL_SLOTS = ("hyperliquid",) + tuple(f"hyperliquid{i}" for i in range(2, _hl_slots_n() + 1))
-EXCHANGES = HL_SLOTS + ("bybit", "upscale")                     # поддерживаемые биржи для торговли
+EXCHANGES = HL_SLOTS + ("bybit", "upscale", "blofin")                     # поддерживаемые биржи для торговли
 TRADFI_ONLY = ("risex",)                                        # биржи только для режима TradFi: в крипто-автомод (конфиги, монитор, сводка) не входят
 TRADFI_EXCHANGES = EXCHANGES + TRADFI_ONLY                      # куда может торговать автоторговля сигналами TradFi
 

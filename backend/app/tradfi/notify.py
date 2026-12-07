@@ -517,7 +517,7 @@ class TradfiNotifier:
 
     def tickers_report(self, user, check=False):
         """Таблица тикеров инструментов по биржам; check=True — ещё и спрашивает рынки у подключённых счетов (есть ли контракт, цена, максимум плеча)."""
-        exchanges = [e for e in self.exchanges_of(user) if e["connected"] or e["name"] in ("hyperliquid", "bybit", "upscale", "risex")]
+        exchanges = [e for e in self.exchanges_of(user) if e["connected"] or e["name"] in ("hyperliquid", "bybit", "upscale", "blofin", "risex")]
         table = tickers.table()
         rows = []
         for name in table:

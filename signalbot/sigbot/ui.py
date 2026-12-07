@@ -57,15 +57,15 @@ def _state(e):
 
 
 # Аккаунтов Hyperliquid может быть несколько (hyperliquid, hyperliquid2 …): у каждого свой код в кнопках (h, h2 …) и свой экран (x, x:2 …)
-EXC = {("h" if n == "hyperliquid" else f"h{hl_slot(n)}"): n for n in HL_SLOTS} | {"b": "bybit", "u": "upscale"}
+EXC = {("h" if n == "hyperliquid" else f"h{hl_slot(n)}"): n for n in HL_SLOTS} | {"b": "bybit", "u": "upscale", "f": "blofin"}
 EXC_CODE = {v: k for k, v in EXC.items()}
 EXC_LABEL = dict(EXCHANGE_LABELS)
-EXC_SHORT = {n: ("HL" if n == "hyperliquid" else f"HL{hl_slot(n)}") for n in HL_SLOTS} | {"bybit": "Bybit", "upscale": "Upscale"}          # короткая подпись на кнопках
-EX_ALIAS = {n: ("hl" if n == "hyperliquid" else f"hl{hl_slot(n)}") for n in HL_SLOTS} | {"bybit": "bybit", "upscale": "upscale"}           # как биржа называется в команде /ex
+EXC_SHORT = {n: ("HL" if n == "hyperliquid" else f"HL{hl_slot(n)}") for n in HL_SLOTS} | {"bybit": "Bybit", "upscale": "Upscale", "blofin": "BloFin"}          # короткая подпись на кнопках
+EX_ALIAS = {n: ("hl" if n == "hyperliquid" else f"hl{hl_slot(n)}") for n in HL_SLOTS} | {"bybit": "bybit", "upscale": "upscale", "blofin": "blofin"}           # как биржа называется в команде /ex
 UP_TYPES = {"demo": "демо-счёт", "real": "платный счёт (челлендж / фондированный)", "tournament": "турнирный счёт"}
 EX_ORDER = tuple(EXCHANGES)
-EX_SCREEN = {n: ("x" if n == "hyperliquid" else f"x:{hl_slot(n)}") for n in HL_SLOTS} | {"bybit": "xb", "upscale": "xu"}                   # экран биржи
-EX_DISCONNECT = {n: ("cdx" if n == "hyperliquid" else f"cdx:{hl_slot(n)}") for n in HL_SLOTS} | {"bybit": "cdb", "upscale": "cdu"}        # подтверждение отключения счёта
+EX_SCREEN = {n: ("x" if n == "hyperliquid" else f"x:{hl_slot(n)}") for n in HL_SLOTS} | {"bybit": "xb", "upscale": "xu", "blofin": "xf"}                   # экран биржи
+EX_DISCONNECT = {n: ("cdx" if n == "hyperliquid" else f"cdx:{hl_slot(n)}") for n in HL_SLOTS} | {"bybit": "cdb", "upscale": "cdu", "blofin": "cdf"}        # подтверждение отключения счёта
 
 
 def _exn(code):
@@ -156,9 +156,9 @@ class MonitorUI:
     def render(self, user, screen, live=False):
         """-> (тело, клавиатура). Тело без строки времени: по нему решаем, менять ли сообщение."""
         kind, *a = screen.split(":")
-        fn = {"m": self._s_list, "c": self._s_card, "v": self._s_tab, "x": self._s_exchange_hl, "xb": self._s_exchange_bybit, "xu": self._s_exchange_upscale, "t": self._s_test, "ca": self._s_confirm_auto, "cd": self._s_confirm_del,
+        fn = {"m": self._s_list, "c": self._s_card, "v": self._s_tab, "x": self._s_exchange_hl, "xb": self._s_exchange_bybit, "xu": self._s_exchange_upscale, "xf": self._s_exchange_blofin, "t": self._s_test, "ca": self._s_confirm_auto, "cd": self._s_confirm_del,
               "cty": self._s_confirm_test, "ctc": self._s_confirm_close, "coff": self._s_confirm_off, "cpn": self._s_confirm_panic, "sz": self._s_sizing, "chl": self._s_confirm_hl, "cdx": self._s_confirm_disconnect,
-              "cx": self._s_exsettings, "cl": self._s_close_list, "clc": self._s_close_confirm, "cby": self._s_confirm_bybit_live, "cdb": self._s_confirm_disconnect_bybit, "cdu": self._s_confirm_disconnect_upscale, "cup": self._s_confirm_upscale_account,
+              "cx": self._s_exsettings, "cl": self._s_close_list, "clc": self._s_close_confirm, "cby": self._s_confirm_bybit_live, "cdb": self._s_confirm_disconnect_bybit, "cdu": self._s_confirm_disconnect_upscale, "cbf": self._s_confirm_blofin_live, "cdf": self._s_confirm_disconnect_blofin, "cup": self._s_confirm_upscale_account,
               "xr": self._s_exchange_risex, "crm": self._s_confirm_risex_live, "cdr": self._s_confirm_disconnect_risex, "crc": self._s_confirm_close_risex}.get(kind)
         if fn is None:
             return self._s_list(user, live)
@@ -361,6 +361,12 @@ class MonitorUI:
                         "Подключение: <b>API-ключ и секрет</b> без права вывода средств вы присылаете сюда в чат; бот проверит права ключа, сохранит секрет зашифрованным и сразу удалит ваши сообщения.\n"
                         "<i>Тестовая сеть и демо-торговля — для проверки без реальных денег; сначала прогоните бота там.</i>")
                 kb = [[("🔌 Тестовая сеть", "by:t"), ("🔌 Демо-торговля", "by:d")], [("🔌 БОЕВАЯ сеть", "cby")], *nav]
+            elif exn == "blofin":
+                body = ("🏦 <b>BloFin</b> (USDT-фьючерсы · крипто и TradFi)\nСчёт BloFin не подключён — автомод на BloFin работает как симуляция (ордера не отправляются).\n"
+                        "Подключение: <b>API-ключ, секрет и passphrase</b> (ключ с правом торговли, без права вывода и переводов) вы присылаете сюда в чат; бот проверит права ключа и определит режим позиций (подойдёт любой: net — одна позиция на контракт, long/short «multi-mode» — лонг и шорт одновременно, независимо), "
+                        "сохранит секрет зашифрованным и сразу удалит ваши сообщения.\n"
+                        "<i>Демо-торговля BloFin — для проверки без реальных денег (у неё свои ключи); сначала прогоните бота там.</i>")
+                kb = [[("🔌 Демо-торговля", "bf:d")], [("🔌 БОЕВАЯ сеть", "cbf")], *nav]
             elif exn == "upscale":
                 body = ("🏦 <b>Upscale</b> (проп-трейдинг)\nСчёт Upscale не подключён — автомод на Upscale работает как симуляция (ордера не отправляются).\n"
                         "Подключение: <b>личный API-ключ</b> (<code>usk_…</code>, создаётся в приложении Upscale; торговля по API включается у каждого счёта отдельно) вы присылаете сюда в чат; бот проверит его, "
@@ -375,13 +381,13 @@ class MonitorUI:
                 kb = [[("🔌 Подключить · тестовая сеть", f"hl:t{sfx}")], [("🔌 Подключить · БОЕВАЯ сеть", f"chl{sfx}")], *nav]
             return body, kb
         net = _net_text(d)
-        if exn == "bybit":
+        if exn in ("bybit", "blofin"):
             who = f"API-ключ <code>{info['wallet']}</code>"
         elif exn == "upscale":
             who = f"Счёт <code>{info['wallet']}</code> · {esc(UP_TYPES.get(info.get('net'), str(info.get('net') or '–')))}"
         else:
             who = f"Кошелёк <code>{info['wallet']}</code> · API-кошелёк <code>{info['agent'] or '–'}</code>"
-        lines = [f"🏦 <b>{label}</b> ({net})" + (" · USDT-фьючерсы" if exn == "bybit" else " · проп-трейдинг" if exn == "upscale" else ""), who]
+        lines = [f"🏦 <b>{label}</b> ({net})" + (" · USDT-фьючерсы" if exn in ("bybit", "blofin") else " · проп-трейдинг" if exn == "upscale" else ""), who]
         acc = info["account"]
         if info["error"]:
             lines.append(f"⚠️ {esc(str(info['error']))}")
@@ -458,6 +464,9 @@ class MonitorUI:
 
     def _s_exchange_upscale(self, user, live=False):
         return self._s_exchange(user, live, "upscale")
+
+    def _s_exchange_blofin(self, user, live=False):
+        return self._s_exchange(user, live, "blofin")
 
     # ---- RISEx: только для TradFi, поэтому отдельный экран (в крипто-списках бирж, карточках конфигов и /ex его нет) ----
     def _s_exchange_risex(self, user, live=False):
@@ -580,6 +589,12 @@ class MonitorUI:
         a = acc[int(idx)]
         return self._confirm(f"⚠️ Подключить <b>{esc(UP_TYPES.get(a['type'], a['type']))}</b> ({fm.num(a['equity'], 2)} $)? Бот будет торговать на нём по сигналам, а правила счёта (лимиты просадки, фазы) продолжают действовать: "
                              "серия убытков может провалить платный счёт. Рекомендуем сначала проверить бота на демо-счёте.", f"upa:{idx}:y", "xu")
+
+    def _s_confirm_blofin_live(self, user, live=False):
+        return self._confirm("🔌 Подключить <b>БОЕВОЙ</b> счёт BloFin? Автомод и автоторговля TradFi смогут торговать USDT-фьючерсами на реальные деньги. Ключ — только с правом торговли, без права вывода и переводов.", "bf:m", "xf")
+
+    def _s_confirm_disconnect_blofin(self, user, live=False):
+        return self._confirm("🔌 Отключить счёт BloFin? Сохранённые ключ, секрет и passphrase будут удалены, автомод и автоторговля TradFi на BloFin выключатся у всех конфигов. Открытые на бирже позиции это не закрывает.", "dxf", "xf")
 
     def _s_confirm_disconnect_bybit(self, user, live=False):
         return self._confirm("🔌 Отключить счёт Bybit? Сохранённый секрет будет удалён, автомод на Bybit выключится у всех конфигов. Открытые на бирже позиции это не закрывает.", "dxb", "xb")
@@ -743,6 +758,15 @@ class MonitorUI:
         if kind == "byx":
             self.svc.cancel_hl(user)
             return "Подключение отменено", False, "xb"
+        if kind == "bf":                                                           # начать подключение BloFin: дальше бот ждёт API-ключ, секрет и passphrase обычными сообщениями
+            self.svc.start_blofin_connect(chat, user, {"d": "demo", "m": "live"}.get(a[0], "demo"))
+            return "Жду API-ключ", False, None
+        if kind == "bfx":
+            self.svc.cancel_hl(user)
+            return "Подключение отменено", False, "xf"
+        if kind == "dxf":
+            manage.disconnect_account(self.db, uid, "blofin")
+            return "Счёт BloFin отключён, автомод на нём выключен", False, "xf"
         if kind == "up":                                                           # начать подключение Upscale: дальше бот ждёт API-ключ обычным сообщением
             self.svc.start_upscale_connect(chat, user)
             return "Жду API-ключ", False, None

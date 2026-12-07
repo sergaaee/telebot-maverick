@@ -366,7 +366,8 @@ class AutoTrader:
         except Exception as e:                                           # noqa: BLE001
             return {"skip": f"не удалось проверить позиции на бирже ({e}) — ордер не отправлен", "retry": True}
         base = symbol.split("/")[0]
-        cur = next((p for p in positions if (p.get("symbol") or "").split("/")[0] == base), None)
+        hedge = bool(getattr(ad, "hedge", False))                        # long/short-режим счёта (BloFin): лонг и шорт — независимые позиции, встречная не мешает
+        cur = next((p for p in positions if (p.get("symbol") or "").split("/")[0] == base and (not hedge or p.get("side") == t["side"])), None)
         if cur is None:
             return {"pos": None}
         if cur["side"] != t["side"]:

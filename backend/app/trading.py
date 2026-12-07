@@ -84,6 +84,7 @@ class ExchangeAdapter:
     # Позиция по тикеру на бирже одна (нетто), а бот может держать по ней несколько «своих» (разные сигналы одного конфига): у каждой свой объём, свои стоп и тейки, и ни одно действие
     # не должно задевать чужое. Поэтому здесь — действия только над СВОИМИ ордерами (по id) и с точным объёмом, а не над всей позицией (set_stop / clear_orders / close_market(1.0)).
     stackable = False
+    hedge = False                       # True — счёт держит лонг и шорт по одному тикеру как независимые позиции (BloFin long/short-режим): встречная позиция входу не мешает и не закрывается
 
     def takes_cap(self, symbol, takes_count):
         """Лимит биржи на число ордеров, которое добавит этот вход (стоп и тейки), проверяется ДО ордера: у RISEx не больше N TAKE_PROFIT на рынок. -> текст причины отказа или None (можно)."""
@@ -880,7 +881,7 @@ def _verify_bybit(api_key, secret, net, exchange, user_id):
 
 _cache = {}
 EXCHANGE_LABELS = {name: ("Hyperliquid" if name == "hyperliquid" else f"Hyperliquid {hl_slot(name)}") for name in HL_SLOTS}
-EXCHANGE_LABELS.update({"bybit": "Bybit", "upscale": "Upscale", "risex": "RISEx"})             # RISEx — только для TradFi (db.TRADFI_ONLY)
+EXCHANGE_LABELS.update({"bybit": "Bybit", "upscale": "Upscale", "blofin": "BloFin", "risex": "RISEx"})             # RISEx — только для TradFi (db.TRADFI_ONLY)
 
 
 def adapter_for(db, user_id, exchange="hyperliquid"):
@@ -907,6 +908,9 @@ def adapter_for(db, user_id, exchange="hyperliquid"):
     elif exchange == "upscale":
         from .upscale import UpscaleAdapter                      # wallet — идентификатор счёта Upscale, ключ — личный API-ключ, net — тип счёта (demo / real / tournament)
         a = UpscaleAdapter(key, acc["wallet"], acc.get("net") or ("demo" if acc["testnet"] else "real"))
+    elif exchange == "blofin":
+        from .blofin import BlofinAdapter                        # wallet — публичный API-ключ BloFin, key_enc — секрет и passphrase (одной зашифрованной строкой), net — live / demo
+        a = BlofinAdapter(acc["wallet"], key, acc.get("net") or ("demo" if acc["testnet"] else "live"))
     elif exchange == "risex":
         from .risex import RisexAdapter                          # wallet — основной адрес счёта RISEx (публичный), ключ — приватный ключ API-подписанта, net — mainnet / testnet
         a = RisexAdapter(acc["wallet"], key, acc.get("net") or ("testnet" if acc["testnet"] else "mainnet"))

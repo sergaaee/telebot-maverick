@@ -22,6 +22,7 @@ from app.service import ParamError
 from app.secrets_store import SecretError, encrypt
 from app.tradelog import read_tail, trade_error, trade_log
 from app.trading import EXCHANGE_LABELS, adapter_for, adapters_for, forget_adapter, mask_address, verify_bybit, verify_hyperliquid
+from app.blofin import KEY_RE as BLOFIN_KEY, PASS_RE as BLOFIN_PASS, SECRET_RE as BLOFIN_SECRET, NETS as BF_NETS, pack_secret, verify_blofin
 from app.risex import verify_risex
 from app.upscale import ACCOUNT_TYPES as UP_TYPES, verify_upscale
 
@@ -54,6 +55,7 @@ class SignalService:
         self._by = {}                       # user_id -> шаг подключения Bybit (ждём API-ключ / секрет)
         self._up = {}                       # user_id -> шаг подключения Upscale (ждём API-ключ, затем выбор счёта); ключ живёт только в памяти до выбора счёта
         self._rx = {}                       # user_id -> шаг подключения RISEx (ждём адрес аккаунта, затем ключ API-кошелька); только для TradFi
+        self._bf = {}                       # user_id -> шаг подключения BloFin (ждём API-ключ, секрет, passphrase)
         self._sl_err = {}                   # (конфиг, биржа) -> (текст, время) последней ошибки синхронизации стопа: не повторять сообщение каждые 5 минут
 
     # ---------------- отправка ----------------
@@ -115,7 +117,7 @@ class SignalService:
             self.send(chat, fm.NOT_LINKED)
             return
         if (self._hl_pending(chat, user, msg, text, cmd) or self._by_pending(chat, user, msg, text, cmd) or self._up_pending(chat, user, msg, text, cmd)
-                or self._rx_pending(chat, user, msg, text, cmd)):         # идёт подключение счёта: сообщение — адрес кошелька / ключ
+                or self._rx_pending(chat, user, msg, text, cmd) or self._bf_pending(chat, user, msg, text, cmd)):         # идёт подключение счёта: сообщение — адрес кошелька / ключ
             return
         doc = msg.get("document")
         if doc:
@@ -211,12 +213,12 @@ class SignalService:
         self.ui.open(chat, user, "cpn")
 
     def cmd_close(self, chat, user, arg):
-        """Закрыть любую позицию на счёте по рынку (целиком или долей): /close — все счета, /close hl|hl2|bybit|upscale — один счёт."""
+        """Закрыть любую позицию на счёте по рынку (целиком или долей): /close — все счета, /close hl|hl2|bybit|upscale|blofin — один счёт."""
         want = (arg or "").strip().lower()
         if want:
             name = self.EX_ALIASES.get(want)
             if not name:
-                self.send(chat, "Биржа: hl, hl2 …, bybit или upscale — например, /close bybit. Без названия — позиции на всех счетах.")
+                self.send(chat, "Биржа: hl, hl2 …, bybit, upscale или blofin — например, /close bybit. Без названия — позиции на всех счетах.")
                 return
             self.ui.open(chat, user, f"cl:{EXC_CODE[name]}")
             return
@@ -311,7 +313,7 @@ class SignalService:
         elif kind == "fills":
             exname = self.EX_ALIASES.get(which.strip() or "hl")
             if not exname:
-                self.send(chat, "Биржа: hl (Hyperliquid), hl2 … (другие аккаунты Hyperliquid), bybit или upscale — например, /export fills bybit.")
+                self.send(chat, "Биржа: hl (Hyperliquid), hl2 … (другие аккаунты Hyperliquid), bybit, upscale или blofin — например, /export fills bybit.")
                 return
             ad = self.adapter_for(user["id"], exname)
             if not ad.real:
@@ -323,7 +325,7 @@ class SignalService:
                 self.send(chat, f"⚠️ Не удалось получить исполнения: {esc(str(e)[:200])}")
                 return
         else:
-            self.send(chat, "Что выгрузить?\n/export trades — сделки стратегий (расчёт)\n/export log — журнал автоторговли\n/export fills [hl|bybit|upscale] — реальные исполнения на бирже")
+            self.send(chat, "Что выгрузить?\n/export trades — сделки стратегий (расчёт)\n/export log — журнал автоторговли\n/export fills [hl|bybit|upscale|blofin] — реальные исполнения на бирже")
             return
         self.tg.send_document(chat, name, body.encode("utf-8"), caption=name)
 
@@ -343,8 +345,9 @@ class SignalService:
 
     @staticmethod
     def connect_cmd(exname):
-        """Команда подключения счёта биржи: /hl, /hl 2 …, /bybit, /upscale, /risex."""
-        return "/bybit" if exname == "bybit" else "/upscale" if exname == "upscale" else "/risex" if exname == "risex" else "/hl" + (f" {hl_slot(exname)}" if hl_slot(exname) > 1 else "")
+        """Команда подключения счёта биржи: /hl, /hl 2 …, /bybit, /upscale, /blofin, /risex."""
+        return ("/bybit" if exname == "bybit" else "/upscale" if exname == "upscale" else "/blofin" if exname == "blofin" else "/risex" if exname == "risex"
+                else "/hl" + (f" {hl_slot(exname)}" if hl_slot(exname) > 1 else ""))
 
     def cmd_hl(self, chat, user, arg):
         """Подключение счёта Hyperliquid (адрес кошелька + ключ API-кошелька) и состояние счёта. /hl — первый аккаунт, /hl 2, /hl 3 … — дополнительные (до HL_MAX_ACCOUNTS)."""
@@ -363,6 +366,7 @@ class SignalService:
         self._by.pop(user["id"], None)
         self._up.pop(user["id"], None)
         self._rx.pop(user["id"], None)
+        self._bf.pop(user["id"], None)
         self._hl[user["id"]] = {"step": "wallet", "testnet": bool(testnet), "until": time.time() + self.HL_TTL, "tries": 0, "slot": slot}
         net = "тестовая сеть" if testnet else "БОЕВАЯ сеть"
         label = EXCHANGE_LABELS[slot]
@@ -377,8 +381,8 @@ class SignalService:
 
     def cancel_hl(self, user):
         """Отменяет незавершённое подключение счёта (Hyperliquid или Bybit)."""
-        a, b, c, d = self._hl.pop(user["id"], None), self._by.pop(user["id"], None), self._up.pop(user["id"], None), self._rx.pop(user["id"], None)
-        return a is not None or b is not None or c is not None or d is not None
+        gone = [d.pop(user["id"], None) for d in (self._hl, self._by, self._up, self._rx, self._bf)]
+        return any(x is not None for x in gone)
 
     def _delete(self, chat, msg):
         mid = (msg or {}).get("message_id")
@@ -461,6 +465,7 @@ class SignalService:
         self._hl.pop(user["id"], None)
         self._up.pop(user["id"], None)
         self._rx.pop(user["id"], None)
+        self._bf.pop(user["id"], None)
         self._by[user["id"]] = {"step": "key", "net": net, "until": time.time() + self.HL_TTL, "tries": 0}
         keys = {"live": "Bybit → профиль → API → Create New Key", "testnet": "testnet.bybit.com → профиль → API → Create New Key",
                 "demo": "на bybit.com переключитесь в Demo Trading → профиль → API → Create New Key"}[net]
@@ -537,6 +542,7 @@ class SignalService:
         self._hl.pop(user["id"], None)
         self._by.pop(user["id"], None)
         self._rx.pop(user["id"], None)
+        self._bf.pop(user["id"], None)
         self._up[user["id"]] = {"step": "key", "until": time.time() + self.HL_TTL, "tries": 0}
         self.tg.send_message(chat, "🔌 <b>Подключение Upscale</b> (проп-трейдинг)\n\nПришлите <b>личный API-ключ</b> — он начинается с <code>usk_</code> и показывается один раз при создании в приложении Upscale. "
                                    "Торговля по API должна быть включена у нужного счёта (в приложении, у каждого счёта отдельно). Этим ключом нельзя выводить средства.\n\n"
@@ -622,6 +628,7 @@ class SignalService:
         self._hl.pop(user["id"], None)
         self._by.pop(user["id"], None)
         self._up.pop(user["id"], None)
+        self._bf.pop(user["id"], None)
         self._rx[user["id"]] = {"step": "account", "net": net, "until": time.time() + self.HL_TTL, "tries": 0}
         self.tg.send_message(chat, f"🔌 <b>Подключение RISEx</b> ({self.RX_NETS[net]}) — только для автоторговли <b>TradFi</b> (золото, серебро, нефть, SPY, QQQ).\n\n"
                                    "Шаг 1 из 2: пришлите <b>адрес аккаунта RISEx</b> — адрес основного кошелька (0x… и 40 символов), под которым вы входите на RISEx.\n\n"
@@ -692,7 +699,106 @@ class SignalService:
         """Подключение счёта RISEx (адрес аккаунта и ключ API-кошелька; только для TradFi) и состояние счёта."""
         self.ui.open(chat, user, "xr")
 
-    EX_ALIASES = {"hl": "hyperliquid", "hyper": "hyperliquid", "by": "bybit", "bb": "bybit", "bybit": "bybit", "up": "upscale", "upscale": "upscale"} | {
+    # ---------------- подключение счёта BloFin (USDT-фьючерсы: API-ключ, секрет и passphrase) ----------------
+    def start_blofin_connect(self, chat, user, net="demo"):
+        net = net if net in BF_NETS else "demo"
+        for d in (self._hl, self._by, self._up, self._rx):
+            d.pop(user["id"], None)
+        self._bf[user["id"]] = {"step": "key", "net": net, "until": time.time() + self.HL_TTL, "tries": 0}
+        keys = "BloFin → профиль → API → Create API Key" if net == "live" else "демо-режим BloFin (Demo Trading) → профиль → API → Create API Key (ключи демо и боевой сети — разные)"
+        self.tg.send_message(chat, f"🔌 <b>Подключение BloFin</b> — {BF_NETS[net]}. Только <b>USDT-фьючерсы</b>; работает и для крипто-конфигов, и для TradFi (золото, серебро, нефть, SPY, QQQ).\n\n"
+                                   f"Создайте ключ: {keys}. Тип — <b>Transaction / API trading</b> с правом торговли (Trade) и <b>БЕЗ права вывода и переводов</b> — такой ключ я не приму. Лучше привязать ключ к IP сервера бота. "
+                                   "Режим позиций (Position mode) подойдёт любой: <b>Net</b> — одна нетто-позиция на контракт; <b>Long/Short</b> («multi-mode») — лонг и шорт по одному тикеру живут независимо, так что конфиги с разными направлениями не закрывают друг друга. Бот сам определит режим.\n\n"
+                                   "Шаг 1 из 3: пришлите <b>API-ключ</b>. Дальше я попрошу секрет и passphrase. Можно одним сообщением: ключ, секрет и passphrase через пробел.\n"
+                                   "Ваши сообщения я удалю из чата сразу после обработки; секрет и passphrase хранятся в базе зашифрованными. Отмена — кнопка ниже или /cancel.",
+                             keyboard=[[("Отмена", "bfx")]])
+
+    def _bf_pending(self, chat, user, msg, text, cmd):
+        """Сообщение в сценарии подключения BloFin: API-ключ, секрет, passphrase (по одному или все сразу). True — сообщение съедено сценарием (команды сценарий отменяют)."""
+        st = self._bf.get(user["id"])
+        if not st:
+            return False
+        if time.time() > st["until"]:
+            self._bf.pop(user["id"], None)
+            self.send(chat, "⌛ Время подключения вышло. Начните заново: /blofin")
+            return False
+        if cmd:
+            self._bf.pop(user["id"], None)
+            if cmd == "/cancel":
+                self.send(chat, "Подключение счёта отменено.")
+                return True
+            return False
+        tokens = text.split()
+        if not tokens:
+            return True
+        deleted = self._delete(chat, msg)                                      # ни ключ, ни секрет, ни passphrase в чате не оставляем
+        cancel = [[("Отмена", "bfx")]]
+        if len(tokens) > 3:
+            self.send(chat, "Слишком много слов: пришлите API-ключ, секрет и passphrase через пробел (passphrase — одно слово без пробелов). Или по одному.", keyboard=cancel)
+            return True
+        step, n = st["step"], len(tokens)
+        if n == 3:                                                             # всё сразу: ключ, секрет, passphrase (то, что было принято раньше, не учитывается)
+            key, secret, passphrase = tokens
+        elif n == 2 and step == "pass":
+            self.send(chat, "Passphrase — одно слово без пробелов. Пришлите только его или нажмите «Отмена».", keyboard=cancel)
+            return True
+        elif n == 2:
+            key, secret, passphrase = (st.get("key"), tokens[0], tokens[1]) if step == "secret" else (tokens[0], tokens[1], None)
+        else:
+            key, secret, passphrase = {"key": (tokens[0], None, None), "secret": (st.get("key"), tokens[0], None), "pass": (st.get("key"), st.get("secret"), tokens[0])}[step]
+        if not BLOFIN_KEY.match(key or ""):
+            self.send(chat, "API-ключ BloFin — 16–64 латинские буквы, цифры и дефисы. Пришлите ещё раз или нажмите «Отмена».", keyboard=cancel)
+            st.update(key="", secret="", step="key")
+            return True
+        if secret is None:
+            st.update(key=key, secret="", step="secret")
+            self.send(chat, "Шаг 2 из 3: пришлите <b>секрет</b> (Secret Key). Сообщение с ним я удалю сразу.", keyboard=cancel)
+            return True
+        if not BLOFIN_SECRET.match(secret):
+            self.send(chat, "Секрет BloFin (Secret Key) — 16–128 латинских букв и цифр. Пришлите секрет ещё раз или нажмите «Отмена».", keyboard=cancel)
+            st.update(key=key, secret="", step="secret")
+            return True
+        if passphrase is None:
+            st.update(key=key, secret=secret, step="pass")
+            self.send(chat, "Шаг 3 из 3: пришлите <b>passphrase</b> — слово, которое вы задали при создании ключа. Сообщение с ним я удалю сразу.", keyboard=cancel)
+            return True
+        st["tries"] += 1
+        try:
+            res = verify_blofin(key, secret, passphrase, st["net"], user_id=user["id"])
+        except ValueError as e:
+            if st["tries"] >= 5:
+                self._bf.pop(user["id"], None)
+                self.send(chat, f"❌ {esc(str(e))}\n\nСлишком много попыток — подключение отменено. Начните заново: /blofin")
+                return True
+            st.update(key=key if BLOFIN_KEY.match(key) else "", secret="", step="secret" if BLOFIN_KEY.match(key) else "key")
+            self.send(chat, f"❌ {esc(str(e))}\n\nПришлите " + ("секрет и passphrase" if st["step"] == "secret" else "API-ключ, секрет и passphrase") + " ещё раз (или «Отмена»).", keyboard=cancel)
+            return True
+        try:
+            enc = encrypt(pack_secret(secret, passphrase), self.db.path)
+        except SecretError as e:
+            self._bf.pop(user["id"], None)
+            self.send(chat, f"⚠️ Не удалось сохранить секрет: {esc(str(e))}")
+            return True
+        net = st["net"]
+        self.db.set_exchange_account(user["id"], "blofin", key, enc, net != "live", None, net=net)
+        forget_adapter(user["id"], "blofin")
+        self._bf.pop(user["id"], None)
+        self.db.add_auto_log(user["id"], None, "exchange_connected", None, None, "info", {"exchange": "blofin", "net": net, "key": mask_address(key)})
+        trade_log("account_connected", user=user["id"], exchange="blofin", net=net, api_key=mask_address(key), message_deleted=deleted)
+        eq = res["account"].get("equity")
+        self.send(chat, f"✅ <b>BloFin подключён</b> — {BF_NETS[net] if net != 'live' else '<b>БОЕВАЯ сеть</b>'}, USDT-фьючерсы\nAPI-ключ <code>{mask_address(key)}</code>"
+                        + (f"\nКапитал: {fm.num(eq, 2)} $" if eq is not None else "")
+                        + ("\nРежим позиций: <b>Long/Short</b> (multi-mode) — лонг и шорт по одному тикеру независимы" if res.get("position_mode") == "hedge" else "\nРежим позиций: <b>Net</b> — по тикеру одна нетто-позиция (чтобы держать лонг и шорт одновременно, включите Long/Short в настройках фьючерсов BloFin)")
+                        + ("\n🧹 Ваши сообщения с ключом, секретом и passphrase удалены из чата." if deleted else "\n⚠️ Не удалось удалить ваше сообщение с секретом — удалите его вручную (у себя и «у всех»).")
+                        + "\n\nАвтомод на BloFin выключен у всех конфигов: включайте его в /monitor (карточка конфига → BloFin); для TradFi — на сайте (TradFi → «Сигналы в Telegram» → конфиг → BloFin). "
+                          "Настройки размера и лимитного входа для биржи: /ex. Приватная часть кода проверена только на имитации API — сначала прогоните её на демо-счёте (тестовая позиция в /monitor → BloFin → Тест).")
+        return True
+
+    def cmd_blofin(self, chat, user, arg):
+        """Подключение счёта BloFin (API-ключ, секрет и passphrase) и состояние счёта."""
+        self.ui.open(chat, user, "xf")
+
+    EX_ALIASES = {"hl": "hyperliquid", "hyper": "hyperliquid", "by": "bybit", "bb": "bybit", "bybit": "bybit", "up": "upscale", "upscale": "upscale", "bf": "blofin", "blofin": "blofin"} | {
         alias: name for name in HL_SLOTS for alias in (name, f"hl{hl_slot(name)}", f"hyper{hl_slot(name)}")}                    # hl, hl2, hl3 … = аккаунты Hyperliquid
     EX_KEYS = ("trade_pct", "leverage", "pyramid_pct", "pyramid_leverage", "entry_limit_pct", "entry_limit_dir", "entry_limit_ttl_h")
 
@@ -714,7 +820,7 @@ class SignalService:
             return
         name = self.EX_ALIASES.get(parts[1].lower())
         if not name:
-            self.send(chat, "Биржа: hl (Hyperliquid)" + ("".join(f", hl{i}" for i in range(2, len(HL_SLOTS) + 1)) + " (другие аккаунты Hyperliquid)" if len(HL_SLOTS) > 1 else "") + ", bybit или upscale.")
+            self.send(chat, "Биржа: hl (Hyperliquid)" + ("".join(f", hl{i}" for i in range(2, len(HL_SLOTS) + 1)) + " (другие аккаунты Hyperliquid)" if len(HL_SLOTS) > 1 else "") + ", bybit, upscale или blofin.")
             return
         patch = {}
         for tok in parts[2:]:

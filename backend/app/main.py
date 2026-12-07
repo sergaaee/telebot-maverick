@@ -271,7 +271,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         paused: bool
 
     class SignalAutoIn(BaseModel):
-        exchange: str = Field(description="биржа: hyperliquid (и hyperliquid2…), bybit, upscale")
+        exchange: str = Field(description="биржа: hyperliquid (и hyperliquid2…), bybit, upscale, blofin")
         open: Optional[bool] = Field(None, description="открывать позиции по сигналам этого конфига на бирже")
         base: Optional[str] = Field(None, description="от чего считать размер: config (депозит конфига) или account (капитал счёта)")
         trade_pct: Optional[float] = Field(None, description="своя доля капитала на сделку для этой биржи, % (пусто — как в конфиге)")
@@ -878,7 +878,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
 
     @app.delete("/api/exchange/account")
     def exchange_disconnect(request: Request, exchange: str = "hyperliquid"):
-        """Отключить счёт на бирже: ключ удаляется из базы, автомод на этой бирже выключается. Подключить заново можно только через бота (/hl — Hyperliquid, /bybit — Bybit, /upscale, /risex — только для TradFi)."""
+        """Отключить счёт на бирже: ключ удаляется из базы, автомод на этой бирже выключается. Подключить заново можно только через бота (/hl — Hyperliquid, /bybit — Bybit, /upscale, /blofin — BloFin, /risex — только для TradFi)."""
         exchange = _guard(manage_mod.exchange_name, exchange, True)
         return {"removed": disconnect_account(db, request.state.user["id"], exchange)}
 

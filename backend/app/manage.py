@@ -352,7 +352,8 @@ def preflight_open(adapter, symbol, side, add):
     except (NotConfigured, ExchangeError) as e:
         return {"skip": f"не удалось проверить позиции на бирже ({e}) — ордер не отправлен", "retry": True}
     base = symbol.split("/")[0]
-    cur = next((p for p in positions if (p.get("symbol") or "").split("/")[0] == base), None)
+    hedge = bool(getattr(adapter, "hedge", False))                    # long/short-режим счёта: позиции в разные стороны независимы — смотрим только свою сторону
+    cur = next((p for p in positions if (p.get("symbol") or "").split("/")[0] == base and (not hedge or p.get("side") == side)), None)
     if add:
         if not cur or cur["side"] != side:
             return {"skip": f"добор {side}: на бирже нет позиции {side} по {base} — добирать нечего"}

@@ -814,8 +814,8 @@ export interface AutoLogItem {
   details: Record<string, unknown>;
 }
 
-/** Биржа / аккаунт для торговли: «hyperliquid» (первый аккаунт), «hyperliquid2», «hyperliquid3» … (дополнительные аккаунты Hyperliquid), «bybit», «upscale». */
-export type ExchangeName = 'hyperliquid' | `hyperliquid${number}` | 'bybit' | 'upscale';
+/** Биржа / аккаунт для торговли: «hyperliquid» (первый аккаунт), «hyperliquid2», «hyperliquid3» … (дополнительные аккаунты Hyperliquid), «bybit», «upscale», «blofin». */
+export type ExchangeName = 'hyperliquid' | `hyperliquid${number}` | 'bybit' | 'upscale' | 'blofin';
 
 /** Настройки конфига ТОЛЬКО для биржи (поверх параметров конфига): размер входа и вход лимитным ордером. Нет ключа — берётся из конфига. */
 export interface ExchangeOverrides {
@@ -846,9 +846,9 @@ export interface ExchangePosition { symbol: string; side: 'long' | 'short'; size
 export interface ExchangeAccount {
   connected: boolean;
   exchange: ExchangeInfo;
-  wallet: string | null;                   // адрес кошелька (Hyperliquid), API-ключ (Bybit) или идентификатор счёта (Upscale), усечённый
+  wallet: string | null;                   // адрес кошелька (Hyperliquid), API-ключ (Bybit, BloFin) или идентификатор счёта (Upscale), усечённый
   agent: string | null;
-  net?: string | null;                     // Bybit: live / testnet / demo; Upscale: тип счёта demo / real / tournament
+  net?: string | null;                     // Bybit: live / testnet / demo; Upscale: тип счёта demo / real / tournament; BloFin: live / demo
   created: number | null;
   verified: number | null;
   error: string | null;
