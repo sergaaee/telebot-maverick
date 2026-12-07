@@ -713,7 +713,7 @@ class SignalService:
             d.pop(user["id"], None)
         self._bf[user["id"]] = {"step": "key", "net": net, "copy": copy, "until": time.time() + self.HL_TTL, "tries": 0}
         if copy:
-            keys = ("BloFin → профиль → API → Create API Key — <b>ключ, созданный для счёта Copy Trading лидера</b> (личный ключ фьючерсов для него не подходит)")
+            keys = ("BloFin → профиль → API → Create API Key — <b>ключ от аккаунта BloFin, который является <b>лид-трейдером Copy Trading</b> (нужен ли для этого отдельный ключ, зависит от BloFin: бот это не определяет — если ключ не подойдёт, он скажет об этом при проверке)")
             head = ("🔌 <b>Подключение BloFin Copy Trading</b> — <b>БОЕВАЯ сеть</b>, счёт лид-трейдера. Все сделки бота (и тестовая позиция тоже) <b>копируют ваши подписчики</b>: "
                     "их позиции открываются и закрываются вслед за вашими. Для крипто-конфигов и TradFi доступны только контракты из списка Copy Trading (его определяет BloFin).\n\n")
         else:
