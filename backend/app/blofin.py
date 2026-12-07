@@ -131,9 +131,9 @@ def sign(secret, path, method, timestamp, nonce, body=""):
     return base64.b64encode(digest.encode()).decode()
 
 
-def pack_secret(secret, passphrase):
-    """Секрет и passphrase хранятся вместе одной зашифрованной строкой (в базе под ключ шифруется целиком)."""
-    return json.dumps({"s": secret, "p": passphrase}, separators=(",", ":"))
+def pack_secret(secret, passphrase, copy=False):
+    """Секрет и passphrase хранятся вместе одной зашифрованной строкой (в базе под ключ шифруется целиком). copy — ключ счёта copy trading (лид-трейдера), а не личного."""
+    return json.dumps({"s": secret, "p": passphrase, **({"c": 1} if copy else {})}, separators=(",", ":"))
 
 
 def unpack_secret(blob):
@@ -144,6 +144,15 @@ def unpack_secret(blob):
     except ValueError:
         pass
     return str(blob or ""), ""
+
+
+def unpack_copy(blob):
+    """Ключ из базы — от счёта copy trading (лид-трейдера)? Личные ключи и старые записи без флага — нет."""
+    try:
+        d = json.loads(blob or "")
+        return bool(isinstance(d, dict) and d.get("c"))
+    except ValueError:
+        return False
 
 
 def _mask(key):
@@ -179,6 +188,12 @@ class BlofinAdapter(ExchangeAdapter):
     quote = SETTLE
     real = True
     min_notional = 0.0               # минимум задаёт контракт (minSize × contractValue × цена) — проверяется при размещении
+    copy = False                     # True (BlofinCopyAdapter) — ключ счёта copy trading: свои пути /api/v1/copytrading/*, позиции «по ордеру»
+    by_order = False                 # True — у каждой позиции свой id (orderId входа): стоп, тейки и закрытие адресуются по нему (entry=...)
+    reduce_flag = True               # слать ли reduceOnly в обычных ордерах (у copy trading такого параметра нет)
+    DONE = ("filled", "canceled")    # состояния ордера, после которых ждать его исполнения больше не нужно
+    PATHS = {"balance": "/api/v1/account/balance", "mode": "/api/v1/account/position-mode", "leverage": "/api/v1/account/leverage-info", "set_leverage": "/api/v1/account/set-leverage"}
+    BALANCE_PARAMS = {"productType": "USDT-FUTURES"}
 
     def __init__(self, api_key="", secret="", net="demo", passphrase=None, max_usd=None, base_url=None, transport=None, markets_ttl=60.0, sleep=time.sleep, now=time.time):
         self.api_key = (api_key or "").strip()
@@ -199,13 +214,13 @@ class BlofinAdapter(ExchangeAdapter):
         self.user_id = None
 
     def describe(self):
-        return {**super().describe(), "label": self.label, "net": self.net}
+        return {**super().describe(), "label": self.label, "net": self.net, "copy": self.copy}
 
     def _log(self, event, level="info", **f):
         trade_log(event, level, user=self.user_id, exchange=self.name, testnet=self.testnet, net=self.net, **f)
 
     # ---------- HTTP ----------
-    def _request(self, method, path, params=None, body=None, what="запрос", private=True, tries=None):
+    def _request(self, method, path, params=None, body=None, what="запрос", private=True, tries=None, raw=False):
         """Запрос к BloFin. -> поле data ответа. Чтение при сбое сети / 5xx повторяется; запись — нет (ордер мог дойти: это решает вызывающий), кроме 429 (запрос не обработан)."""
         if private and not (self.api_key and self.secret and self.passphrase):
             self._log("not_configured", "warn", key=bool(self.api_key), secret=bool(self.secret), passphrase=bool(self.passphrase))
@@ -247,7 +262,7 @@ class BlofinAdapter(ExchangeAdapter):
             for row in (data if isinstance(data, list) else [data]):           # ордера: отказ может прийти внутри data[i].code при общем code = 0
                 if isinstance(row, dict) and str(row.get("code") or "0") != "0":
                     raise self._error(status, row, what)
-            return data
+            return payload if raw else data
         trade_error("exchange_fail", last or RuntimeError("нет ответа"), user=self.user_id, what=what, exchange=self.name)
         raise ExchangeError(f"{self.label}, {what}: нет ответа от биржи ({type(last).__name__ if last else 'ошибка'}: {str(last)[:150]})") from last
 
@@ -263,19 +278,19 @@ class BlofinAdapter(ExchangeAdapter):
         trade_log("exchange_fail", "error", user=self.user_id, exchange=self.name, what=what, http=status, code=code, message=str(msg)[:300] or None)
         return BlofinError(f"{self.label}, {what}: {text}" + (f" [{code}]" if code and code not in text else ""), code, status, str(msg)[:300])
 
-    def _get(self, path, params=None, what="запрос", private=True):
-        return self._request("GET", path, params=params, what=what, private=private)
+    def _get(self, path, params=None, what="запрос", private=True, raw=False):
+        return self._request("GET", path, params=params, what=what, private=private, raw=raw)
 
     def _post(self, path, body, what="запрос"):
         return self._request("POST", path, body=body, what=what)
 
-    def _paged(self, path, params, what):
-        """Постраничное чтение (до 100 строк на страницу; следующая — after = id последней)."""
+    def _paged(self, path, params, what, size=100):
+        """Постраничное чтение (до size строк на страницу; следующая — after = id последней)."""
         out, after = [], None
         for _ in range(10):
-            page = self._get(path, {**params, "limit": "100", **({"after": after} if after else {})}, what) or []
+            page = self._get(path, {**params, "limit": str(size), **({"after": after} if after else {})}, what) or []
             out += page
-            if len(page) < 100:
+            if len(page) < size:
                 break
             after = next((page[-1].get(k) for k in ("tpslId", "orderId") if page[-1].get(k)), None)
             if not after:
@@ -401,7 +416,7 @@ class BlofinAdapter(ExchangeAdapter):
         return out
 
     def account(self):
-        data = self._get("/api/v1/account/balance", {"productType": "USDT-FUTURES"}, "счёт") or {}
+        data = self._get(self.PATHS["balance"], self.BALANCE_PARAMS, "счёт") or {}
         d = data[0] if isinstance(data, list) and data else data if isinstance(data, dict) else {}
         details = d.get("details") or []
         row = next((x for x in details if str(x.get("currency")) == SETTLE), details[0] if details else {})
@@ -462,7 +477,7 @@ class BlofinAdapter(ExchangeAdapter):
         """Режим позиций счёта: «net» (одна нетто-позиция на контракт) или «hedge» (long_short_mode: лонг и шорт по одному контракту — независимые позиции). Читается у биржи раз в 10 минут."""
         if self._mode and time.monotonic() - self._mode_ts < 600:
             return self._mode
-        data = self._get("/api/v1/account/position-mode", what="режим позиций") or {}
+        data = self._get(self.PATHS["mode"], what="режим позиций") or {}
         row = data[0] if isinstance(data, list) and data else data
         mode = row.get("positionMode") if isinstance(row, dict) else None
         self._mode, self._mode_ts = ("hedge" if mode == "long_short_mode" else "net"), time.monotonic()
@@ -491,7 +506,7 @@ class BlofinAdapter(ExchangeAdapter):
             return lev
         cur = None
         try:
-            info = self._get("/api/v1/account/leverage-info", {"instId": inst, "marginMode": mode}, "плечо") or {}
+            info = self._get(self.PATHS["leverage"], {"instId": inst, "marginMode": mode}, "плечо") or {}
             rows = info if isinstance(info, list) else [info]
             row = next((r for r in rows if isinstance(r, dict) and r.get("positionSide") == ps), rows[0] if rows else {})
             cur = _f((row or {}).get("leverage")) if isinstance(row, dict) else None
@@ -501,7 +516,7 @@ class BlofinAdapter(ExchangeAdapter):
             self._lev[key] = (time.monotonic(), lev)
             return lev
         try:
-            self._post("/api/v1/account/set-leverage", {"instId": inst, "leverage": str(int(lev)), "marginMode": mode, "positionSide": ps}, f"плечо {int(lev)}×")
+            self._post(self.PATHS["set_leverage"], self._leverage_body(inst, lev, mode, ps), f"плечо {int(lev)}×")
         except BlofinError as e:
             if e.code in ("110006", "110019"):                                          # биржа не даёт менять плечо, пока по контракту есть ордера или позиции
                 if self._position(m, side) is not None:                                 # позиция уже открыта — работаем с её текущим плечом
@@ -513,6 +528,9 @@ class BlofinAdapter(ExchangeAdapter):
             raise
         self._lev[key] = (time.monotonic(), lev)
         return lev
+
+    def _leverage_body(self, inst, lev, mode, ps):
+        return {"instId": inst, "leverage": str(int(lev)), "marginMode": mode, "positionSide": ps}
 
     # ---------- ордера ----------
     def _check_size(self, notional):
@@ -587,7 +605,7 @@ class BlofinAdapter(ExchangeAdapter):
         d = None
         for attempt in range(tries):
             d = self._detail(m, order_id=order["orderId"])
-            if d is not None and str(d.get("state")) in ("filled", "canceled"):
+            if d is not None and str(d.get("state")) in self.DONE:
                 break
             if attempt + 1 < tries:
                 self._sleep(0.4)
@@ -601,7 +619,7 @@ class BlofinAdapter(ExchangeAdapter):
         buy = (side == "long") != bool(reduce_only)
         ps = self._ps(side)
         body = {"instId": m["instId"], "marginMode": margin_mode(), "positionSide": ps, "side": "buy" if buy else "sell", "orderType": "market", "size": text_num(contracts)}
-        if ps == "net":                                                                # в long/short-режиме закрытие задаёт сторона позиции + противоположное направление ордера, а размер не больше позиции мы считаем сами
+        if ps == "net" and self.reduce_flag:                                           # в long/short-режиме закрытие задаёт сторона позиции + противоположное направление ордера, а размер не больше позиции мы считаем сами
             body["reduceOnly"] = "true" if reduce_only else "false"
         order = self._place(m, body, what)
         filled, avg, state = self._settle(m, order)
@@ -648,7 +666,7 @@ class BlofinAdapter(ExchangeAdapter):
         if filled < contracts * Decimal("0.999"):
             self._log("partial_fill", "warn", symbol=symbol, wanted=text_num(contracts), filled=text_num(filled))
             out["note"] = f"исполнено {text_num(filled)} из {text_num(contracts)} контрактов (частично)"
-        out["orders"], warns = self._protect(m, symbol, side, filled, stop, takes, own=own)
+        out["orders"], warns = self._protect(m, symbol, side, filled, stop, takes, own=own, entry=order_id)
         if warns:
             out["warn"] = "; ".join(warns)
         return out
@@ -667,27 +685,35 @@ class BlofinAdapter(ExchangeAdapter):
             raise ExchangeError(f"BloFin принял {'стоп' if kind == 'stop' else 'тейк'}, но не вернул его идентификатор.")
         return str(oid)
 
-    def _protect(self, m, symbol, side, contracts, stop, takes, own=False):
+    def _split_takes(self, m, symbol, contracts, takes):
+        """Тейки долями входа: [(цена, доля %, контрактов)] и предупреждения. Доля меньше минимального ордера пропускается (её берёт последний тейк); последний — остаток, чтобы округление не оставило «пыль»."""
+        s = self._spec(m)
+        parts, warns, left = [], [], Decimal(contracts)
+        plan = [(p, Decimal(str(sh))) for p, sh in (takes or [])]
+        for i, (price, share) in enumerate(plan):
+            part = round_step(Decimal(contracts) * share / 100, s["lot"], ROUND_DOWN)
+            if i == len(plan) - 1 and sum(sh for _, sh in plan) >= Decimal("99.9"):
+                part = round_step(left, s["lot"], ROUND_DOWN)
+            part = min(part, left)
+            if part <= 0 or part < s["min"]:                                          # меньше минимального ордера биржа не примет: тейк пропускаем, его долю возьмёт последний
+                self._log("take_skipped", "warn", symbol=symbol, price=price, part=text_num(part), min=text_num(s["min"]))
+                warns.append(f"тейк {price:g} пропущен: его доля {text_num(part)} контракта меньше минимального ордера BloFin {text_num(s['min'])}")
+                continue
+            parts.append((price, share, part))
+            left -= part
+        return parts, warns
+
+    def _protect(self, m, symbol, side, contracts, stop, takes, own=False, entry=None):
         """Стоп (на всю позицию; own — на число контрактов этого входа: позиция одна из нескольких по тикеру) и тейки (долями входа). -> (поставленные ордера, предупреждения).
         Не встали — позицию без защиты не оставляем: закрываем по рынку (own — снимаются только поставленные сейчас ордера и закрывается только объём этого входа)."""
         s = self._spec(m)
-        placed, warns = [], []
+        placed = []
+        parts, warns = self._split_takes(m, symbol, contracts, takes)
         try:
             if stop:
                 placed.append({"kind": "stop", "id": self._tpsl(m, side, "stop", contracts if own else None, stop), "price": stop, "amount": float(contracts * s["cv"])})
-            left = Decimal(contracts)
-            plan = [(p, Decimal(str(sh))) for p, sh in (takes or [])]
-            for i, (price, share) in enumerate(plan):
-                part = round_step(Decimal(contracts) * share / 100, s["lot"], ROUND_DOWN)
-                if i == len(plan) - 1 and sum(sh for _, sh in plan) >= Decimal("99.9"):
-                    part = round_step(left, s["lot"], ROUND_DOWN)                          # последний тейк — остаток (чтобы округление не оставило «пыль»)
-                part = min(part, left)
-                if part <= 0 or part < s["min"]:                                          # меньше минимального ордера биржа не примет: тейк пропускаем, его долю возьмёт последний
-                    self._log("take_skipped", "warn", symbol=symbol, price=price, part=text_num(part), min=text_num(s["min"]))
-                    warns.append(f"тейк {price:g} пропущен: его доля {text_num(part)} контракта меньше минимального ордера BloFin {text_num(s['min'])}")
-                    continue
+            for price, share, part in parts:
                 placed.append({"kind": "take", "id": self._tpsl(m, side, "take", part, price), "price": price, "share": float(share), "amount": float(part * s["cv"])})
-                left -= part
         except Exception as e:
             trade_error("order_fail", e, user=self.user_id, kind="stop_or_takes", symbol=symbol, side=side, note="после входа защита не встала — закрываем позицию")
             try:
@@ -915,7 +941,7 @@ class BlofinAdapter(ExchangeAdapter):
         lev = self._set_leverage(m, lev, side)
         ps = self._ps(side)
         body = {"instId": m["instId"], "marginMode": margin_mode(), "positionSide": ps, "side": "buy" if buy else "sell", "orderType": "limit", "price": text_num(level), "size": text_num(contracts)}
-        if ps == "net":
+        if ps == "net" and self.reduce_flag:
             body["reduceOnly"] = "false"
         order = self._place(m, body, "лимитный вход")
         amount = float(contracts * s["cv"])
@@ -932,7 +958,7 @@ class BlofinAdapter(ExchangeAdapter):
         if d is None:
             return {"status": "unknown", "filled": 0.0, "amount": 0.0, "avg": None}
         cv = self._spec(m)["cv"]
-        status = {"live": "open", "partially_filled": "open", "filled": "filled", "canceled": "canceled"}.get(str(d.get("state")), "unknown")
+        status = {"live": "open", "effective": "open", "partially_filled": "open", "filled": "filled", "canceled": "canceled", "partially_canceled": "canceled"}.get(str(d.get("state")), "unknown")
         filled = float((_d(d.get("filledSize"), Decimal(0))) * cv)
         avg = _f(d.get("averagePrice"))
         return {"status": status, "filled": filled, "amount": float((_d(d.get("size"), Decimal(0))) * cv), "avg": avg if (filled and avg and avg > 0) else None}
@@ -948,10 +974,12 @@ class BlofinAdapter(ExchangeAdapter):
         return {"status": "sent" if n else "skipped", "order_id": order_id}
 
 
-def verify_blofin(api_key, secret, passphrase, net="demo", base_url=None, transport=None, user_id=None, sleep=time.sleep):
+def verify_blofin(api_key, secret, passphrase, net="demo", base_url=None, transport=None, user_id=None, sleep=time.sleep, copy=False):
     """Проверяет присланные ключ, секрет и passphrase BloFin ПЕРЕД сохранением. -> {"account": {...}, "permissions": ...}; ValueError с понятным текстом.
     Проверяется: подпись и passphrase (запросом баланса), режим позиций (net или long/short — принимаются оба; результат в position_mode), права ключа (запрос /user/query-apikey: ключ только для чтения или с правом вывода / перевода
-    отклоняется; если биржа не отдала права в понятном виде — ключ принимается, а в журнале остаётся запись)."""
+    отклоняется; если биржа не отдала права в понятном виде — ключ принимается, а в журнале остаётся запись).
+    copy=True — ключ счёта copy trading: баланс и режим читаются из /copytrading/*, а в настройках счёта (GET /copytrading/config) должна быть роль «трейдер» (roleType = 1): подписчик торговать не может.
+    В ответе тогда ещё "copy": True и "nick" — ник лидера."""
     api_key, secret, passphrase = (api_key or "").strip(), (secret or "").strip(), (passphrase or "").strip()
     if net not in URLS:
         raise ValueError("Сеть BloFin: live (боевая) или demo (демо-торговля).")
@@ -961,12 +989,24 @@ def verify_blofin(api_key, secret, passphrase, net="demo", base_url=None, transp
         raise ValueError("Секрет BloFin (Secret Key) — это 16–128 латинских букв и цифр; он показывается один раз при создании ключа.")
     if not PASS_RE.match(passphrase):
         raise ValueError("Passphrase — слово, которое вы задали при создании ключа (до 64 символов, без пробелов).")
-    trade_log("verify_start", user=user_id, exchange="blofin", net=net, api_key=_mask(api_key))
-    a = BlofinAdapter(api_key, secret, net, passphrase=passphrase, base_url=base_url, transport=transport, sleep=sleep)
+    trade_log("verify_start", user=user_id, exchange="blofin", net=net, api_key=_mask(api_key), copy=bool(copy))
+    if copy:
+        from .blofin_copy import BlofinCopyAdapter
+        a = BlofinCopyAdapter(api_key, secret, net, passphrase=passphrase, base_url=base_url, transport=transport, sleep=sleep)
+    else:
+        a = BlofinAdapter(api_key, secret, net, passphrase=passphrase, base_url=base_url, transport=transport, sleep=sleep)
     a.user_id = user_id
+    nick = None
     try:
         acc = a.account()
         mode = a._account_mode()
+        if copy:
+            cfg = a._get("/api/v1/copytrading/config", what="настройки copy trading") or {}
+            cfg = cfg[0] if isinstance(cfg, list) and cfg else cfg
+            if isinstance(cfg, dict):
+                nick = cfg.get("nickName") or None
+                if str(cfg.get("roleType")) != "1":
+                    raise ValueError("Этот счёт copy trading — не лидер-трейдер (роль «General user»): торговать им нельзя, а подписчикам ордера не копируются. Нужен ключ счёта трейдера (Copy Trading → Become a trader → API).")
     except (NotConfigured, ExchangeError) as e:
         raise ValueError(str(e))
     perms = None
@@ -987,4 +1027,4 @@ def verify_blofin(api_key, secret, passphrase, net="demo", base_url=None, transp
         if any("transfer" in w for w in words) and net == "live":
             raise ValueError("У ключа есть право переводов (Transfer) — такой ключ не принимается. Создайте новый ключ API только с правом торговли.")
     trade_log("verify_ok", user=user_id, exchange="blofin", net=net, api_key=_mask(api_key), equity=acc.get("equity"))
-    return {"account": acc, "permissions": perms, "net": net, "position_mode": mode}
+    return {"account": acc, "permissions": perms, "net": net, "position_mode": mode, "copy": bool(copy), "nick": nick}

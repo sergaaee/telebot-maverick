@@ -382,6 +382,11 @@ class AutoTrader:
                             f"до включения режима. К чужой позиции не добавляю — вход пропущен", "foreign": True}
         return {"pos": cur}
 
+    @staticmethod
+    def entry_kw(ad, entry):
+        """У бирж с позициями «по ордеру» (BloFin copy trading) позиция — это ордер входа: стоп, тейки и закрытие адресуются по его id. У остальных — без параметра."""
+        return {"entry": entry} if getattr(ad, "by_order", False) and entry is not None else {}
+
     def stack_live(self, ad, ex, symbol, fresh=False):
         """id ордеров по тикеру, стоящих на бирже (за проход читается один раз; fresh — перечитать). Не удалось прочитать — исключение."""
         key = (ex, symbol)
@@ -417,7 +422,7 @@ class AutoTrader:
             return False, None
         orders = res.get("orders") or []
         stop = next((o for o in orders if o.get("kind") == "stop"), None)
-        rec["own"] = {"amount": amount, "remaining": amount,
+        rec["own"] = {"amount": amount, "remaining": amount, "entry": res.get("entry_order"),
                       "stop": {"id": stop.get("id"), "price": stop.get("price"), "amount": stop.get("amount") or amount} if stop else None,
                       "takes": [{"id": o.get("id"), "price": o.get("price"), "amount": float(o.get("amount") or 0), "done": False} for o in orders if o.get("kind") == "take"]}
         rec["amount"] = amount
@@ -495,7 +500,7 @@ class AutoTrader:
             return self.stack_finish(sub, t, ex, rec, ad, "стоп на бирже сработал (ордер стопа исчез)", coin, say, announce=True, takes_only=True)
         if left <= 0:
             return self.stack_finish(sub, t, ex, rec, ad, "все тейки исполнены", coin, say)
-        if stop and (stop.get("amount") or 0) > left * (1 + 1e-6):       # тейк исполнился: стоп должен закрывать только остаток этой позиции (иначе он задел бы чужое); не вышло — повторим
+        if stop and not getattr(ad, "by_order", False) and (stop.get("amount") or 0) > left * (1 + 1e-6):       # тейк исполнился: стоп должен закрывать только остаток этой позиции (иначе он задел бы чужое); не вышло — повторим
             self.stack_restop(sub, t, ex, rec, ad, stop["price"], {"to": "остаток после тейка"}, coin, say)
 
     def stack_finish(self, sub, t, ex, rec, ad, why, coin, say, announce=False, takes_only=False):
@@ -527,7 +532,8 @@ class AutoTrader:
         symbol, label = rec["symbol"], EXCHANGE_LABELS.get(ex, ex)
         amount = own["remaining"]
         old = own.get("stop")
-        status, res = self._do(sub, t, "move_stop", ex, ad, symbol, lambda: ad.own_stop(symbol, t["side"], amount, price), {**details, "price": price, "amount": amount, "own": True})
+        kw = self.entry_kw(ad, own.get("entry"))
+        status, res = self._do(sub, t, "move_stop", ex, ad, symbol, lambda: ad.own_stop(symbol, t["side"], amount, price, **kw), {**details, "price": price, "amount": amount, "own": True})
         if status == "error":
             if not own.get("restop_warned"):
                 own["restop_warned"] = True
@@ -536,7 +542,7 @@ class AutoTrader:
         own["restop_warned"] = False
         own["stop"] = {"id": res.get("id"), "price": price, "amount": res.get("amount") or amount}
         self._live.pop((ex, symbol), None)
-        if old and old.get("id") is not None:
+        if old and old.get("id") is not None and old["id"] != res.get("id"):      # тот же id — биржа заменила стоп на месте (позиция «по ордеру»): снимать нечего, иначе снялся бы новый
             try:
                 ad.cancel_ids(symbol, [old["id"]])
             except Exception as e:                                       # noqa: BLE001
@@ -571,7 +577,7 @@ class AutoTrader:
             except Exception as e:                                       # noqa: BLE001
                 return self.close_failed(sub, ex, rec, why, e, coin, say)
             if left > 0:
-                status, res = self._do(sub, t, "close", ex, ad, symbol, lambda: ad.close_amount(symbol, t["side"], left), {"reason": why, "amount": left, "own": True})
+                status, res = self._do(sub, t, "close", ex, ad, symbol, lambda: ad.close_amount(symbol, t["side"], left, **self.entry_kw(ad, own.get("entry"))), {"reason": why, "amount": left, "own": True})
                 if status == "error":
                     return self.close_failed(sub, ex, rec, why, res.get("error"), coin, say)
                 sent = status != "skipped"
@@ -792,7 +798,7 @@ class AutoTrader:
         size = pos.get("size")
         stop = None if t["stop_pct"] >= t["liq_pct"] else entry * (1 - d * t["stop_pct"] / 100)
         takes = [(entry * (1 + d * x["pct"] / 100), x["share"] * 100) for x in t["takes"]]
-        status, res = self._do(sub, t, "protect", ex, ad, symbol, lambda: ad.protect(symbol, t["side"], size, stop, takes), {"signal_ts": t["time"], "entry": entry, "size": size, "partial": partial, "stop": stop, "takes": takes})
+        status, res = self._do(sub, t, "protect", ex, ad, symbol, lambda: ad.protect(symbol, t["side"], size, stop, takes, **self.entry_kw(ad, rec.get("order_id"))), {"signal_ts": t["time"], "entry": entry, "size": size, "partial": partial, "stop": stop, "takes": takes})
         if status == "error":
             rec["protect_tries"] = rec.get("protect_tries", 0) + 1                # ордер исполнен, статус «working» остаётся: на следующем проходе защиту поставим снова
             err = str(res.get("error"))[:300]

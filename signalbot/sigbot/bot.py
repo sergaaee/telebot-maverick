@@ -38,6 +38,11 @@ FILL_CHECK_SEC = 300
 LINK_TRIES, LINK_WINDOW = 5, 600.0
 
 
+def entry_kw(ad, entry):
+    """У бирж с позициями «по ордеру» (BloFin copy trading) позиция — это ордер входа: стоп и тейки лимитного входа ставятся именно ей. У остальных — без параметра."""
+    return {"entry": entry} if getattr(ad, "by_order", False) and entry else {}
+
+
 class SignalService:
     def __init__(self, settings, tg, db, engine, bsettings, sync=None, clock=time.time):
         self.s, self.tg, self.db, self.engine, self.b, self.sync, self.clock = settings, tg, db, engine, bsettings, sync, clock
@@ -700,13 +705,21 @@ class SignalService:
         self.ui.open(chat, user, "xr")
 
     # ---------------- подключение счёта BloFin (USDT-фьючерсы: API-ключ, секрет и passphrase) ----------------
-    def start_blofin_connect(self, chat, user, net="demo"):
-        net = net if net in BF_NETS else "demo"
+    def start_blofin_connect(self, chat, user, net="demo", copy=False):
+        """copy=True — ключ счёта лидера Copy Trading (только боевая сеть): сделки бота копируют подписчики лидера."""
+        copy = bool(copy)
+        net = "live" if copy else (net if net in BF_NETS else "demo")
         for d in (self._hl, self._by, self._up, self._rx):
             d.pop(user["id"], None)
-        self._bf[user["id"]] = {"step": "key", "net": net, "until": time.time() + self.HL_TTL, "tries": 0}
-        keys = "BloFin → профиль → API → Create API Key" if net == "live" else "демо-режим BloFin (Demo Trading) → профиль → API → Create API Key (ключи демо и боевой сети — разные)"
-        self.tg.send_message(chat, f"🔌 <b>Подключение BloFin</b> — {BF_NETS[net]}. Только <b>USDT-фьючерсы</b>; работает и для крипто-конфигов, и для TradFi (золото, серебро, нефть, SPY, QQQ).\n\n"
+        self._bf[user["id"]] = {"step": "key", "net": net, "copy": copy, "until": time.time() + self.HL_TTL, "tries": 0}
+        if copy:
+            keys = ("BloFin → профиль → API → Create API Key — <b>ключ, созданный для счёта Copy Trading лидера</b> (личный ключ фьючерсов для него не подходит)")
+            head = ("🔌 <b>Подключение BloFin Copy Trading</b> — <b>БОЕВАЯ сеть</b>, счёт лид-трейдера. Все сделки бота (и тестовая позиция тоже) <b>копируют ваши подписчики</b>: "
+                    "их позиции открываются и закрываются вслед за вашими. Для крипто-конфигов и TradFi доступны только контракты из списка Copy Trading (его определяет BloFin).\n\n")
+        else:
+            keys = "BloFin → профиль → API → Create API Key" if net == "live" else "демо-режим BloFin (Demo Trading) → профиль → API → Create API Key (ключи демо и боевой сети — разные)"
+            head = f"🔌 <b>Подключение BloFin</b> — {BF_NETS[net]}. Только <b>USDT-фьючерсы</b>; работает и для крипто-конфигов, и для TradFi (золото, серебро, нефть, SPY, QQQ).\n\n"
+        self.tg.send_message(chat, head +
                                    f"Создайте ключ: {keys}. Тип — <b>Transaction / API trading</b> с правом торговли (Trade) и <b>БЕЗ права вывода и переводов</b> — такой ключ я не приму. Лучше привязать ключ к IP сервера бота. "
                                    "Режим позиций (Position mode) подойдёт любой: <b>Net</b> — одна нетто-позиция на контракт; <b>Long/Short</b> («multi-mode») — лонг и шорт по одному тикеру живут независимо, так что конфиги с разными направлениями не закрывают друг друга. Бот сам определит режим.\n\n"
                                    "Шаг 1 из 3: пришлите <b>API-ключ</b>. Дальше я попрошу секрет и passphrase. Можно одним сообщением: ключ, секрет и passphrase через пробел.\n"
@@ -764,7 +777,7 @@ class SignalService:
             return True
         st["tries"] += 1
         try:
-            res = verify_blofin(key, secret, passphrase, st["net"], user_id=user["id"])
+            res = verify_blofin(key, secret, passphrase, st["net"], user_id=user["id"], copy=st.get("copy", False))
         except ValueError as e:
             if st["tries"] >= 5:
                 self._bf.pop(user["id"], None)
@@ -774,24 +787,28 @@ class SignalService:
             self.send(chat, f"❌ {esc(str(e))}\n\nПришлите " + ("секрет и passphrase" if st["step"] == "secret" else "API-ключ, секрет и passphrase") + " ещё раз (или «Отмена»).", keyboard=cancel)
             return True
         try:
-            enc = encrypt(pack_secret(secret, passphrase), self.db.path)
+            enc = encrypt(pack_secret(secret, passphrase, copy=st.get("copy", False)), self.db.path)
         except SecretError as e:
             self._bf.pop(user["id"], None)
             self.send(chat, f"⚠️ Не удалось сохранить секрет: {esc(str(e))}")
             return True
-        net = st["net"]
+        net, copy = st["net"], bool(st.get("copy"))
         self.db.set_exchange_account(user["id"], "blofin", key, enc, net != "live", None, net=net)
         forget_adapter(user["id"], "blofin")
         self._bf.pop(user["id"], None)
-        self.db.add_auto_log(user["id"], None, "exchange_connected", None, None, "info", {"exchange": "blofin", "net": net, "key": mask_address(key)})
-        trade_log("account_connected", user=user["id"], exchange="blofin", net=net, api_key=mask_address(key), message_deleted=deleted)
+        self.db.add_auto_log(user["id"], None, "exchange_connected", None, None, "info", {"exchange": "blofin", "net": net, "copy": copy, "key": mask_address(key)})
+        trade_log("account_connected", user=user["id"], exchange="blofin", net=net, copy=copy, api_key=mask_address(key), message_deleted=deleted)
         eq = res["account"].get("equity")
-        self.send(chat, f"✅ <b>BloFin подключён</b> — {BF_NETS[net] if net != 'live' else '<b>БОЕВАЯ сеть</b>'}, USDT-фьючерсы\nAPI-ключ <code>{mask_address(key)}</code>"
+        self.send(chat, (f"✅ <b>BloFin Copy Trading подключён</b> — <b>БОЕВАЯ сеть</b>, счёт лид-трейдера" + (f" «{esc(res['nick'])}»" if res.get("nick") else "")
+                         + "\n⚠️ Каждая сделка бота копируется вашими подписчиками." if copy else f"✅ <b>BloFin подключён</b> — {BF_NETS[net] if net != 'live' else '<b>БОЕВАЯ сеть</b>'}, USDT-фьючерсы")
+                        + f"\nAPI-ключ <code>{mask_address(key)}</code>"
                         + (f"\nКапитал: {fm.num(eq, 2)} $" if eq is not None else "")
                         + ("\nРежим позиций: <b>Long/Short</b> (multi-mode) — лонг и шорт по одному тикеру независимы" if res.get("position_mode") == "hedge" else "\nРежим позиций: <b>Net</b> — по тикеру одна нетто-позиция (чтобы держать лонг и шорт одновременно, включите Long/Short в настройках фьючерсов BloFin)")
                         + ("\n🧹 Ваши сообщения с ключом, секретом и passphrase удалены из чата." if deleted else "\n⚠️ Не удалось удалить ваше сообщение с секретом — удалите его вручную (у себя и «у всех»).")
                         + "\n\nАвтомод на BloFin выключен у всех конфигов: включайте его в /monitor (карточка конфига → BloFin); для TradFi — на сайте (TradFi → «Сигналы в Telegram» → конфиг → BloFin). "
-                          "Настройки размера и лимитного входа для биржи: /ex. Приватная часть кода проверена только на имитации API — сначала прогоните её на демо-счёте (тестовая позиция в /monitor → BloFin → Тест).")
+                          "Настройки размера и лимитного входа для биржи: /ex. Приватная часть кода проверена только на имитации API — "
+                        + ("у Copy Trading нет демо-режима, поэтому начните с минимального размера и следите за позицией в BloFin (тестовая позиция в /monitor → BloFin → Тест; её тоже скопируют подписчики)." if copy
+                           else "сначала прогоните её на демо-счёте (тестовая позиция в /monitor → BloFin → Тест)."))
         return True
 
     def cmd_blofin(self, chat, user, arg):
@@ -1605,7 +1622,7 @@ class SignalService:
         p = cfg["params"]
         plan = self.engine.plan(pend["side"], entry, p["tps"], p["sl_pct"])
         held = bool(p.get("sl_hold_strong") or p.get("sl_market")) and self._hold_stop(cfg, ex, self._eval_quiet(cfg), pend["side"])
-        stt, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], filled, None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]]),
+        stt, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], filled, None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id"))),
                           {"signal_ts": pend["signal_ts"], "entry": entry, "size": filled, "partial": partial, "add": True, "leg": pend.get("leg"), "stop": "не ставится: метрики сильны" if held else "поставлен"}, ad=ad, ex=ex)
         if stt == "error":
             self.send(chat, f"🚨 {name}: лимитка добора исполнена по {fm.price(entry)}, но стоп/тейки добора НЕ встали: {esc(str(r.get('error'))[:300])}. Проверьте позицию на бирже!")
@@ -1628,7 +1645,7 @@ class SignalService:
         entry = pos.get("entry") or pend["level"]
         plan = self.engine.plan(pend["side"], entry, p["tps"], p["sl_pct"])
         held = bool(p.get("sl_hold_strong") or p.get("sl_market")) and self._hold_stop(cfg, ex, self._eval_quiet(cfg), pend["side"])
-        st, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], pos["size"], None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]]),
+        st, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], pos["size"], None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id"))),
                          {"signal_ts": pend["signal_ts"], "entry": entry, "size": pos["size"], "partial": partial, "stop": "не ставится: метрики сильны" if held else "поставлен"}, ad=ad, ex=ex)
         if st == "error":
             self.send(chat, f"🚨 {name}: лимитка исполнена по {fm.price(entry)}, но стоп/тейки НЕ встали: {esc(str(r.get('error'))[:300])}. Проверьте позицию на бирже!")

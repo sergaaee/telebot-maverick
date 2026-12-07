@@ -141,3 +141,82 @@ def test_the_help_and_commands_mention_blofin(env):
     from sigbot.main import COMMANDS
     assert "/blofin" in fm.HELP and any(c[0] == "blofin" for c in COMMANDS)
     assert fm.exchange_name("blofin") == "BloFin" if hasattr(fm, "exchange_name") else True
+
+
+# ---------- ключ счёта лид-трейдера (Copy Trading) ----------
+@pytest.fixture()
+def fake_copy(monkeypatch):
+    calls = []
+
+    def fake(key, secret, passphrase, net="demo", **kw):
+        calls.append({"key": key, "net": net, **kw})
+        if kw.get("copy") and passphrase.endswith("NOLEAD"):
+            raise ValueError("Этот счёт copy trading — не лидер-трейдер")
+        return {"account": {"equity": 420.0, "free": 400.0, "used": 20.0}, "permissions": {}, "net": net, "position_mode": "net", "copy": bool(kw.get("copy")), "nick": "BloFin_lead" if kw.get("copy") else None}
+    monkeypatch.setattr("sigbot.bot.verify_blofin", fake)
+    return calls
+
+
+def test_the_copy_trading_connection_is_a_separate_live_only_choice_with_a_warning(env, fake_copy):
+    env.handle_update(cb("xf"))
+    assert {"bf:d", "cbf", "cbc"} <= set(kb_data(last_edit(env)[3])) and "Copy Trading" in last_edit(env)[2]
+    env.handle_update(cb("cbc"))
+    body, kb = last_edit(env)[2], kb_data(last_edit(env)[3])
+    assert "подписчики" in body and "реальные деньги" in body and "bf:c" in kb and "xf" in kb
+    env.handle_update(cb("bf:c"))
+    t = env.tg.texts(CHAT)[-1]
+    assert "Copy Trading" in t and "БОЕВАЯ" in t and "подписчики" in t and "Шаг 1 из 3" in t
+    env.handle_update(tmsg(f"{BFKEY} {BFSECRET} {BFPASS}", mid=980))
+    assert (CHAT, 980) in env.tg.deleted and fake_copy == [{"key": BFKEY, "net": "live", "user_id": env.alice["id"], "copy": True}]
+    ok = env.tg.texts(CHAT)[-1]
+    assert "Copy Trading подключён" in ok and "BloFin_lead" in ok and "подписчиками" in ok and "420" in ok and "нет демо-режима" in ok and BFSECRET not in texts_all(env) and BFPASS not in texts_all(env)
+    acc = env.db.get_exchange_account(env.alice["id"], "blofin")
+    assert acc and acc["net"] == "live" and acc["testnet"] is False
+    from app.blofin import unpack_copy, unpack_secret
+    from app.blofin_copy import BlofinCopyAdapter
+    from app.secrets_store import decrypt
+    blob = decrypt(acc["key_enc"], env.db.path)
+    assert unpack_copy(blob) is True and unpack_secret(blob) == (BFSECRET, BFPASS)
+    from app.trading import adapter_for
+    ad = adapter_for(env.db, env.alice["id"], "blofin")
+    assert isinstance(ad, BlofinCopyAdapter) and ad.copy and ad.net == "live" and ad.label == "BloFin Copy"
+
+
+def test_copy_trading_screen_says_who_trades_and_a_personal_key_stays_personal(env, fake_copy):
+    env.handle_update(cb("bf:c"))
+    env.handle_update(tmsg(f"{BFKEY} {BFSECRET} {BFPASS}", mid=981))
+    env.handle_update(cb("xf"))
+    body = last_edit(env)[2]
+    assert "Copy Trading (лид-трейдер)" in body and "копируют подписчики" in body and "cdf" in kb_data(last_edit(env)[3])
+    env.handle_update(cb("dxf"))
+    env.handle_update(cb("bf:m"))                                                            # потом подключили личный боевой ключ — это уже обычный адаптер, без флага copy
+    env.handle_update(tmsg(f"{BFKEY} {BFSECRET} {BFPASS}", mid=982))
+    assert fake_copy[-1].get("copy") is False
+    from app.blofin import BlofinAdapter, unpack_copy
+    from app.blofin_copy import BlofinCopyAdapter
+    from app.secrets_store import decrypt
+    from app.trading import adapter_for
+    assert unpack_copy(decrypt(env.db.get_exchange_account(env.alice["id"], "blofin")["key_enc"], env.db.path)) is False
+    ad = adapter_for(env.db, env.alice["id"], "blofin")
+    assert isinstance(ad, BlofinAdapter) and not isinstance(ad, BlofinCopyAdapter) and not ad.copy
+    env.handle_update(cb("xf"))
+    assert "Copy Trading (лид-трейдер)" not in last_edit(env)[2]
+
+
+def test_a_key_of_a_non_leader_account_is_refused_and_nothing_is_saved(env, fake_copy):
+    env.handle_update(cb("bf:c"))
+    env.handle_update(tmsg(f"{BFKEY} {BFSECRET} {BFPASS}NOLEAD", mid=983))
+    assert "лидер-трейдер" in env.tg.texts(CHAT)[-1] and env.db.get_exchange_account(env.alice["id"], "blofin") is None
+    assert env.ui.svc._bf[env.alice["id"]]["copy"] is True                                   # попытка остаётся «копи»: поправьте ключ и пришлите снова
+
+
+def test_the_test_position_confirmation_warns_that_followers_copy_it(env, fake_copy):
+    env.handle_update(cb("bf:c"))
+    env.handle_update(tmsg(f"{BFKEY} {BFSECRET} {BFPASS}", mid=990))
+    env.handle_update(cb("cty:long:f"))
+    assert "подписчики скопируют" in last_edit(env)[2] and "tgo:long:f" in kb_data(last_edit(env)[3])
+    env.handle_update(cb("dxf"))                                                             # у личного счёта предупреждения нет
+    env.handle_update(cb("bf:m"))
+    env.handle_update(tmsg(f"{BFKEY} {BFSECRET} {BFPASS}", mid=991))
+    env.handle_update(cb("cty:long:f"))
+    assert "подписчики" not in last_edit(env)[2]
