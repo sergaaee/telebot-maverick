@@ -9,6 +9,7 @@
     python -m tools.blofin_copy_probe --market             # + РЕАЛЬНЫЙ рыночный ордер минимального размера и его закрытие (подписчики лидера скопируют сделку!)
     python -m tools.blofin_copy_probe --market --tpsl      # + стоп по ордеру на позицию, чтение и снятие записей TP/SL
     python -m tools.blofin_copy_probe --matrix             # РЕАЛЬНЫЕ мини-позиции: что биржа позволяет с TP/SL одной позиции (стоп+тейк вместе, несколько записей, частичные размеры)
+    python -m tools.blofin_copy_probe --matrix-contract    # то же для TP/SL «по контракту» (place-tpsl-by-contract): несколько частичных тейков, снятие по одному
 
 Весь вывод (в нём нет ни ключа, ни секрета, ни passphrase) можно присылать целиком. Адрес API — BLOFIN_API_URL (по умолчанию боевая сеть; у Copy Trading демо нет).
 """
@@ -26,19 +27,19 @@ from app.blofin import URLS, _requests_transport, round_step, sign, text_num
 CP = "/api/v1/copytrading"
 
 
-def find_id(payload):
-    """Первый встреченный id ордера в ответе (в документации data[0].orderId; на случай другой формы смотрим и другие имена)."""
+def find_id(payload, keys=("orderId", "order_id", "ordId")):
+    """Первый встреченный id в ответе (в документации data[0].orderId; на случай другой формы смотрим и другие имена; keys — какие поля считать id)."""
     if isinstance(payload, dict):
-        for k in ("orderId", "order_id", "ordId"):
+        for k in keys:
             if payload.get(k) not in (None, ""):
                 return str(payload[k])
         for v in payload.values():
-            hit = find_id(v)
+            hit = find_id(v, keys)
             if hit:
                 return hit
     elif isinstance(payload, list):
         for v in payload:
-            hit = find_id(v)
+            hit = find_id(v, keys)
             if hit:
                 return hit
     return None
@@ -248,12 +249,141 @@ def matrix(p, inst="BTC-USDT", confirm=lambda text: False):
     return 0
 
 
+def matrix_contract(p, inst="BTC-USDT", confirm=lambda text: False):
+    """TP/SL «по контракту» (place-tpsl-by-contract): несколько частичных тейков, снятие по одному (algoId), стоп на всю позицию и на часть, поведение при частичном закрытии позиции, две позиции
+    одной стороны, соседство с записью по ордеру. Две минимальные позиции (две и один лот), в конце всё снимается и закрывается; ответы печатаются сырыми."""
+    out = p.out
+    _, mode_resp = p.call("режим позиций", "GET", f"{CP}/account/position-mode")
+    hedge = next((r.get("positionMode") for r in rows_of(mode_resp) if r.get("positionMode")), None) == "long_short_mode"
+    _, spec_resp = p.call(f"параметры контракта {inst} (публично)", "GET", "/api/v1/market/instruments", {"instId": inst}, private=False)
+    _, mark_resp = p.call(f"цена {inst} (публично)", "GET", "/api/v1/market/mark-price", {"instId": inst}, private=False)
+    spec = next(iter(rows_of(spec_resp)), None)
+    mark = next((r.get("markPrice") for r in rows_of(mark_resp) if r.get("markPrice")), None)
+    if not spec or not mark:
+        out("\nНе удалось прочитать параметры контракта или цену — дальше не иду.")
+        return 1
+    tick, mark = Decimal(str(spec.get("tickSize") or "0.1")), Decimal(str(mark))
+    one = max(Decimal(str(spec.get("minSize") or "1")), Decimal(str(spec.get("lotSize") or "1")))
+    two = one * 2
+    px = lambda k: text_num(round_step(mark * Decimal(k), tick))                                    # noqa: E731
+    margin = os.getenv("BLOFIN_MARGIN_MODE") or "isolated"
+    side_ps = "long" if hedge else "net"
+    base = {"instId": inst, "marginMode": margin, "positionSide": side_ps, "side": "buy", "orderType": "market"}
+    _, pend = p.call("записи TP/SL по контракту до начала", "GET", f"{CP}/trade/pending-tpsl-by-contract", {"instId": inst})
+    _, pos0 = p.call("позиции по ордерам до начала", "GET", f"{CP}/account/positions-by-order", {"instId": inst, "limit": "20"})
+    if rows_of(pend) or rows_of(pos0):
+        out(f"\nПо {inst} уже есть позиции или записи TP/SL по контракту — проба не начнёт, чтобы не задеть их. Возьмите другой контракт (--inst) или закройте их.")
+        return 2
+    out(f"\nРежим позиций: {'long/short' if hedge else 'нетто'}; контракт {inst}, цена {mark}; позиции: {text_num(two)} и {text_num(one)} контр. (лонг). Уровни: стоп {px('0.5')}, тейки {px('1.5')}, {px('1.6')}, {px('1.7')}.")
+    if not confirm(f"Откроются РЕАЛЬНЫЕ лонги {inst}: {text_num(two)} и {text_num(one)} контр., по ним пройдут пробные TP/SL по контракту, затем всё закроется. Подписчики лидера скопируют сделки. Продолжить?"):
+        out("\nОтменено: ордера не отправлялись.")
+        return 0
+    results, opened = [], []
+
+    def step(label, method, path, params=None, body=None):
+        status, payload = p.call(label, method, path, params, body)
+        code = str(payload.get("code")) if isinstance(payload, dict) else "?"
+        if method == "POST":
+            results.append((label, "ок" if status == 200 and code == "0" else f"ОТКАЗ {code}: {payload.get('msg') if isinstance(payload, dict) else payload}"))
+        else:
+            results.append((label, f"записей/строк: {len(rows_of(payload))}"))
+        return status, payload
+
+    def position(label, size):
+        _, before = p.call("позиции до входа", "GET", f"{CP}/account/positions-by-order", {"instId": inst, "limit": "20"})
+        seen = {str(r.get("orderId")) for r in rows_of(before)}
+        _, placed = step(label, "POST", f"{CP}/trade/place-order", body={**base, "size": text_num(size)})
+        _, after = p.call("позиции после входа", "GET", f"{CP}/account/positions-by-order", {"instId": inst, "limit": "20"})
+        fresh = [str(r.get("orderId")) for r in rows_of(after) if str(r.get("orderId")) not in seen]
+        oid = find_id(placed) or (fresh[0] if len(fresh) == 1 else None)
+        if oid:
+            opened.append(oid)
+        return oid
+
+    def put(label, size, sl=None, tp=None):
+        body = {"instId": inst, "marginMode": margin, "positionSide": side_ps, "size": size if isinstance(size, str) else text_num(size),
+                **({"slTriggerPrice": sl} if sl else {}), **({"tpTriggerPrice": tp} if tp else {})}
+        _, payload = step(label, "POST", f"{CP}/trade/place-tpsl-by-contract", body=body)
+        return find_id(payload, ("algoId",))
+
+    def look(label):
+        return step(label, "GET", f"{CP}/trade/pending-tpsl-by-contract", {"instId": inst})
+
+    def algos(trig):
+        """algoId записей по контракту; trig — подстрока цены тейка/стопа, по которой выбрать запись (None — все)."""
+        _, payload = p.call("   (чтение записей для выбора algoId)", "GET", f"{CP}/trade/pending-tpsl-by-contract", {"instId": inst})
+        return [str(r.get("algoId")) for r in rows_of(payload) if r.get("algoId") and (trig is None or trig in (str(r.get("tpTriggerPrice")), str(r.get("slTriggerPrice"))))]
+
+    def clear(label):
+        ids = algos(None)
+        for a in ids:
+            step(f"{label} (algoId {a})", "POST", f"{CP}/trade/cancel-tpsl-by-contract", body={"algoId": a})
+        if not ids:
+            out(f"\n=== {label}: записей нет")
+
+    try:
+        a = position("P: вход, две единицы", two)
+        if not a:
+            out("\nПозиция P: id не найден — дальше не иду, проверьте счёт вручную.")
+            return 1
+        p.call("позиции по контракту (сырые)", "GET", f"{CP}/account/positions-by-contract", {"instId": inst})
+        put("K1. стоп, размер -1 (так «вся позиция» описана в документации)", "-1", sl=px("0.5"))
+        look("   записи по контракту")
+        clear("   снять записи")
+        put("K2. стоп, размер = вся позиция явным числом", two, sl=px("0.5"))
+        put("K3. тейк на часть позиции (1 из 2) — второй записью", one, tp=px("1.5"))
+        put("K4. второй тейк на другую часть (2 из 2)", one, tp=px("1.6"))
+        put("K5. третий тейк (сумма тейков больше позиции)", one, tp=px("1.7"))
+        look("   записи по контракту")
+        victim = algos(px("1.5"))
+        if victim:
+            step(f"K6. снять ОДИН тейк по algoId {victim[0]}", "POST", f"{CP}/trade/cancel-tpsl-by-contract", body={"algoId": victim[0]})
+            look("   записи по контракту после снятия одного тейка")
+        put("K7. запись стоп+тейк вместе на часть (1 из 2)", one, sl=px("0.5"), tp=px("1.8"))
+        look("   записи по контракту")
+        step("   записи этой позиции «по ордеру» (видны ли записи по контракту?)", "GET", f"{CP}/trade/pending-tpsl-by-order", {"orderId": a})
+        step("K8. закрыть одну единицу P под этими записями", "POST", f"{CP}/trade/close-position-by-order", body={"orderId": a, "size": text_num(one)})
+        look("   записи по контракту после частичного закрытия")
+        clear("   снять записи")
+        b = position("Q: вторая позиция той же стороны, одна единица", one)
+        p.call("позиции по контракту (две позиции стороны)", "GET", f"{CP}/account/positions-by-contract", {"instId": inst})
+        put("K9. стоп на всю сторону (остаток P + Q), размер явным числом", two, sl=px("0.5"))
+        look("   записи по контракту")
+        if a:
+            step("K10. запись «по ордеру» у P при записи по контракту", "POST", f"{CP}/trade/place-tpsl-by-order", body={"orderId": a, "size": text_num(one), "slTriggerPrice": px("0.5")})
+            look("   записи по контракту")
+            step("   записи P «по ордеру»", "GET", f"{CP}/trade/pending-tpsl-by-order", {"orderId": a})
+            step("   снять запись «по ордеру» у P", "POST", f"{CP}/trade/cancel-tpsl-by-order", body={"orderId": a})
+    finally:
+        try:
+            clear("уборка: снять записи по контракту")
+        except Exception as e:                                                                       # noqa: BLE001 — уборка не должна падать
+            out(f"\n⚠️ уборка записей по контракту: {type(e).__name__}: {e}")
+        for oid in opened:
+            p.call("уборка: снять TP/SL по ордеру", "POST", f"{CP}/trade/cancel-tpsl-by-order", body={"orderId": oid})
+            _, cur = p.call("уборка: позиция", "GET", f"{CP}/account/positions-by-order", {"instId": inst, "orderId": oid})
+            row = next((r for r in rows_of(cur) if str(r.get("orderId")) == oid), None)
+            if row:
+                left = text_num(str(row.get("availablePositions") or row.get("positions")).lstrip("-"))
+                p.call("уборка: закрыть", "POST", f"{CP}/trade/close-position-by-order", body={"orderId": oid, "size": left})
+        _, rest = p.call("уборка: позиции контракта после закрытия", "GET", f"{CP}/account/positions-by-order", {"instId": inst, "limit": "20"})
+        _, left = p.call("уборка: записи по контракту после снятия", "GET", f"{CP}/trade/pending-tpsl-by-contract", {"instId": inst})
+        if rows_of(rest) or rows_of(left):
+            out("\n⚠️ На контракте остались позиции или записи TP/SL — снимите их в BloFin вручную.")
+    out("\n━━ СВОДКА (что биржа приняла, а что отвергла)")
+    for label, res in results:
+        out(f"  {label}: {res}")
+    out("\nГотово. Пришлите весь вывод целиком.")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--inst", default="BTC-USDT", help="контракт, например BTC-USDT или XAU-USDT (из списка Copy Trading)")
     ap.add_argument("--market", action="store_true", help="ещё и РЕАЛЬНЫЙ рыночный ордер минимального размера с закрытием")
     ap.add_argument("--tpsl", action="store_true", help="с --market: ещё стоп и тейк по ордеру, их чтение и снятие")
     ap.add_argument("--matrix", action="store_true", help="РЕАЛЬНЫЕ мини-позиции: что биржа позволяет с TP/SL одной позиции (стоп+тейк вместе, несколько записей, частичные размеры)")
+    ap.add_argument("--matrix-contract", action="store_true", help="РЕАЛЬНЫЕ мини-позиции: TP/SL «по контракту» (несколько частичных тейков, снятие по одному)")
     a = ap.parse_args(argv)
     key, secret, passphrase = (os.getenv(k, "").strip() for k in ("BLOFIN_KEY", "BLOFIN_SECRET", "BLOFIN_PASSPHRASE"))
     if not (key and secret and passphrase):
@@ -262,6 +392,8 @@ def main(argv=None):
     if a.tpsl and not a.market:
         print("--tpsl работает только вместе с --market.")
         return 2
+    if a.matrix_contract:
+        return matrix_contract(Probe(key, secret, passphrase), a.inst, lambda text: input(f"\n⚠️ {text} [yes/нет]: ").strip().lower() == "yes")
     if a.matrix:
         return matrix(Probe(key, secret, passphrase), a.inst, lambda text: input(f"\n⚠️ {text} [yes/нет]: ").strip().lower() == "yes")
     return run(Probe(key, secret, passphrase), a.inst, a.market, a.tpsl, lambda text: input(f"\n⚠️ {text} [yes/нет]: ").strip().lower() == "yes")
