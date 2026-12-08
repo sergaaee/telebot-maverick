@@ -1,4 +1,4 @@
-"""BloFin Copy Trading (ключ счёта лидера): адаптер на строгой имитации /api/v1/copytrading/* — позиции «по ордеру», TP/SL по ордеру (без id, снимаются только все сразу), закрытие по ордеру,
+"""BloFin Copy Trading (ключ счёта лидера): адаптер на строгой имитации /api/v1/copytrading/* — позиции «по ордеру», TP/SL по ордеру (одна запись на позицию, без id, снимается целиком), закрытие по ордеру,
 режимы net и long/short, проверка ключа (роль «трейдер»), выбор класса адаптера по флагу в сохранённом ключе. Имитация отвергает любые поля запроса, которых нет в документации BloFin."""
 import json
 import time
@@ -33,7 +33,7 @@ class FakeCopy(FakeBlofin):
         self.hist = []                     # история ордеров (новые первыми)
         self.clev = {}
         self.swallow_tpsl = False          # биржа отвечает «успех», но TP/SL не сохраняет
-        self.tpsl_model = "free"           # сколько записей TP/SL допускает позиция: "free" — любые, "one" — одна на позицию, "pool" — сумма размеров записей не больше позиции (отказ 200108)
+        self.tpsl_model = "one"            # сколько записей TP/SL допускает позиция: "free" — любые, "one" — одна на позицию, "pool" — сумма размеров записей не больше позиции (отказ 200108)
         self.accept_whole = False          # принимать ли size = -1 («вся позиция», как в документации); живая биржа его отвергает (200051)
         self.drop_response = False         # ответ на следующий place-order теряется (обрыв связи)
         self.no_order_id = None            # ответ на place-order без id ордера: "empty" — data = [], "noid" — запись без поля orderId
@@ -319,15 +319,31 @@ def hedged():
 
 
 def tp_view(fake, oid):
-    """Записи TP/SL позиции как (тип, цена, размер). Стоп «на всю позицию» — размер -1, если на бирже он записан явным числом, равным текущему остатку позиции
-    (живая биржа «-1» не принимает); любой другой размер стопа остаётся числом и ломает ожидание теста."""
-    pos, out = fake.bp.get(oid), []
+    """Записи TP/SL позиции (ноги входа) как (тип, цена, размер): запись «стоп + тейк» даёт две строки с одним размером. Биржа держит на позицию одну запись — больше одной в имитации не бывает."""
+    out = []
     for r in fake.rec.get(oid, []):
-        kind, size = ("sl" if r["slTriggerPrice"] else "tp"), Decimal(r["size"])
-        if kind == "sl" and pos is not None and size == pos["avail"]:
-            size = Decimal(-1)
-        out.append((kind, Decimal(r["slTriggerPrice"] or r["tpTriggerPrice"]), size))
+        if r["slTriggerPrice"]:
+            out.append(("sl", Decimal(r["slTriggerPrice"]), Decimal(r["size"])))
+        if r["tpTriggerPrice"]:
+            out.append(("tp", Decimal(r["tpTriggerPrice"]), Decimal(r["size"])))
     return sorted(out)
+
+
+def leg_rec(fake, leg):
+    """Запись TP/SL ноги как (стоп, тейк, размер) или None, если записи нет."""
+    rows = fake.rec.get(leg, [])
+    assert len(rows) <= 1                                                                          # больше одной записи на позицию у биржи не бывает
+    if not rows:
+        return None
+    r = rows[0]
+    return (Decimal(r["slTriggerPrice"]) if r["slTriggerPrice"] else None, Decimal(r["tpTriggerPrice"]) if r["tpTriggerPrice"] else None, Decimal(r["size"]))
+
+
+def legs(entry):
+    return str(entry).split("+")
+
+
+D = Decimal
 
 
 def only_pos(fake):
@@ -387,18 +403,21 @@ def test_an_unreadable_instrument_list_does_not_block_trading():
 
 
 # ---------- вход: позиция по ордеру со своим стопом и тейками ----------
-def test_long_entry_is_a_by_order_position_with_a_stop_on_the_whole_position_and_takes_in_parts():
+def test_long_entry_is_split_into_one_market_order_per_take_each_with_its_own_stop_and_take_record():
     a, fake = make()
     res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
     oid = res["entry_order"]
-    order = fake.writes(CP + "trade/place-order")[0]["body"]
-    assert order == {"instId": "XAU-USDT", "marginMode": "isolated", "positionSide": "net", "side": "buy", "orderType": "market", "size": "100"}      # ни reduceOnly, ни clientOrderId, ни price
-    assert fake.clev[("XAU-USDT", "net")] == 3 and fake.bp[oid]["avail"] == 100 and res["amount"] == pytest.approx(0.1) and res["price"] == 3600.0
-    assert tp_view(fake, oid) == [("sl", Decimal("3500"), Decimal(-1)), ("tp", Decimal("3700"), Decimal(50)), ("tp", Decimal("3800"), Decimal(50))]
-    assert [(o["kind"], o["id"]) for o in res["orders"]] == [("stop", f"{oid}:sl"), ("take", f"{oid}:tp:3700"), ("take", f"{oid}:tp:3800")]
-    assert a.live_order_ids(XAU_SYM) == {f"{oid}:sl", f"{oid}:tp:3700", f"{oid}:tp:3800"}
+    first, second = legs(oid)
+    orders = [c["body"] for c in fake.writes(CP + "trade/place-order")]
+    assert orders == [{"instId": "XAU-USDT", "marginMode": "isolated", "positionSide": "net", "side": "buy", "orderType": "market", "size": "50"}] * 2      # по ордеру на тейк; ни reduceOnly, ни clientOrderId, ни price
+    assert len(fake.writes(CP + "account/set-leverage")) == 1 and fake.clev[("XAU-USDT", "net")] == 3
+    assert [fake.bp[x]["avail"] for x in (first, second)] == [50, 50] and res["amount"] == pytest.approx(0.1) and res["price"] == 3600.0
+    assert leg_rec(fake, first) == (D("3500"), D("3700"), D(50)) and leg_rec(fake, second) == (D("3500"), D("3800"), D(50))        # стоп и тейк ноги — одна запись на её размер
+    assert [(o["kind"], o["id"]) for o in res["orders"]] == [("stop", f"{oid}:sl"), ("take", f"{first}:tp:3700"), ("take", f"{second}:tp:3800")]
+    assert [o["amount"] for o in res["orders"] if o["kind"] == "take"] == [pytest.approx(0.05)] * 2 and "2 ордера" in res["note"]
+    assert a.live_order_ids(XAU_SYM) == {f"{first}:sl", f"{first}:tp:3700", f"{second}:sl", f"{second}:tp:3800"}
     pos = a.positions()
-    assert len(pos) == 1 and pos[0]["side"] == "long" and pos[0]["size"] == pytest.approx(0.1) and pos[0]["entry"] == 3600.0 and pos[0]["id"] == oid
+    assert len(pos) == 1 and pos[0]["side"] == "long" and pos[0]["size"] == pytest.approx(0.1) and pos[0]["entry"] == 3600.0 and set(pos[0]["id"].split(",")) == {first, second}
     assert a.stop_prices(XAU_SYM, "long") == [3500.0] and a.stop_prices(XAU_SYM, "short") == []
 
 
@@ -406,8 +425,8 @@ def test_short_entry_sells_and_every_protective_level_sits_on_the_other_side():
     a, fake = make()
     res = a.open_market(XAU_SYM, "short", 360.0, 2, stop=3700.0, takes=[(3500.0, 100)])
     oid = res["entry_order"]
-    assert fake.writes(CP + "trade/place-order")[0]["body"]["side"] == "sell" and only_pos(fake)["side"] == "short"
-    assert tp_view(fake, oid) == [("sl", Decimal("3700"), Decimal(-1)), ("tp", Decimal("3500"), Decimal(100))]
+    assert "+" not in oid and fake.writes(CP + "trade/place-order")[0]["body"]["side"] == "sell" and only_pos(fake)["side"] == "short"      # один тейк на всё — одна позиция
+    assert tp_view(fake, oid) == [("sl", D("3700"), D(100)), ("tp", D("3500"), D(100))]
     assert [p["side"] for p in a.positions()] == ["short"] and a.stop_prices(XAU_SYM, "short") == [3700.0]
 
 
@@ -491,25 +510,27 @@ def test_a_close_that_leaves_the_position_open_is_an_error():
 
 
 # ---------- стоп и тейки позиции ----------
-def test_own_stop_replaces_only_the_stop_keeps_the_takes_and_keeps_the_id():
+def test_own_stop_replaces_the_stop_of_every_leg_keeps_their_takes_and_keeps_the_id():
     a, fake = make()
     r = a.open_own(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
     oid = r["entry_order"]
+    first, second = legs(oid)
     fake.calls.clear()
     res = a.own_stop(XAU_SYM, "long", 0.1, 3550.0, entry=oid)
     assert res["id"] == f"{oid}:sl" == r["orders"][0]["id"] and res["price"] == 3550.0
-    assert tp_view(fake, oid) == [("sl", Decimal("3550"), Decimal(-1)), ("tp", Decimal("3700"), Decimal(50)), ("tp", Decimal("3800"), Decimal(50))]
-    writes = [(c["path"].rsplit("/", 1)[1], c["body"].get("slTriggerPrice") or c["body"].get("tpTriggerPrice")) for c in fake.calls if c["method"] == "POST"]
-    assert writes == [("cancel-tpsl-by-order", None), ("place-tpsl-by-order", "3550"), ("place-tpsl-by-order", "3700"), ("place-tpsl-by-order", "3800")]      # новый стоп — раньше тейков
+    assert leg_rec(fake, first) == (D("3550"), D("3700"), D(50)) and leg_rec(fake, second) == (D("3550"), D("3800"), D(50))
+    writes = [(c["path"].rsplit("/", 1)[1], c["body"]["orderId"]) for c in fake.calls if c["method"] == "POST"]
+    assert writes == [("cancel-tpsl-by-order", first), ("place-tpsl-by-order", first), ("cancel-tpsl-by-order", second), ("place-tpsl-by-order", second)]       # запись ноги меняется целиком: снять и поставить
 
 
-def test_a_stop_is_simply_added_when_the_position_has_none():
+def test_a_stop_is_added_to_the_record_that_only_has_a_take():
     a, fake = make()
     r = a.open_own(XAU_SYM, "long", 360.0, 3, stop=None, takes=[(3700.0, 100)])
+    assert leg_rec(fake, r["entry_order"]) == (None, D("3700"), D(100))
     fake.calls.clear()
     a.own_stop(XAU_SYM, "long", 0.1, 3500.0, entry=r["entry_order"])
-    assert [c["path"].rsplit("/", 1)[1] for c in fake.calls if c["method"] == "POST"] == ["place-tpsl-by-order"]
-    assert tp_view(fake, r["entry_order"]) == [("sl", Decimal("3500"), Decimal(-1)), ("tp", Decimal("3700"), Decimal(100))]
+    assert [c["path"].rsplit("/", 1)[1] for c in fake.calls if c["method"] == "POST"] == ["cancel-tpsl-by-order", "place-tpsl-by-order"]      # на ордер одна запись: стоп входит в неё вместе с тейком
+    assert tp_view(fake, r["entry_order"]) == [("sl", D("3500"), D(100)), ("tp", D("3700"), D(100))]
 
 
 def test_if_the_new_stop_is_refused_the_old_protection_comes_back():
@@ -520,7 +541,7 @@ def test_if_the_new_stop_is_refused_the_old_protection_comes_back():
     fake.p_trade_place_tpsl_by_order = lambda q, b: fake.err(102038, "stop on the wrong side") if b.get("slTriggerPrice") == "3550" else real(q, b)
     with pytest.raises(ExchangeError, match="не переставлены"):
         a.own_stop(XAU_SYM, "long", 0.1, 3550.0, entry=oid)
-    assert tp_view(fake, oid) == [("sl", Decimal("3500"), Decimal(-1)), ("tp", Decimal("3700"), Decimal(100))]
+    assert leg_rec(fake, oid) == (D("3500"), D("3700"), D(100))
 
 
 def test_if_nothing_can_be_restored_the_error_says_the_position_is_unprotected():
@@ -535,9 +556,10 @@ def test_cancel_ids_removes_only_the_named_levels_and_restores_the_rest():
     a, fake = make()
     r = a.open_own(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
     oid = r["entry_order"]
-    assert a.cancel_ids(XAU_SYM, [f"{oid}:tp:3700", "999:sl"]) == 1                                  # чужой / уже исчезнувший id игнорируется
-    assert tp_view(fake, oid) == [("sl", Decimal("3500"), Decimal(-1)), ("tp", Decimal("3800"), Decimal(50))]
-    assert a.cancel_ids(XAU_SYM, [f"{oid}:sl", f"{oid}:tp:3800"]) == 2 and fake.rec == {}
+    first, second = legs(oid)
+    assert a.cancel_ids(XAU_SYM, [f"{first}:tp:3700", "999:sl"]) == 1                                # чужой / уже исчезнувший id игнорируется
+    assert leg_rec(fake, first) == (D("3500"), None, D(50)) and leg_rec(fake, second) == (D("3500"), D("3800"), D(50))
+    assert a.cancel_ids(XAU_SYM, [f"{oid}:sl", f"{second}:tp:3800"]) == 2 and fake.rec == {}          # стоп входа снимается у каждой ноги
     fake.calls.clear()
     assert a.cancel_ids(XAU_SYM, [f"{oid}:sl"]) == 0 and fake.writes() == []                         # уже нет — запросов на снятие нет
 
@@ -550,8 +572,16 @@ def test_set_stop_moves_the_stop_of_every_position_of_the_side_and_clear_stops_k
     assert res["status"] == "sent" and res["removed_old"] == 2 and a.stop_prices(XAU_SYM, "long") == [3550.0]
     assert [t[0] for t in tp_view(fake, r1["entry_order"])] == ["sl", "tp"] and [t[0] for t in tp_view(fake, r2["entry_order"])] == ["sl", "tp"]
     assert a.clear_stops(XAU_SYM, "long") == 2 and a.stop_prices(XAU_SYM, "long") == []
-    assert tp_view(fake, r1["entry_order"]) == [("tp", Decimal("3700"), Decimal(100))]
+    assert tp_view(fake, r1["entry_order"]) == [("tp", D("3700"), D(100))]
     assert a.set_stop(XAU_SYM, "short", 3700.0)["status"] == "skipped"
+
+
+def test_set_stop_reaches_every_leg_of_a_split_entry_and_keeps_each_take():
+    a, fake = make()
+    r = a.open_own(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
+    first, second = legs(r["entry_order"])
+    assert a.set_stop(XAU_SYM, "long", 3550.0)["removed_old"] == 2
+    assert leg_rec(fake, first) == (D("3550"), D("3700"), D(50)) and leg_rec(fake, second) == (D("3550"), D("3800"), D(50)) and a.stop_prices(XAU_SYM, "long") == [3550.0]
 
 
 def test_clear_orders_removes_every_tpsl_of_the_side():
@@ -588,12 +618,14 @@ def test_ids_of_executed_levels_disappear_from_the_live_list():
     a, fake = make()
     r = a.open_own(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
     oid = r["entry_order"]
-    fake.move_price("XAU-USDT", 3700)                                                                # первый тейк
-    assert a.live_order_ids(XAU_SYM) == {f"{oid}:sl", f"{oid}:tp:3800"} and fake.bp[oid]["avail"] == 50
-    res = a.own_stop(XAU_SYM, "long", 0.05, 3650.0, entry=oid)                                      # безубыток на остаток: стоп прежний id, тейк остался
-    assert res["id"] == f"{oid}:sl" and a.live_order_ids(XAU_SYM) == {f"{oid}:sl", f"{oid}:tp:3800"}
+    first, second = legs(oid)
+    fake.move_price("XAU-USDT", 3700)                                                                # первый тейк: нога закрылась целиком, её запись ушла
+    assert a.live_order_ids(XAU_SYM) == {f"{second}:sl", f"{second}:tp:3800"} and list(fake.bp) == [second]
+    assert a.alive(f"{oid}:sl", a.live_order_ids(XAU_SYM)) and not a.alive(f"{first}:tp:3700", a.live_order_ids(XAU_SYM))      # стоп входа жив, пока жива нога со стопом
+    res = a.own_stop(XAU_SYM, "long", 0.05, 3650.0, entry=oid)                                      # безубыток на остаток: прежний id стопа, тейк второй ноги остался
+    assert res["id"] == f"{oid}:sl" and leg_rec(fake, second) == (D("3650"), D("3800"), D(50))
     fake.move_price("XAU-USDT", 3640)                                                                # стоп сработал — у позиции не осталось ничего
-    assert a.live_order_ids(XAU_SYM) == set() and a.positions() == []
+    assert a.live_order_ids(XAU_SYM) == set() and a.positions() == [] and not a.alive(f"{oid}:sl", set())
 
 
 # ---------- long/short-режим (multi-mode) ----------
@@ -649,7 +681,7 @@ def test_limit_entry_waits_in_the_book_then_the_filled_order_is_the_position_and
     assert st["status"] == "filled" and st["filled"] == pytest.approx(0.1) and st["avg"] == 3590.0
     other = a.place_limit_entry(XAU_SYM, "long", 360.0, 3580.0, 3)["order_id"]                          # на тикере уже есть позиция: защита ложится на ЭТОТ вход
     out = a.protect(XAU_SYM, "long", 0.1, 3500.0, [(3700.0, 100)], entry=oid)
-    assert out["status"] == "sent" and tp_view(fake, oid) == [("sl", Decimal("3500"), Decimal(-1)), ("tp", Decimal("3700"), Decimal(100))]
+    assert out["status"] == "sent" and tp_view(fake, oid) == [("sl", D("3500"), D(100)), ("tp", D("3700"), D(100))] and "warn" not in out
     assert a.cancel_order_id(other, XAU_SYM)["status"] == "sent" and fake.rest == {}
     assert a.cancel_order_id(oid, XAU_SYM)["status"] == "skipped"                                          # исполнен — отменять нечего
 
@@ -879,45 +911,89 @@ def tpsl_sizes(fake):
     return [c["body"]["size"] for c in fake.writes(CP + "trade/place-tpsl-by-order")]
 
 
-def test_the_stop_goes_out_with_the_explicit_position_size_and_minus_one_is_never_sent_first():
+def test_every_record_goes_out_with_the_explicit_leg_size_and_minus_one_is_never_sent():
     a, fake = make()
+    fake.accept_whole = True                                                                                            # даже если бы биржа «-1» принимала, бот его не шлёт
     res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
-    assert tpsl_sizes(fake) == ["100", "50", "50"]                                                                      # стоп — весь объём входа, без пробы «-1»
-    assert tp_view(fake, res["entry_order"])[0] == ("sl", Decimal("3500"), Decimal(-1))
+    assert tpsl_sizes(fake) == ["50", "50"]                                                                             # размер записи — размер её ноги
+    first, second = legs(res["entry_order"])
+    a.set_stop(XAU_SYM, "long", 3520.0)
+    a.cancel_ids(XAU_SYM, [f"{first}:tp:3700"])
+    assert "-1" not in tpsl_sizes(fake)
 
 
-def test_a_stop_restored_after_a_partial_close_covers_only_what_is_left():
+def test_a_record_after_a_partial_close_covers_only_what_is_left():
     a, fake = make()
-    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 100)])
     oid = res["entry_order"]
     a.close_amount(XAU_SYM, "long", 0.02, entry=oid)                                                       # закрыто 20 из 100 контрактов
-    assert fake.bp[oid]["avail"] == 80
-    n = a.cancel_ids(XAU_SYM, [f"{oid}:tp:3800"])                                                           # снятие тейка = снять всё и поставить заново остальное
-    assert n == 1
-    view = tp_view(fake, oid)
-    assert view[0] == ("sl", Decimal("3500"), Decimal(-1)) and [v[0] for v in view] == ["sl", "tp"]       # стоп восстановлен на остаток (80), а не на прежние 100
+    assert fake.bp[oid]["avail"] == 80 and leg_rec(fake, oid) == (D("3500"), D("3700"), D(80))          # запись сжата до остатка: биржа не должна держать больше позиции
+    assert a.cancel_ids(XAU_SYM, [f"{oid}:tp:3700"]) == 1
+    assert leg_rec(fake, oid) == (D("3500"), None, D(80))                                                  # оставшийся стоп — на остаток (80), а не на прежние 100
     r = a.own_stop(XAU_SYM, "long", 0.08, 3520.0, entry=oid)
-    assert r["status"] == "sent" and tp_view(fake, oid)[0] == ("sl", Decimal("3520"), Decimal(-1))
+    assert r["status"] == "sent" and leg_rec(fake, oid) == (D("3520"), None, D(80))
 
 
-def test_minus_one_is_the_fallback_when_the_position_size_cannot_be_read():
+def test_close_amount_walks_the_legs_of_a_split_entry_and_shrinks_the_record_of_the_partly_closed_one():
     a, fake = make()
-    fake.accept_whole = True
-    a.open_market(XAU_SYM, "long", 360.0, 3)
-    oid = next(iter(fake.bp))
-    a._whole_size = lambda m, order_id: None
-    a._tpsl_order(a._market(XAU_SYM, closing=True), oid, "stop", None, 3500.0)
-    assert tpsl_sizes(fake) == ["-1"] and fake.rec[oid][0]["size"] == "-1"
+    res = a.open_own(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
+    first, second = legs(res["entry_order"])
+    out = a.close_amount(XAU_SYM, "long", 0.07, entry=res["entry_order"])
+    assert out["status"] == "sent" and out["closed"] == pytest.approx(0.07) and list(fake.bp) == [second] and fake.bp[second]["avail"] == 30
+    assert first not in fake.rec and leg_rec(fake, second) == (D("3500"), D("3800"), D(30))                # закрытая нога ушла вместе с записью, у второй запись по остатку
+    assert a.close_amount(XAU_SYM, "long", 0.03, entry=res["entry_order"])["closed"] == pytest.approx(0.03) and fake.bp == {}
+    assert a.close_amount(XAU_SYM, "long", 0.03, entry=res["entry_order"])["status"] == "skipped"
 
 
-def test_when_the_exchange_takes_neither_size_the_entry_is_rolled_back_and_the_error_names_the_reason():
+def test_if_one_leg_cannot_be_protected_every_leg_of_the_entry_is_closed_and_its_records_removed():
     a, fake = make()
-    a._whole_size = lambda m, order_id: None                                                                 # размер не узнать, а «-1» биржа не принимает
-    orig = a._tpsl_order
-    a._tpsl_order = lambda m, order_id, kind, contracts, price, whole=None: orig(m, order_id, kind, contracts, price)
+    real = fake.p_trade_place_tpsl_by_order
+    fake.p_trade_place_tpsl_by_order = lambda q, b: fake.err(152005, "down") if b.get("tpTriggerPrice") == "3800" else real(q, b)               # первая нога встала, вторая — нет
     with pytest.raises(ExchangeError) as e:
-        a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 100)])
-    assert "стоп/тейки не поставлены" in str(e.value) and "200051" in str(e.value) and not fake.bp and not fake.rec
+        a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
+    assert "стоп/тейки не поставлены" in str(e.value) and "позиции закрыты" in str(e.value) and not fake.bp and not fake.rec
+
+
+def test_a_tail_without_a_take_becomes_its_own_stop_only_leg_when_the_shares_are_below_a_hundred_percent():
+    a, fake = make()
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 60)])
+    first, tail = legs(res["entry_order"])
+    assert leg_rec(fake, first) == (D("3500"), D("3700"), D(60)) and leg_rec(fake, tail) == (D("3500"), None, D(40))
+    assert [(o["kind"], o["id"]) for o in res["orders"]] == [("stop", f"{res['entry_order']}:sl"), ("take", f"{first}:tp:3700")]
+
+
+def test_without_takes_the_entry_is_one_order_with_a_stop_only_record():
+    a, fake = make()
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0)
+    assert "+" not in res["entry_order"] and leg_rec(fake, res["entry_order"]) == (D("3500"), None, D(100)) and len(fake.writes(CP + "trade/place-order")) == 1
+
+
+def test_if_a_later_leg_is_refused_the_opened_legs_stay_protected_and_the_shortfall_is_reported():
+    a, fake = make()
+    real, n = fake.p_trade_place_order, {"i": 0}
+
+    def second_refused(q, b):
+        n["i"] += 1
+        return fake.item_err(152005, "no margin") if n["i"] == 2 else real(q, b)
+    fake.p_trade_place_order = second_refused
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
+    (leg,) = fake.bp
+    assert res["entry_order"] == leg and "исполнено 50 из 100" in res["note"] and leg_rec(fake, leg) == (D("3500"), D("3700"), D(50))
+    assert res["amount"] == pytest.approx(0.05) and [o["kind"] for o in res["orders"]] == ["stop", "take"]
+
+
+def test_a_refused_first_leg_is_a_plain_failure_and_nothing_is_left():
+    a, fake = make()
+    fake.fail_order = (152005, "no margin")
+    with pytest.raises(ExchangeError):
+        a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
+    assert fake.bp == {} and fake.rec == {}
+
+
+def test_alive_counts_a_multi_leg_stop_as_standing_while_any_leg_still_has_one():
+    live = BlofinCopyAdapter.alive
+    assert live("1+2:sl", {"2:sl"}) and live("1+2:sl", {"1:sl", "2:sl"}) and not live("1+2:sl", {"2:tp:3800"}) and not live("1+2:sl", set())
+    assert live("1:tp:3700", {"1:tp:3700"}) and not live("1:tp:3700", {"1:sl"}) and live("5:sl", {"5:sl"}) and not live("5:sl", set())
 
 
 # ---------- матрица возможностей TP/SL (tools/blofin_copy_probe.py --matrix) ----------

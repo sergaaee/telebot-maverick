@@ -430,7 +430,7 @@ class AutoTrader:
         try:                                                             # ордера позиции должны быть видны в списке биржи: иначе исполнение тейков и пропажу стопа отследить нельзя
             live = self.stack_live(ad, ex, symbol, fresh=True)
             ids = [o["id"] for o in ([rec["own"]["stop"]] if stop else []) + rec["own"]["takes"]]
-            blind = any(i is None or str(i) not in live for i in ids)
+            blind = any(i is None or not self.order_alive(ad, i, live) for i in ids)
         except Exception as e:                                           # noqa: BLE001
             log.warning("автоторговля TradFi: ордера после входа %s не прочитаны: %s", symbol, e)
             blind = True
@@ -455,13 +455,19 @@ class AutoTrader:
         return text
 
     @staticmethod
-    def stack_remaining(own, live):
+    def order_alive(ad, order_id, live):
+        """Стоит ли ордер на бирже. Адаптер с составными id (BloFin copy trading: стоп входа из нескольких ног) решает сам через alive(); у остальных — id в списке."""
+        check = getattr(ad, "alive", None)
+        return bool(check(order_id, live)) if callable(check) else str(order_id) in live
+
+    @staticmethod
+    def stack_remaining(own, live, ad=None):
         """Остаток объёма ЭТОЙ позиции: вход минус тейки, которых на бирже уже нет (исполнились). Позиция «вслепую» (ордера не видны) — остаток по тейкам расчёта."""
         if own.get("blind"):
             own["remaining"] = max(0.0, own["amount"] * (1 - min(1.0, own.get("calc_done", 0.0))))
             return own["remaining"]
         for tk in own["takes"]:
-            if not tk["done"] and tk.get("id") is not None and str(tk["id"]) not in live:
+            if not tk["done"] and tk.get("id") is not None and not AutoTrader.order_alive(ad, tk["id"], live):
                 tk["done"] = True
         left = own["amount"] - sum(tk["amount"] for tk in own["takes"] if tk["done"])
         own["remaining"] = left if left > own["amount"] * 1e-6 else 0.0
@@ -493,10 +499,10 @@ class AutoTrader:
         except Exception as e:                                           # noqa: BLE001
             log.warning("автоторговля TradFi: сверка ордеров позиции %s (%s): %s", symbol, ex, e)
             return
-        left = self.stack_remaining(own, live)
+        left = self.stack_remaining(own, live, ad)
         stop = own.get("stop")
         tracked = stop is not None and stop.get("id") is not None
-        if own.get("stopped") or (left > 0 and tracked and str(stop["id"]) not in live):
+        if own.get("stopped") or (left > 0 and tracked and not self.order_alive(ad, stop["id"], live)):
             return self.stack_finish(sub, t, ex, rec, ad, "стоп на бирже сработал (ордер стопа исчез)", coin, say, announce=True, takes_only=True)
         if left <= 0:
             return self.stack_finish(sub, t, ex, rec, ad, "все тейки исполнены", coin, say)
@@ -555,7 +561,7 @@ class AutoTrader:
         ad = self.adapter_for(sub["user_id"], ex)
         own = rec["own"]
         try:
-            self.stack_remaining(own, set() if own.get("blind") else self.stack_live(ad, ex, rec["symbol"], fresh=True))
+            self.stack_remaining(own, set() if own.get("blind") else self.stack_live(ad, ex, rec["symbol"], fresh=True), ad)
         except Exception as e:                                           # noqa: BLE001
             return say(messages.auto_alert(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), f"не удалось перенести стоп в безубыток: не прочитаны ордера биржи ({str(e)[:200]}). Проверьте стоп на бирже!"))
         if own["remaining"] <= 0:
@@ -573,7 +579,7 @@ class AutoTrader:
         sent = False
         if not own.get("closed"):
             try:
-                left = self.stack_remaining(own, set() if own.get("blind") else self.stack_live(ad, ex, symbol, fresh=True))
+                left = self.stack_remaining(own, set() if own.get("blind") else self.stack_live(ad, ex, symbol, fresh=True), ad)
             except Exception as e:                                       # noqa: BLE001
                 return self.close_failed(sub, ex, rec, why, e, coin, say)
             if left > 0:

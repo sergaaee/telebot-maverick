@@ -9,6 +9,9 @@
     python -m tools.blofin_copy_scenarios                   # все сценарии на BTC-USDT (нужно набрать «yes»)
     python -m tools.blofin_copy_scenarios --inst XAU-USDT --only single_long,same_side
 
+Устройство защиты: биржа держит на позицию (ордер входа) ровно одну запись TP/SL, поэтому вход с несколькими тейками делится на несколько рыночных ордеров («ног» — по одному на тейк),
+у каждой ноги своя запись «стоп + её тейк». id такого входа — «id1+id2». Сценарии проверяют именно это: ноги видны как отдельные позиции, у каждой ровно одна запись, размер записи = размеру ноги.
+
 ВНИМАНИЕ: сделки РЕАЛЬНЫЕ (минимальный размер, плечо из --leverage) и их копируют подписчики лидера. По контракту не должно быть ни позиций, ни ордеров — иначе скрипт не начнёт
 (закрытие по стороне задело бы чужие позиции). Пока он работает, не открывайте позиции по этому контракту вручную. Каждый сценарий в конце убирает за собой: снимает TP/SL, закрывает
 позиции и снимает ордера, появившиеся за время прогона; в конце прогона состояние счёта проверяется ещё раз.
@@ -28,14 +31,14 @@ from app.blofin_copy import BlofinCopyAdapter
 from tools.blofin_copy_probe import CP, Probe, rows_of
 
 SCENARIOS = [
-    ("single_long", "Лонг со стопом и двумя тейками", False),
-    ("single_short", "Шорт со стопом и двумя тейками", False),
+    ("single_long", "Лонг со стопом и двумя тейками (вход из двух ордеров-ног)", False),
+    ("single_short", "Шорт со стопом и двумя тейками (вход из двух ордеров-ног)", False),
     ("both_sides", "Лонг и шорт одновременно по одному контракту", True),
-    ("same_side", "Две позиции в одну сторону: у каждой свой стоп и тейки", False),
+    ("same_side", "Два входа в одну сторону: у каждого свои ноги, стоп и тейки", False),
     ("cancel_take", "Снятие одного тейка (остальная защита остаётся)", False),
     ("move_stop", "Перенос стопа (set_stop и own_stop), тейки сохраняются", False),
     ("partial", "Частичное закрытие по доле и по объёму", False),
-    ("protect", "Защита уже открытой позиции без стопа", False),
+    ("protect", "Защита уже открытой позиции: стоп и один тейк на всю позицию", False),
     ("limit", "Лимитный вход далеко от рынка: состояние и отмена", False),
 ]
 
@@ -130,8 +133,22 @@ class Run:
     def orders_raw(self):
         return self.read("ордера", f"{CP}/trade/orders-pending", {"instId": self.inst})[1]
 
-    def pos(self, oid):
-        return next((r for r in self.positions_raw() if str(r.get("orderId")) == str(oid)), None)
+    def pos(self, leg):
+        """Строка одной позиции (ноги) по её ордеру входа."""
+        return next((r for r in self.positions_raw() if str(r.get("orderId")) == str(leg)), None)
+
+    @staticmethod
+    def legs(entry):
+        """Ноги входа: id входа «a+b» -> [a, b]; обычный id — одна нога."""
+        return [x for x in str(entry).split("+") if x]
+
+    def rows_of(self, entry):
+        """Строки ещё открытых позиций-ног входа."""
+        rows = {str(r.get("orderId")): r for r in self.positions_raw()}
+        return [rows[x] for x in self.legs(entry) if x in rows]
+
+    def total(self, entry):
+        return sum((self.contracts_of(r) for r in self.rows_of(entry)), Decimal(0))
 
     @staticmethod
     def contracts_of(row):
@@ -144,20 +161,26 @@ class Run:
             return ps
         return "long" if (dec(row.get("availablePositions"), None) or dec(row.get("positions"), Decimal(0))) > 0 else "short"
 
-    def tpsl(self, oid):
-        """TP/SL позиции как (вид, цена, размер): вид sl / tp; размер None — не прочитался. Запись с обоими триггерами даёт две строки."""
-        out = []
-        for r in self.read("TP/SL позиции", f"{CP}/trade/pending-tpsl-by-order", {"orderId": str(oid)})[1]:
-            if str(r.get("state") or "live") not in ("live", "effective"):
-                continue
-            for kind, k in (("sl", "slTriggerPrice"), ("tp", "tpTriggerPrice")):
-                px = dec(r.get(k))
-                if px and px > 0:
-                    out.append((kind, px, dec(r.get("size"))))
-        return sorted(out, key=lambda v: (v[0], v[1]))
+    def records(self, leg):
+        """Живые записи TP/SL позиции (сырые строки pending-tpsl-by-order)."""
+        return [r for r in self.read("TP/SL позиции", f"{CP}/trade/pending-tpsl-by-order", {"orderId": str(leg)})[1] if str(r.get("state") or "live") in ("live", "effective")]
 
-    def tpsl_raw(self, oid):
-        return self.read("TP/SL позиции", f"{CP}/trade/pending-tpsl-by-order", {"orderId": str(oid)})[1]
+    def tpsl_legs(self, entry):
+        """TP/SL ног входа: {нога: [(вид, цена, размер)]}; запись с обоими триггерами даёт две строки (вид sl / tp)."""
+        out = {}
+        for leg in self.legs(entry):
+            rows = []
+            for r in self.records(leg):
+                for kind, k in (("sl", "slTriggerPrice"), ("tp", "tpTriggerPrice")):
+                    px = dec(r.get(k))
+                    if px and px > 0:
+                        rows.append((kind, px, dec(r.get("size"))))
+            out[leg] = sorted(rows, key=lambda v: (v[0], v[1]))
+        return out
+
+    def tpsl(self, entry):
+        """Плоский список (вид, цена, размер) по всем ногам входа."""
+        return sorted((v for rows in self.tpsl_legs(entry).values() for v in rows), key=lambda v: (v[0], v[1]))
 
     # ---------- уровни и размеры ----------
     def levels(self, side, k=1.0):
@@ -186,20 +209,27 @@ class Run:
         self.check(res.get("status") == "sent" and oid, f"вход {side} выполнен (id позиции {oid or '—'})", res)
         return res, oid
 
-    def check_protection(self, oid, lv, label):
-        """Стоп и тейки позиции на бирже совпадают с lv. -> список (вид, цена, размер)."""
-        view = self.wait(lambda: self.tpsl(oid))
-        shown = [(k, text_num(px), None if sz is None else text_num(sz)) for k, px, sz in view]
+    def check_protection(self, entry, lv, label, legs=None):
+        """Защита входа на бирже совпадает с lv: у каждой ноги ровно одна запись, в ней стоп lv["stop"], тейки ног — lv["takes"], размер записи = размеру ноги. -> плоский список (вид, цена, размер)."""
+        want_legs = legs if legs is not None else max(1, len(lv["takes"]))
+        per = self.wait(lambda: (lambda d: d if d and all(d.values()) else None)(self.tpsl_legs(entry))) or self.tpsl_legs(entry)
+        view = sorted((v for rows in per.values() for v in rows), key=lambda v: (v[0], v[1]))
+        shown = {leg: [(k, text_num(px), None if sz is None else text_num(sz)) for k, px, sz in rows] for leg, rows in per.items()}
+        self.check(len(self.legs(entry)) == want_legs, f"{label}: вход состоит из {want_legs} ордер(ов)-ног", self.legs(entry))
+        self.check(all(len(self.records(leg)) <= 1 for leg in per), f"{label}: у каждой ноги не больше одной записи TP/SL", {leg: len(self.records(leg)) for leg in per})
         stops, takes = [v[1] for v in view if v[0] == "sl"], [v[1] for v in view if v[0] == "tp"]
-        self.check(len(stops) == 1 and self.near(stops[0], lv["stop"]), f"{label}: на бирже один стоп по {text_num(lv['stop'])}", shown)
-        self.check(self.same_prices(takes, lv["takes"]), f"{label}: на бирже тейки по {', '.join(text_num(t) for t in lv['takes'])}", shown)
+        self.check(len(stops) == len(per) and all(self.near(x, lv["stop"]) for x in stops), f"{label}: у каждой ноги стоп по {text_num(lv['stop'])}", shown)
+        self.check(self.same_prices(takes, lv["takes"]), f"{label}: тейки ног по {', '.join(text_num(t) for t in lv['takes'])}", shown)
+        rows = {str(r.get("orderId")): r for r in self.rows_of(entry)}
+        sized = all(sz is not None and leg in rows and sz == self.contracts_of(rows[leg]) for leg, v in per.items() for k, _, sz in v)
+        self.check(sized, f"{label}: размер записи каждой ноги равен размеру её позиции", shown)
         return view
 
-    def closed(self, oid, label):
-        gone = self.wait(lambda: self.pos(oid) is None)
-        self.check(gone, f"{label}: позиции больше нет на бирже", self.pos(oid))
-        left = self.wait(lambda: not self.tpsl(oid))
-        self.check(left, f"{label}: записей TP/SL у закрытой позиции не осталось", self.tpsl(oid))
+    def closed(self, entry, label):
+        gone = self.wait(lambda: not self.rows_of(entry))
+        self.check(gone, f"{label}: позиций входа больше нет на бирже", [self.contracts_of(r) for r in self.rows_of(entry)])
+        left = self.wait(lambda: not self.tpsl(entry))
+        self.check(left, f"{label}: записей TP/SL у закрытых позиций не осталось", self.tpsl(entry))
 
     # ---------- подготовка ----------
     def prepare(self, confirm):
@@ -332,33 +362,28 @@ class Run:
     def single(self, side):
         lv = self.levels(side)
         res, oid = self.open("market", side, lv)
-        row = self.wait(lambda: self.pos(oid))
-        self.check(row is not None, "позиция видна в positions-by-order", row)
-        if row is None:
+        rows = self.wait(lambda: (lambda r: r if len(r) == len(self.legs(oid)) else None)(self.rows_of(oid))) or self.rows_of(oid)
+        self.check(len(self.legs(oid)) == 2 and len(rows) == 2, "две ноги входа видны на бирже как две отдельные позиции", [str(r.get("orderId")) for r in rows])
+        if not rows:
             return
-        self.show("строка позиции (сырая)", row)
-        self.check(self.side_of(row) == side, f"сторона позиции {side}", self.side_of(row))
+        self.show("строки позиций (сырые)", rows)
+        self.check(all(self.side_of(r) == side for r in rows), f"сторона обеих ног {side}", [self.side_of(r) for r in rows])
         want = Decimal(str(res["amount"])) / self.cv
-        self.check(abs(self.contracts_of(row) - want) <= self.lot / 2, f"размер позиции {text_num(want)} контр.", text_num(self.contracts_of(row)))
-        view = self.check_protection(oid, lv, "защита")
-        self.show("записи TP/SL (сырые)", self.tpsl_raw(oid))
-        sizes = [v[2] for v in view if v[0] == "tp"]
-        if all(s is not None and s > 0 for s in sizes):
-            self.check(sum(sizes) == self.contracts_of(row), "тейки вместе закрывают всю позицию", [text_num(s) for s in sizes])
-        stop_sizes = [v[2] for v in view if v[0] == "sl"]
-        self.check(stop_sizes and all(sz is not None and (sz < 0 or sz == self.contracts_of(row)) for sz in stop_sizes), "стоп записан на всю позицию (размер = объёму позиции)",
-                   [text_num(sz) if sz is not None else None for sz in stop_sizes])
-        self.check(self.ad.stop_prices(self.sym, side) and self.near(self.ad.stop_prices(self.sym, side)[0], lv["stop"]), "адаптер видит стоп (stop_prices)", self.ad.stop_prices(self.sym, side))
-        ids = {str(o["id"]) for o in res["orders"]}
-        self.check(ids and ids <= self.ad.live_order_ids(self.sym), "id стопа и тейков из ответа входа есть среди live_order_ids", [sorted(ids), sorted(self.ad.live_order_ids(self.sym))])
+        self.check(abs(self.total(oid) - want) <= self.lot / 2, f"ноги вместе {text_num(want)} контр.", text_num(self.total(oid)))
+        self.check_protection(oid, lv, "защита")
+        self.show("записи TP/SL (сырые)", [self.records(leg) for leg in self.legs(oid)])
+        self.check(self.ad.stop_prices(self.sym, side) and all(self.near(x, lv["stop"]) for x in self.ad.stop_prices(self.sym, side)), "адаптер видит стоп (stop_prices)", self.ad.stop_prices(self.sym, side))
+        live = self.ad.live_order_ids(self.sym)
+        ids = [str(o["id"]) for o in res["orders"]]
+        self.check(ids and all(self.ad.alive(i, live) for i in ids), "id стопа и тейков из ответа входа живы (alive) среди live_order_ids", [ids, sorted(live)])
         mine = [p for p in self.ad.positions() if p["symbol"] == self.sym and p["side"] == side]
-        self.check(len(mine) == 1 and abs(mine[0]["size"] - res["amount"]) < float(self.lot * self.cv), "positions() адаптера показывает позицию", mine)
-        st = self.ad.order_state(oid, self.sym)
-        self.check(st.get("status") == "filled", "order_state(вход) = filled", st)
+        self.check(len(mine) == 1 and abs(mine[0]["size"] - res["amount"]) < float(self.lot * self.cv), "positions() адаптера показывает одну позицию на обе ноги", mine)
+        st = self.ad.order_state(self.legs(oid)[0], self.sym)
+        self.check(st.get("status") == "filled", "order_state(первая нога) = filled", st)
         fills = self.ad.fills(10)
         self.observe(f"fills(): {len(fills)} записей, последняя: {compact(fills[0]) if fills else '—'}")
         res2 = self.ad.close_market(self.sym, side)
-        self.check(res2.get("status") == "sent", "close_market закрыл позицию", res2)
+        self.check(res2.get("status") == "sent" and set(str(res2.get("order")).split(",")) == set(self.legs(oid)), "close_market закрыл обе ноги", res2)
         self.closed(oid, "после закрытия")
         self.check(not [p for p in self.ad.positions() if p["symbol"] == self.sym], "positions() адаптера пуст по контракту", self.ad.positions())
         self.check(not self.ad.live_order_ids(self.sym), "live_order_ids пуст", self.ad.live_order_ids(self.sym))
@@ -373,19 +398,20 @@ class Run:
         lo, sh = self.levels("long"), self.levels("short")
         res_l, id_l = self.open("market", "long", lo)
         res_s, id_s = self.open("own", "short", sh)
-        self.check(id_l and id_s and id_l != id_s, "у лонга и шорта разные id", [id_l, id_s])
+        self.check(id_l and id_s and not set(self.legs(id_l)) & set(self.legs(id_s)), "у лонга и шорта разные ордера входа", [id_l, id_s])
         rows = {str(r.get("orderId")): r for r in self.positions_raw()}
-        self.check(id_l in rows and id_s in rows, "обе позиции видны на бирже", list(rows))
-        if id_l in rows and id_s in rows:
-            self.check(self.side_of(rows[id_l]) == "long" and self.side_of(rows[id_s]) == "short", "стороны позиций: лонг и шорт")
+        every = self.legs(id_l) + self.legs(id_s)
+        self.check(all(x in rows for x in every), "все ноги лонга и шорта видны на бирже", list(rows))
+        if all(x in rows for x in every):
+            self.check(all(self.side_of(rows[x]) == "long" for x in self.legs(id_l)) and all(self.side_of(rows[x]) == "short" for x in self.legs(id_s)), "стороны позиций: лонг и шорт")
         self.check_protection(id_l, lo, "лонг")
         self.check_protection(id_s, sh, "шорт")
         self.check(self.near((self.ad.stop_prices(self.sym, "long") or [None])[0], lo["stop"]) and self.near((self.ad.stop_prices(self.sym, "short") or [None])[0], sh["stop"]),
                    "stop_prices по сторонам: у лонга свой стоп, у шорта свой", [self.ad.stop_prices(self.sym, "long"), self.ad.stop_prices(self.sym, "short")])
         res = self.ad.close_market(self.sym, "long")
-        self.check(res.get("status") == "sent" and res.get("order") == id_l, "close_market(long) закрыл только лонг", res)
+        self.check(res.get("status") == "sent" and set(str(res.get("order")).split(",")) == set(self.legs(id_l)), "close_market(long) закрыл только ноги лонга", res)
         self.closed(id_l, "лонг")
-        self.check(self.pos(id_s) is not None, "шорт остался открытым")
+        self.check(len(self.rows_of(id_s)) == len(self.legs(id_s)), "шорт остался открытым целиком")
         self.check_protection(id_s, sh, "шорт после закрытия лонга: его стоп и тейки целы")
         res = self.ad.close_market(self.sym, "short")
         self.check(res.get("status") == "sent", "close_market(short) закрыл шорт", res)
@@ -395,41 +421,43 @@ class Run:
         a, b = self.levels("long"), self.levels("long", 0.8)
         res1, id1 = self.open("own", "long", a)
         res2, id2 = self.open("own", "long", b)
-        self.check(id1 and id2 and id1 != id2, "две позиции в одну сторону с разными id", [id1, id2])
-        if not (id1 and id2 and id1 != id2):
+        self.check(id1 and id2 and not set(self.legs(id1)) & set(self.legs(id2)), "два входа в одну сторону с разными ордерами-ногами", [id1, id2])
+        if not (id1 and id2):
             return
-        rows = {str(r.get("orderId")): r for r in self.positions_raw()}
-        self.check(id1 in rows and id2 in rows, "обе позиции видны на бирже по отдельности", list(rows))
-        self.check_protection(id1, a, "первая")
-        self.check_protection(id2, b, "вторая")
+        rows = {str(r.get("orderId")) for r in self.positions_raw()}
+        self.check(set(self.legs(id1)) | set(self.legs(id2)) <= rows, "все ноги обоих входов видны на бирже по отдельности", sorted(rows))
+        self.check_protection(id1, a, "первый вход")
+        self.check_protection(id2, b, "второй вход")
         stops = self.ad.stop_prices(self.sym, "long")
-        self.check(self.same_prices(stops, [a["stop"], b["stop"]]), "stop_prices показывает оба стопа", stops)
+        self.check(sorted({text_num(x) for x in stops}) == sorted({text_num(a["stop"]), text_num(b["stop"])}) or self.same_prices(set(stops), {a["stop"], b["stop"]}), "stop_prices показывает оба стопа", stops)
         merged = [p for p in self.ad.positions() if p["symbol"] == self.sym and p["side"] == "long"]
-        self.check(len(merged) == 1 and abs(merged[0]["size"] - (res1["amount"] + res2["amount"])) < float(self.lot * self.cv), "positions() объединяет две позиции стороны (размер = сумма)", merged)
+        self.check(len(merged) == 1 and abs(merged[0]["size"] - (res1["amount"] + res2["amount"])) < float(self.lot * self.cv), "positions() объединяет позиции стороны (размер = сумма)", merged)
         new_stop = self.levels("long", 0.5)["stop"]
         r = self.ad.own_stop(self.sym, "long", res1["amount"], float(new_stop), entry=id1)
-        self.check(r.get("status") == "sent", "own_stop(entry=первая) переставил стоп первой", r)
-        self.check_protection(id1, {"stop": new_stop, "takes": a["takes"]}, "первая после переноса стопа (тейки на месте)")
-        self.check_protection(id2, b, "вторая не тронута")
+        self.check(r.get("status") == "sent" and r.get("id") == f"{id1}:sl", "own_stop(entry=первый) переставил стоп первого входа, id стопа прежний", r)
+        self.check_protection(id1, {"stop": new_stop, "takes": a["takes"]}, "первый вход после переноса стопа (тейки на месте)")
+        self.check_protection(id2, b, "второй вход не тронут")
         part = float(self.lot * self.cv)                                                   # один лот
-        before1, before2 = self.contracts_of(self.pos(id1)), self.contracts_of(self.pos(id2))
+        before1, before2 = self.total(id1), self.total(id2)
         r = self.ad.close_amount(self.sym, "long", part, entry=id1)
-        self.check(r.get("status") == "sent" and r.get("order") == id1, "close_amount(entry=первая) закрыл часть первой", r)
-        after1 = self.wait(lambda: (lambda row: row if row is not None and self.contracts_of(row) < before1 else None)(self.pos(id1)))
-        self.check(after1 is not None and before1 - self.contracts_of(after1) == self.lot, f"у первой стало на лот меньше ({text_num(before1)} -> {text_num(self.contracts_of(after1)) if after1 else '—'})")
-        self.check(self.contracts_of(self.pos(id2)) == before2, "вторая позиция не изменилась")
-        view = self.tpsl(id1)
-        self.check([v for v in view if v[0] == "sl"], "у частично закрытой первой стоп остался", [(k, text_num(p), s) for k, p, s in view])
-        self.observe(f"TP/SL первой после частичного закрытия: {[(k, text_num(p), text_num(s) if s is not None else None) for k, p, s in view]}")
-        rest = float(self.contracts_of(self.pos(id1)) * self.cv)
+        self.check(r.get("status") == "sent", "close_amount(entry=первый) закрыл лот первого входа", r)
+        after1 = self.wait(lambda: (lambda t: t if t < before1 else None)(self.total(id1)))
+        self.check(after1 is not None and before1 - after1 == self.lot, f"у первого входа стало на лот меньше ({text_num(before1)} -> {text_num(self.total(id1))})")
+        self.check(self.total(id2) == before2, "второй вход не изменился")
+        view = self.tpsl_legs(id1)
+        left_rows = {str(r.get("orderId")): r for r in self.rows_of(id1)}
+        self.check(left_rows and all(rows_ and any(v[0] == "sl" for v in rows_) for leg, rows_ in view.items() if leg in left_rows), "у оставшихся ног первого входа стоп остался", {k: [(x, text_num(p), s) for x, p, s in v] for k, v in view.items()})
+        self.check(all(sz is None or sz == self.contracts_of(left_rows[leg]) for leg, v in view.items() if leg in left_rows for _, _, sz in v), "записи оставшихся ног пересозданы на остаток (размер записи = размеру позиции)",
+                   {k: [(x, text_num(p), text_num(s) if s is not None else None) for x, p, s in v] for k, v in view.items()})
+        rest = float(self.total(id1) * self.cv)
         r = self.ad.close_amount(self.sym, "long", rest, entry=id1)
-        self.check(r.get("status") == "sent", "close_amount закрыл остаток первой", r)
-        self.closed(id1, "первая")
-        self.check(self.pos(id2) is not None, "вторая осталась открытой")
-        self.check_protection(id2, b, "вторая после закрытия первой: стоп и тейки целы")
+        self.check(r.get("status") == "sent", "close_amount закрыл остаток первого входа", r)
+        self.closed(id1, "первый вход")
+        self.check(len(self.rows_of(id2)) == len(self.legs(id2)), "второй вход остался открытым целиком")
+        self.check_protection(id2, b, "второй вход после закрытия первого: стоп и тейки целы")
         r = self.ad.close_market(self.sym, "long")
-        self.check(r.get("status") == "sent", "close_market закрыл вторую", r)
-        self.closed(id2, "вторая")
+        self.check(r.get("status") == "sent", "close_market закрыл второй вход", r)
+        self.closed(id2, "второй вход")
 
     def sc_cancel_take(self):
         lv = self.levels("long")
@@ -440,10 +468,10 @@ class Run:
             return
         n = self.ad.cancel_ids(self.sym, [take["id"]])
         self.check(n == 1, "cancel_ids снял ровно один тейк", n)
-        self.check_protection(oid, {"stop": lv["stop"], "takes": [lv["takes"][1]]}, "остались стоп и второй тейк")
+        self.check_protection(oid, {"stop": lv["stop"], "takes": [lv["takes"][1]]}, "остались стопы и второй тейк", legs=2)
         self.check(take["id"] not in self.ad.live_order_ids(self.sym), "снятого тейка нет среди live_order_ids")
         r = self.ad.close_market(self.sym, "long")
-        self.check(r.get("status") == "sent", "close_market закрыл позицию", r)
+        self.check(r.get("status") == "sent", "close_market закрыл позиции", r)
         self.closed(oid, "после закрытия")
 
     def sc_move_stop(self):
@@ -455,24 +483,25 @@ class Run:
         self.check_protection(oid, {"stop": s1, "takes": lv["takes"]}, "после set_stop (тейки на месте)")
         s2 = self.levels("long", 0.4)["stop"]
         r = self.ad.own_stop(self.sym, "long", res["amount"], float(s2), entry=oid)
-        self.check(r.get("status") == "sent", "own_stop переставил стоп позиции", r)
+        self.check(r.get("status") == "sent" and r.get("id") == f"{oid}:sl", "own_stop переставил стоп входа, id стопа прежний", r)
         self.check_protection(oid, {"stop": s2, "takes": lv["takes"]}, "после own_stop (тейки на месте)")
         r = self.ad.close_market(self.sym, "long")
-        self.check(r.get("status") == "sent", "close_market закрыл позицию", r)
+        self.check(r.get("status") == "sent", "close_market закрыл позиции", r)
         self.closed(oid, "после закрытия")
 
     def sc_partial(self):
         lv = self.levels("long")
         res, oid = self.open("market", "long", lv)
-        before = self.contracts_of(self.pos(oid))
+        before = self.total(oid)
         r = self.ad.close_market(self.sym, "long", share=0.5)
-        self.check(r.get("status") == "sent", "close_market(share=0.5) закрыл половину", r)
-        row = self.wait(lambda: (lambda x: x if x is not None and self.contracts_of(x) < before else None)(self.pos(oid)))
-        left = self.contracts_of(row) if row else None
-        self.check(left is not None and left < before and left > 0, f"осталась часть позиции ({text_num(before)} -> {text_num(left) if left is not None else '—'} контр.)")
-        view = self.tpsl(oid)
-        self.check([v for v in view if v[0] == "sl"], "после частичного закрытия стоп остался", [(k, text_num(p), s) for k, p, s in view])
-        self.observe(f"TP/SL после закрытия половины: {[(k, text_num(p), text_num(s) if s is not None else None) for k, p, s in view]}")
+        self.check(r.get("status") == "sent", "close_market(share=0.5) закрыл половину каждой ноги", r)
+        left = self.wait(lambda: (lambda t: t if 0 < t < before else None)(self.total(oid)))
+        self.check(left is not None, f"осталась часть позиции ({text_num(before)} -> {text_num(self.total(oid))} контр.)")
+        view = self.tpsl_legs(oid)
+        rows = {str(x.get("orderId")): x for x in self.rows_of(oid)}
+        self.check(rows and all(any(v[0] == "sl" for v in vs) for leg, vs in view.items() if leg in rows), "после частичного закрытия стоп у оставшихся ног остался", {k: [(x, text_num(p), s) for x, p, s in v] for k, v in view.items()})
+        self.check(all(sz is None or sz == self.contracts_of(rows[leg]) for leg, vs in view.items() if leg in rows for _, _, sz in vs), "записи пересозданы на остаток (размер записи = размеру позиции)",
+                   {k: [(x, text_num(p), text_num(s) if s is not None else None) for x, p, s in v] for k, v in view.items()})
         r = self.ad.close_market(self.sym, "long")
         self.check(r.get("status") == "sent", "close_market закрыл остаток", r)
         self.closed(oid, "после закрытия")
@@ -480,13 +509,13 @@ class Run:
     def sc_protect(self):
         lv = self.levels("long")
         res, oid = self.open("market", "long", lv, protected=False)
-        self.check(not self.tpsl(oid), "позиция открыта без TP/SL")
+        self.check(not self.tpsl(oid) and "+" not in oid, "позиция открыта одним ордером и без TP/SL")
         r = self.ad.protect(self.sym, "long", res["amount"], stop=float(lv["stop"]), takes=self.takes_arg(lv), entry=oid)
-        self.check(r.get("status") == "sent", "protect(entry=…) поставил стоп и тейки", r)
-        self.check_protection(oid, lv, "защита поставлена")
+        self.check(r.get("status") == "sent" and r.get("warn"), "protect(entry=…) поставил стоп и один тейк и предупредил, что остальные тейки не ставились", r)
+        self.check_protection(oid, {"stop": lv["stop"], "takes": [lv["takes"][1]]}, "защита поставлена: стоп и последний тейк на всю позицию", legs=1)
         r = self.ad.protect(self.sym, "long", res["amount"], stop=float(lv["stop"]), takes=self.takes_arg(lv))
         self.check(r.get("status") == "skipped", "повторный protect без entry пропускается: позиция уже защищена", r)
-        self.check_protection(oid, lv, "защита не задвоилась")
+        self.check_protection(oid, {"stop": lv["stop"], "takes": [lv["takes"][1]]}, "защита не задвоилась", legs=1)
         r = self.ad.close_market(self.sym, "long")
         self.check(r.get("status") == "sent", "close_market закрыл позицию", r)
         self.closed(oid, "после закрытия")
