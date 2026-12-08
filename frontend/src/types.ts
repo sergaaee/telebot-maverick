@@ -21,6 +21,8 @@ export interface TradfiExit {
   take3: string;
   stop: string;
   breakeven: boolean;
+  /** в безубыток после движения цены в пользу на столько %; пусто — выключено (только бэктест) */
+  breakevenMove: string;
   shares: Record<'1' | '2' | '3', string[]>;
 }
 export interface TradfiTrendSide { direction: 'above' | 'below'; periods: number[]; frames: string[] }

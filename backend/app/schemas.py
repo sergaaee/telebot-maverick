@@ -30,6 +30,7 @@ class TradfiExit(BaseModel):
     take3: Num = "3"
     stop: Num = "1"
     breakeven: bool = False
+    breakevenMove: Num = Field("", description="в безубыток после движения цены в пользу позиции на столько %, не дожидаясь тейка; пусто или 0 — выключено. Расширение Maverick, только бэктест")
     shares: dict[str, list[Num]] = Field(default_factory=lambda: {"1": ["100"], "2": ["50", "50"], "3": ["40", "30", "30"]}, max_length=3)
 
 

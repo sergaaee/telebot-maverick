@@ -20,6 +20,7 @@ from ..schemas import BacktestParams
 from ..timing import timings
 from ..service import ParamError, effective_params
 from . import autotrade, chart, messages, signals, tickers
+from . import engine as E
 from .schema import instrument_of
 from .service import SOURCE_LABELS, fee_percent, saved_settings
 from .telegram import TelegramError
@@ -155,7 +156,10 @@ class TradfiNotifier:
         source = (tf.get("source") if isinstance(tf, dict) else None) or self.store.default_source(instrument)
         if source not in info["sources"]:
             raise ParamError(f"нет данных стакана «{SOURCE_LABELS.get(source, source)}»: доступны {', '.join(info['sources'])}")
-        return instrument, source, saved_settings(eff, source), fee_percent(eff["fee"])
+        saved = saved_settings(eff, source)
+        if any(E.parse_value((e or {}).get("breakevenMove")) not in (None, 0) for e in (saved["trade"].get("exits") or {}).values()):
+            raise ParamError("«В безубыток после движения» пока работает только в бэктесте: сигналы в Telegram и автоторговля стоп по движению цены не переносят (только после 1-го тейка) — уберите это поле в выходах лонга и шорта")
+        return instrument, source, saved, fee_percent(eff["fee"])
 
     def process(self, sub, chat):
         st = sub["state"]
