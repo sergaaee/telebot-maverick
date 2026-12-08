@@ -726,3 +726,39 @@ def test_an_order_without_an_id_is_found_among_positions_when_the_history_does_n
     fake.open_position = open_without_history
     res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0)
     assert res["entry_order"] == next(iter(fake.bp)) and len(fake.bp) == 1 and tp_view(fake, res["entry_order"])
+
+
+def test_the_new_position_is_found_by_the_difference_even_when_the_exchange_clock_and_history_say_nothing():
+    a, fake = make()
+    first = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0)                              # уже есть позиция той же стороны и того же размера
+    fake.no_order_id = "empty"
+    orig = fake.open_position
+
+    def open_with_odd_time(oid, b, price):                                                    # время у позиции «не то», история пуста: по размеру и времени новую не отличить
+        orig(oid, b, price)
+        fake.hist.clear()
+        fake.bp[oid]["t"] = "1000"
+    fake.open_position = open_with_odd_time
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0)
+    assert len(fake.bp) == 2 and res["entry_order"] != first["entry_order"] and res["entry_order"] in fake.bp
+    assert tp_view(fake, res["entry_order"]) and tp_view(fake, first["entry_order"])             # у каждой позиции своя защита, старая не тронута
+    assert len(fake.writes(CP + "trade/place-order")) == 2
+
+
+def test_two_new_positions_at_once_are_not_guessed():
+    a, fake = make()
+    fake.no_order_id = "empty"
+    orig = fake.open_position
+    state = {"n": 0}
+
+    def open_two(oid, b, price):                                                              # одновременно появилась ещё одна позиция той же стороны и размера (не наша)
+        orig(oid, b, price)
+        orig(fake.new_id(), b, price)
+        fake.hist.clear()
+        for p in fake.bp.values():
+            p["t"] = "1000"
+        state["n"] += 1
+    fake.open_position = open_two
+    with pytest.raises(ExchangeError) as e:
+        a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0)
+    assert "без стопа" in str(e.value) and state["n"] == 1 and len(fake.writes(CP + "trade/place-order")) == 1
