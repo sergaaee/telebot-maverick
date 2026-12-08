@@ -332,7 +332,7 @@ def normalize_tps(tps):
     return [(p, s / 100) for p, s in levels]
 
 
-def _scan(candles, i, d, entry, tps, sl, slip, be, hold=None, liq=None, until=None, no_tp_first=False, mstop=None, dsx=None):
+def _scan(candles, i, d, entry, tps, sl, slip, be, hold=None, liq=None, until=None, no_tp_first=False, mstop=None, dsx=None, be_move=None, info=None):
     """Ход позиции, открытой на open свечи i. tps: [(цена, доля)]. Возвращает события [(idx, цена, доля, метка)],
     метки: TP1..TP3, SL, BE (стоп в безубытке), LIQ (ликвидация), WKND (закрытие по расписанию — конец торговой недели), DS (закрытие по значению DS нового отчёта),
     OPEN (данные кончились).
@@ -356,8 +356,13 @@ def _scan(candles, i, d, entry, tps, sl, slip, be, hold=None, liq=None, until=No
     (по open этой свечи, с проскальзыванием; метка SL), иначе позиция остаётся и ждёт следующего отчёта. Стоп в безубытке после TP1 это не касается; hold при этом не нужен.
 
     dsx=(множество индексов свечей с новым отчётом, exit(ts_мс) -> bool) (необязательно) — закрытие по DS: на свече, где пришёл новый отчёт (не на свече входа), если его DS за
-    порогом выхода (лонг: DS не выше порога, шорт: DS не ниже порога), остаток закрывается по open этой свечи (с проскальзыванием; метка DS). Порог выхода не зависит от порога входа."""
+    порогом выхода (лонг: DS не выше порога, шорт: DS не ниже порога), остаток закрывается по open этой свечи (с проскальзыванием; метка DS). Порог выхода не зависит от порога входа.
+
+    be_move (в % от цены входа) (необязательно) — стоп переносится в цену входа, как только цена ушла в пользу позиции на be_move %, не дожидаясь тейка (работает и с одним тейком, и вместе с be).
+    Правила те же, что у переноса после TP1: если в свече, где цена дошла до уровня, она также коснулась входа, считаем, что возврат был после — остаток закрыт в безубытке (метка BE).
+    В свече исполнения лимитного входа (no_tp_first) уровень не засчитывается (порядок внутри минуты неизвестен). info — словарь, в который пишется индекс свечи переноса (be_k)."""
     stop, stop_label = sl, "SL"
+    trig = entry * (1 + d * be_move / 100) if be_move else None
     remaining, k_tp, events = 1.0, 0, []
     for k in range(i, len(candles)):
         _, o, h, l, _ = candles[k]
@@ -394,11 +399,27 @@ def _scan(candles, i, d, entry, tps, sl, slip, be, hold=None, liq=None, until=No
                 stop, stop_label, be_now = entry, "BE", True
         if remaining <= 1e-12:
             return events
+        if trig is not None and stop_label == "SL" and not (no_tp_first and k == i) and ((h >= trig) if d == 1 else (l <= trig)):
+            stop, stop_label, be_now = entry, "BE", True                      # цена ушла в пользу на be_move %: стоп в безубыток
+            if info is not None:
+                info["be_k"] = k
         if be_now and ((l <= stop) if d == 1 else (h >= stop)):
             events.append((k, stop * (1 - slip) if d == 1 else stop * (1 + slip), remaining, "BE"))
             return events
     events.append((len(candles) - 1, candles[-1][4], remaining, "OPEN"))
     return events
+
+
+def _be_ts(candles, trade, tp1_k, last_k):
+    """Время переноса стопа в безубыток: после первого тейка (если включено) или когда цена ушла в пользу на be_after_move_pct % (свеча _be_k) — что раньше; None — стоп не переносился.
+    Перенос после выхода из позиции (разворот раньше уровня) не считается."""
+    ks = []
+    if tp1_k is not None and trade["be"]:
+        ks.append(tp1_k)
+    mk = trade.get("_be_k")
+    if mk is not None and mk <= last_k:
+        ks.append(mk)
+    return candles[min(ks)][0] if ks else None
 
 
 def _finalize(trade, events, candles, fee, size, notional=None):
@@ -415,7 +436,7 @@ def _finalize(trade, events, candles, fee, size, notional=None):
         exit=last[1], exit_avg=sum(s * p for _, p, s, _ in events) / total, exit_ts=candles[last[0]][0],
         reason="TP" if label.startswith("TP") else label,
         tp_hits=sum(e[3].startswith("TP") for e in events),
-        be_ts=candles[tp1[0]][0] if (tp1 and trade["be"]) else None,
+        be_ts=_be_ts(candles, trade, tp1[0] if tp1 else None, last[0]),
         fills=[{"ts": candles[idx][0], "price": p, "share": s, "label": lab} for idx, p, s, lab in events],
         _events=events, _j=last[0],
         pnl_pct=pnl * 100, pnl_usd=pnl * (notional if notional else entry * size),
@@ -457,8 +478,9 @@ class AvgPosition:
     с обычной одиночной сделкой, а после добора остаток делится между оставшимися тейками в прежних пропорциях.
     Порядок внутри свечи и правила исполнения — те же, что в _scan (стоп → тейки → возврат в безубыток в той же свече, гэпы по open, hold)."""
 
-    def __init__(self, candles, d, i0, price0, w0, levels, sl_pct, slip, be, hold=None, lev0=1.0, mmr=None, until=None, mstop=None, dsx=None):
+    def __init__(self, candles, d, i0, price0, w0, levels, sl_pct, slip, be, hold=None, lev0=1.0, mmr=None, until=None, mstop=None, dsx=None, be_move=None):
         self.c, self.d, self.n = candles, d, len(candles)
+        self.be_move, self.be_k = be_move, None   # перенос стопа в безубыток после движения цены в пользу на be_move % от средней цены входа (см. _scan) и свеча, где это случилось
         self.mstop, self.k0 = mstop, i0  # «стоп-лосс по маркету» (см. _scan) и свеча входа
         self.dsx = dsx                   # закрытие по DS нового отчёта (см. _scan)
         self.until = until               # закрыть остаток на первой свече не раньше этого момента (конец торговой недели)
@@ -549,6 +571,10 @@ class AvgPosition:
             if self.q <= 1e-12 * self.q0:
                 self.done = True
                 break
+            if self.be_move and self.label == "SL" and k != self.no_tp_k:
+                trig = self.A * (1 + d * self.be_move / 100)
+                if (h >= trig) if d == 1 else (l <= trig):
+                    self.label, be_now, self.be_k = "BE", True, k
             if be_now and ((l <= self.A) if d == 1 else (h >= self.A)):
                 self._close(k, self.A * (1 - slip) if d == 1 else self.A * (1 + slip), self.q, "BE")
                 self.done = True
@@ -560,6 +586,11 @@ class AvgPosition:
         """Закрыть весь остаток по цене (разворот): price уже со сдвигом на проскальзывание."""
         self._close(k, price, self.q, label)
         self.done = True
+
+    def _be_ts(self, tp1, trade):
+        """Время переноса стопа в безубыток: после первого тейка (если включено) или по движению цены в пользу (be_move) — что раньше."""
+        ks = ([tp1[0]] if (tp1 and trade["be"]) else []) + ([self.be_k] if self.be_k is not None else [])
+        return self.c[min(ks)][0] if ks else None
 
     def finalize(self, trade, fee, size, notional=None):
         """Записывает итог в словарь сделки; если данные кончились раньше, остаток закрывается по close последней свечи (метка OPEN)."""
@@ -578,7 +609,7 @@ class AvgPosition:
             exit=last[1], exit_avg=sum(f[1] * f[2] for f in self.fills) / qty_sum, exit_ts=self.c[last[0]][0],
             reason="TP" if label.startswith("TP") else label,
             tp_hits=sum(f[4].startswith("TP") for f in self.fills),
-            be_ts=self.c[tp1[0]][0] if (tp1 and trade["be"]) else None,
+            be_ts=self._be_ts(tp1, trade),
             fills=[{"ts": self.c[k][0], "price": px, "share": qty * a / self.W, "label": lab} for k, px, qty, a, lab in self.fills],
             adds=[{"ts": self.c[k][0], "price": px, "weight": w, "signal_ts": None} for k, px, w in self.adds],
             adds_n=len(self.adds) - 1, w_total=self.W, avg=True,
@@ -588,7 +619,7 @@ class AvgPosition:
 
 
 def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0, cooldown_h=0.0, be_after_tp1=False, notional=None,
-               pyramid=None, signal_gap_h=0.0, hold=None, skipped=None, leverage=1.0, add_leverage=None, mmr=None, week=None, resume=None, entry_limit=None, mstop=None, dsx=None):
+               pyramid=None, signal_gap_h=0.0, hold=None, skipped=None, leverage=1.0, add_leverage=None, mmr=None, week=None, resume=None, entry_limit=None, mstop=None, dsx=None, be_move=None):
     """Прогоняет готовые события входа [(ts_мс, +1 лонг / -1 шорт)] по свечам. levels — результат normalize_tps. notional (USD) задаёт размер
     позиции в долларах вместо size (в единицах актива).
 
@@ -616,6 +647,7 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
         Доборы пирамидинга идут по рынку, если не задано "adds": True: тогда добор тоже входит лимиткой с теми же X, направлением и сроком — от цены open свечи сигнала добора. Пока лимитка добора
         стоит, повторные сигналы той же стороны пропускаются, обратный сигнал отменяет её; если позиция закрылась до исполнения, добор отменяется; исполненный добор — отдельная нога
         (или добор в усреднённую позицию) с входом по цене лимитки в свече исполнения (тейки в ней не засчитываются);
+      be_move — перенос стопа в цену входа, когда цена ушла в пользу позиции на be_move % (не только после тейка; см. _scan); у усреднённой позиции — от средней цены;
       skipped — список, в который дописываются (ts, сторона, причина) пропущенных сигналов;
       resume={"group": номер последней уже закрытой позиции, "last_group": её сделки, "last_open_ts": время её открытия} — продолжение после закрытых позиций: events
         должны начинаться с первого события после них, возвращаются только новые сделки (паузы после стопа и между сигналами учитывают сохранённую позицию)."""
@@ -663,7 +695,10 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
         liq = (entry * (1 - d * (1 / lev - mmr)), entry * (1 - d / lev)) if mmr is not None else None
         until = tradingweek.next_close(candles[i][0], wk_before) if wk_close else None
         dx = (dgate, (lambda t, d=d: dsx(d, t))) if dgate is not None else None
-        _finalize(leg, _scan(candles, i, d, entry, list(zip(prices, levels_shares)), sl, slip, be, hold_d, liq, until, no_tp_first, ms, dx), candles, fee, size, notional)
+        info = {}
+        events = _scan(candles, i, d, entry, list(zip(prices, levels_shares)), sl, slip, be, hold_d, liq, until, no_tp_first, ms, dx, be_move, info)
+        leg["_be_k"] = info.get("be_k")                      # свеча переноса стопа по движению цены: нужна и при пересчёте сделки (разворот)
+        _finalize(leg, events, candles, fee, size, notional)
         trades.append(leg)
         open_legs.append(leg)
         return leg
@@ -848,7 +883,7 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
             ms = (gate, (lambda t, d=d: mstop(d, t))) if gate is not None else None
             dx = (dgate, (lambda t, d=d: dsx(d, t))) if dgate is not None else None
             avg_pos = AvgPosition(candles, d, fill_i, entry, pyramid["w0"], levels, sl_pct, slip, be, hold_d, leverage, mmr,
-                                  tradingweek.next_close(candles[fill_i][0], wk_before) if wk_close else None, ms, dx)
+                                  tradingweek.next_close(candles[fill_i][0], wk_before) if wk_close else None, ms, dx, be_move)
             if lim:
                 avg_pos.no_tp_k = fill_i
             avg_trade = {"side": side, "signal_ts": sts, "entry_ts": candles[fill_i][0], "entry_first": entry, "be": be, "leg": 1, "group": group,
@@ -875,11 +910,11 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
 def simulate(signals, candles, local_min, scalp_min, tp_pct, sl_pct, fee=0.00055, size=0.1, slip=0.0, confirm=1,
              short=None, liq=None, cool=None, cooldown_h=0.0, only=None, tps=None, be_after_tp1=False, event_filter=None,
              pyramid=None, signal_gap_h=0.0, sl_hold_strong=False, skipped=None, global_min=None, short_global_max=None,
-             leverage=1.0, add_leverage=None, mmr=None, week=None, sl_market=False):
+             leverage=1.0, add_leverage=None, mmr=None, week=None, sl_market=False, be_move=None):
     """global_min / short_global_max — пороги Deep Global (None — не учитывается; в режиме only='global' учитывается только он).
     short=(local_max, scalp_max) включает шорты; liq/cool — фильтры входа (см. entries.py).
     tps — тейки частями [(% от цены входа, % позиции)], 1–3 уровня (по умолчанию один тейк tp_pct на 100%);
-    be_after_tp1 — после первого тейка переносить стоп в цену входа.
+    be_after_tp1 — после первого тейка переносить стоп в цену входа; be_move — то же, когда цена ушла в пользу на be_move % (не дожидаясь тейка).
     Одна позиция одновременно: сигнал в ту же сторону игнорируется, в противоположную — разворот
     (закрытие по open свечи входа + новая позиция)."""
     local_min, scalp_min, global_min, short, short_global_max = resolve_entry(local_min, scalp_min, global_min, short, short_global_max, only)
@@ -890,7 +925,7 @@ def simulate(signals, candles, local_min, scalp_min, tp_pct, sl_pct, fee=0.00055
     chk = strong_checker(signals, local_min, scalp_min, short, global_min, short_global_max) if (sl_hold_strong or sl_market) else None
     return run_events(events, candles, levels, sl_pct, fee, size, slip, cooldown_h, be_after_tp1,
                       pyramid=pyramid, signal_gap_h=signal_gap_h, hold=chk if sl_hold_strong and not sl_market else None, skipped=skipped, leverage=leverage, add_leverage=add_leverage, mmr=mmr, week=week,
-                      mstop=chk if sl_market else None)
+                      mstop=chk if sl_market else None, be_move=be_move)
 
 
 def strong_checker(signals, local_min, scalp_min, short, global_min=None, short_global_max=None, ds_range=None, long_pred=None, gate=None):

@@ -579,7 +579,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
                     "ex": c["ex"], "pending_entries": {r["exchange"]: r for r in db.pending_of(c["id"])}} for c in db.list_configs(uid)]
         if body.get("runs"):                                      # сохранённые прогоны пользователя — тоже в мониторинг (без автомода)
             entries += [evaluate_entry(store, s.defaults, f"Прогон: {r['name']}", None, r["params"], None, False, available_fn) for r in db.list_runs(uid)
-                        if r["params"].get("entry_mode") != "tradfi"]       # режим TradFi только в бэктесте
+                        if r["params"].get("entry_mode") != "tradfi" and not r["params"].get("be_after_move_pct")]       # режим TradFi и перенос стопа по движению цены — только в бэктесте
         ads = _adapters(request, db)
         subs = db.tradfi_subs(uid)                                    # конфиги TradFi (раздел «Сигналы в Telegram»): расчёт по их настройкам и статусы позиций на биржах
         with timings.measure("monitor.accounts"):                      # капитал на биржах: все биржи опрашиваются одновременно
