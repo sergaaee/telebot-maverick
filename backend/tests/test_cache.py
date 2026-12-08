@@ -97,3 +97,98 @@ def test_fetch_window_downloads_only_missing_parts(tmp_path, monkeypatch):
     assert max(c[0] for c in backtest.read_cache(path)) <= backtest.last_closed_start(M)
     # склейка соседних интервалов
     assert backtest.merge_intervals([(0, 5 * M), (6 * M, 9 * M), (20 * M, 30 * M)], M) == [(0, 9 * M), (20 * M, 30 * M)]
+
+
+# ---------- докачка хвоста дописыванием и инкрементальная загрузка (кеш на миллион свечей не читается и не пишется целиком) ----------
+def _fill(path, n, t0):
+    import csv
+    with open(path, "w", newline="") as f:
+        csv.writer(f).writerows((t0 + i * M, 1, 2, 0.5, 1.5) for i in range(n))
+
+
+def test_read_cache_skips_a_torn_last_line_and_reports_where_it_stopped(tmp_path):
+    p = str(tmp_path / "c.csv")
+    open(p, "wb").write(b"60000,1,2,0.5,1.5\r\n120000,1,2,0.5,1.5\r\n180000,1,2,0.5,1")             # последняя строка оборвана посреди числа
+    rows, end = backtest.read_cache_from(p)
+    assert [r[0] for r in rows] == [60000, 120000] and end == len(b"60000,1,2,0.5,1.5\r\n120000,1,2,0.5,1.5\r\n")
+    assert backtest.read_cache(p) == rows
+    assert backtest.read_cache_from(p, end)[0] == []                                                  # хвост ещё не дописан — нового нет
+    assert backtest.cache_tail(p)["last"] == 120000 and backtest.cache_tail(str(tmp_path / "nope.csv")) is None
+
+
+def test_tail_update_appends_to_the_file_without_reading_or_rewriting_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(ccxt, "binanceusdm", Fake, raising=False)
+    monkeypatch.setattr(backtest.time, "sleep", lambda s: None)
+    now = int(time.time() * 1000) // M * M
+    path = backtest.cache_path("binanceusdm", "BTC/USDT:USDT", "1m", str(tmp_path))
+    _fill(path, 3000, now - 3010 * M)                                                                 # кеш кончается за 10 минут до «сейчас»
+    before = open(path, "rb").read()
+    inode = os.stat(path).st_ino
+    reads = []
+    real = backtest.read_cache
+    monkeypatch.setattr(backtest, "read_cache", lambda p: reads.append(p) or real(p))
+    Fake.calls.clear()
+    assert backtest.fetch_candles("binanceusdm", "BTC/USDT:USDT", "1m", now - 3010 * M, cache_dir=str(tmp_path), result=False) is None
+    assert reads == [] and os.stat(path).st_ino == inode and len(Fake.calls) <= 2                    # целиком файл не читали и не пересоздавали
+    after = open(path, "rb").read()
+    assert after.startswith(before[: before.rindex(b"\n", 0, len(before) - 1) + 1])                    # всё, кроме перекачанной последней строки, байт в байт то же
+    rows = real(path)
+    stamps = [r[0] for r in rows]
+    assert stamps == sorted(set(stamps)) and stamps[-1] == now - M and stamps[0] == now - 3010 * M and len(stamps) == 3010   # без дублей и дыр, незавершённой свечи нет
+    Fake.calls.clear()
+    backtest.fetch_candles("binanceusdm", "BTC/USDT:USDT", "1m", now - 3010 * M, cache_dir=str(tmp_path), result=False)
+    assert len(real(path)) == 3010 or real(path)[-1][0] <= now                                       # повторная докачка ничего не ломает
+
+
+def test_tail_update_repairs_a_torn_last_line_and_redownloads_a_cache_that_starts_too_late(tmp_path, monkeypatch):
+    monkeypatch.setattr(ccxt, "binanceusdm", Fake, raising=False)
+    monkeypatch.setattr(backtest.time, "sleep", lambda s: None)
+    now = int(time.time() * 1000) // M * M
+    path = backtest.cache_path("binanceusdm", "ETH/USDT:USDT", "1m", str(tmp_path))
+    _fill(path, 50, now - 60 * M)
+    with open(path, "ab") as f:
+        f.write(b"999999999999,1,2")                                                                  # оборванная запись: процесс упал посреди дозаписи
+    backtest.fetch_candles("binanceusdm", "ETH/USDT:USDT", "1m", now - 60 * M, cache_dir=str(tmp_path), result=False)
+    stamps = [r[0] for r in backtest.read_cache(path)]
+    assert 999999999999 not in stamps and stamps == list(range(now - 60 * M, now, M))
+    late = backtest.cache_path("binanceusdm", "SOL/USDT:USDT", "1m", str(tmp_path))
+    _fill(late, 5, now - 20 * M)                                                                      # кеш начинается позже, чем нужно: качаем заново целиком
+    backtest.fetch_candles("binanceusdm", "SOL/USDT:USDT", "1m", now - 3000 * M, cache_dir=str(tmp_path), result=False)
+    assert backtest.read_cache(late)[0][0] <= now - 2990 * M
+
+
+def test_store_loads_only_the_appended_rows_and_rereads_everything_when_the_file_was_changed_otherwise(tmp_path, monkeypatch):
+    from app.config import load_settings
+    from app.data import DataStore
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("EXCHANGE", "binanceusdm")
+    st = DataStore(load_settings())
+    sym = "BTC/USDT:USDT"
+    path = st.candle_path(sym)
+    t0 = 1_700_000_000_000
+    _fill(path, 2000, t0)
+    first = st.candles(sym)
+    assert len(first) == 2000 and st.candle_ts(sym)[-1] == t0 + 1999 * M
+    parsed = []
+    real = backtest.read_cache_from
+    monkeypatch.setattr(backtest, "read_cache_from", lambda p, off=0: parsed.append(off) or real(p, off))
+    assert st.candles(sym) is first and parsed == []                                                  # файл не менялся — ничего не читаем
+    backtest._append_rows(path, [(t0 + (2000 + i) * M, 1, 2, 0.5, 1.5) for i in range(5)])           # дописан хвост
+    grown = st.candles(sym)
+    assert len(grown) == 2005 and len(st.candle_ts(sym)) == 2005 and parsed and parsed[-1] > 0         # прочитаны только новые строки: чтение начато не с нуля
+    assert grown[:2000] == first and grown[-1][0] == t0 + 2004 * M and len(first) == 2000             # прежний список не изменён (по нему могут считать другие потоки)
+    backtest._append_rows(path, [(t0 + 2005 * M, 7, 8, 6, 7)], cut=os.path.getsize(path))              # дописан хвост ещё раз
+    assert st.candles(sym)[-1] == (t0 + 2005 * M, 7.0, 8.0, 6.0, 7.0)
+    parsed.clear()
+    _fill(path, 2010, t0 - 10 * M)                                                                    # файл пересобран с другого начала: целиком, а не «дописанный»
+    again = st.candles(sym)
+    assert len(again) == 2010 and again[0][0] == t0 - 10 * M and parsed == [0]
+    with open(path, "r+b") as f:
+        f.seek(0)
+        f.write(b"X")                                                                                 # изменено начало — тоже полное чтение
+    parsed.clear()
+    try:
+        st.candles(sym)
+    except ValueError:
+        pass
+    assert parsed == [0]

@@ -69,7 +69,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
     markets = markets or MarketsCache(lambda: ccxt_swap_symbols(s.exchange))
 
     def default_runner(symbol, progress):
-        backtest.fetch_candles(s.exchange, symbol, s.candle_tf, store.first_signal_ts(), str(s.cache_dir), progress=progress)
+        backtest.fetch_candles(s.exchange, symbol, s.candle_tf, store.first_signal_ts(), str(s.cache_dir), progress=progress, result=False)
 
     def default_top_runner(job, progress):
         """Качает окна свечей топ-коинов; сбой по одной монете не останавливает остальные (итог — в job.warning)."""
@@ -111,10 +111,10 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
             return [x for x in (s.candles_sync_symbols or s.symbols) if x in store.symbols()]
 
         def fetch_tail(symbol):
-            backtest.fetch_candles(s.exchange, symbol, s.candle_tf, store.first_signal_ts(), str(s.cache_dir))
+            backtest.fetch_candles(s.exchange, symbol, s.candle_tf, store.first_signal_ts(), str(s.cache_dir), result=False)
 
         candle_sync = CandleSync(sync_symbols, fetch_tail, s.candles_sync_min, enabled=s.candles_sync,
-                                 skip_fn=lambda sym: bool(jobs.active(sym, kind="candles")), on_updated=store.reload_candles,
+                                 skip_fn=lambda sym: bool(jobs.active(sym, kind="candles")), on_updated=store.refresh_candles,
                                  disabled_reason="выключено (CANDLES_SYNC=false)")
 
     if tradfi_sync is None:
@@ -778,18 +778,23 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
         Учитываются сохранённые настройки: отключённые стратегии не входят в расчёты, общий депозит (если задан) заменяет депозиты стратегий."""
         uid = request.state.user["id"]
         prefs = _pf_prefs(uid)
-        rows = portfolio.collect(store, s.defaults, db.list_configs(uid), available_fn) + [tradfi_views.portfolio_row(store, s.defaults, sub) for sub in db.tradfi_subs(uid)]
+        with timings.measure("portfolio.crypto"):                   # расчёты крипто-конфигов (из кеша, если параметры и данные не менялись)
+            rows = portfolio.collect(store, s.defaults, db.list_configs(uid), available_fn)
+        with timings.measure("portfolio.tradfi"):                   # расчёты конфигов TradFi
+            rows += [tradfi_views.portfolio_row(store, s.defaults, sub) for sub in db.tradfi_subs(uid)]
         real = None
-        for ad in _adapters(request, db).values():                  # реальные счета всех подключённых бирж складываются (Hyperliquid в USDC, Bybit в USDT — оба ≈ доллар)
+        for name, ad in _adapters(request, db).items():             # реальные счета всех подключённых бирж складываются (Hyperliquid в USDC, Bybit в USDT — оба ≈ доллар)
             if not ad.real:
                 continue
             try:
-                one = {"equity": ad.account().get("equity") or 0.0, "positions": ad.positions()}
+                with timings.measure("portfolio.exchange", exchange=name):
+                    one = {"equity": ad.account().get("equity") or 0.0, "positions": ad.positions()}
             except Exception:                      # биржа недоступна — её в блоке «реальная биржа» нет
                 continue
             real = one if real is None else {"equity": real["equity"] + one["equity"], "positions": real["positions"] + one["positions"]}
-        return portfolio.build_portfolio(rows, real, exclude=prefs["exclude"], total_deposit=prefs["total_deposit"], sizing=prefs["sizing"], compound=prefs["compound"],
-                                         guards={"margin_cap_pct": prefs["margin_cap_pct"], "side_pause": prefs["side_pause"]}, date_from=prefs["date_from"], date_to=prefs["date_to"])
+        with timings.measure("portfolio.build"):
+            return portfolio.build_portfolio(rows, real, exclude=prefs["exclude"], total_deposit=prefs["total_deposit"], sizing=prefs["sizing"], compound=prefs["compound"],
+                                             guards={"margin_cap_pct": prefs["margin_cap_pct"], "side_pause": prefs["side_pause"]}, date_from=prefs["date_from"], date_to=prefs["date_to"])
 
     @app.get("/api/export/{kind}.csv")
     def export_csv(kind: str, request: Request, config_id: int | None = Query(None), exchange: str = Query("hyperliquid")):
