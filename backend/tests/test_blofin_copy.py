@@ -172,7 +172,8 @@ class FakeCopy(FakeBlofin):
             return bad
         if b["orderId"] not in self.rest:
             return self.item_err(102068, "order does not exist")
-        self.rest.pop(b["orderId"])
+        o = self.rest.pop(b["orderId"])
+        self.hist.insert(0, {**{k: v for k, v in o.items() if k not in ("_body", "symbol")}, "state": "canceled", "updateTime": self.now()})     # отменённый ордер остаётся в истории
         return self.ok({"code": "0", "msg": None})
 
     def c_trade_orders_pending(self, q, b):
