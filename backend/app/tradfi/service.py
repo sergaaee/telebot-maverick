@@ -56,6 +56,14 @@ def saved_settings(eff, source):
     return {"signals": tf.get("signals") or [], "trade": trade, "trend": tf.get("trend") or {}, "incomplete": bool(tf.get("incomplete")), "source": source}
 
 
+def be_ts(trade, fills, after_tp1, m):
+    """Время переноса стопа в безубыток: после первого тейка (если включено) или по движению цены (свеча be_index) — что раньше; None — стоп не переносился."""
+    at = [f["ts"] for f in fills if f["label"] == "TP1"][:1] if after_tp1 else []
+    if trade.be_index is not None:
+        at.append(m.start[trade.be_index] * 1000)
+    return min(at) if at else None
+
+
 def _slice(m, lo, hi):
     return m if (lo == 0 and hi == len(m)) else Minutes(m.start[lo:hi], m.end[lo:hi], m.o[lo:hi], m.h[lo:hi], m.l[lo:hi], m.c[lo:hi])
 
@@ -168,7 +176,7 @@ def run_tradfi(store, eff, now_ms=None):
             "n": n, "side": side, "signal_ts": (signal_time or m.end[tr.entry_index]) * 1000, "entry_ts": entry_ts, "exit_ts": fills[-1]["ts"],
             "entry": tr.entry, "exit": fills[-1]["price"], "exit_avg": sum(f["share"] * f["price"] for f in fills) / total_share,
             "tp": tr.takes[-1], "tps": tr.takes, "tp_shares": [x["share"] for x in exit_cfg["takes"]], "sl": tr.stop, "be": exit_cfg["breakeven"],
-            "be_ts": next((f["ts"] for f in fills if f["label"] == "TP1"), None) if exit_cfg["breakeven"] else None,
+            "be_ts": be_ts(tr, fills, exit_cfg["breakeven"], m),
             "tp_hits": sum(1 for f in fills if f["label"].startswith("TP")), "fills": fills, "reason": reason,
             "pnl_pct": pnl / tr.size * 100, "pnl_usd": pnl, "notional": tr.size, "margin": tr.margin,
             "hold_h": (fills[-1]["ts"] - entry_ts) / 3.6e6, "bal_entry": tr.cash,

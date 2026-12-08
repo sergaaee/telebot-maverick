@@ -37,7 +37,7 @@ INF = math.inf
 NAN = math.nan
 
 DEFAULT_EXIT = {
-    "takeCount": "1", "take": "1", "take2": "2", "take3": "3", "stop": "1", "breakeven": False,
+    "takeCount": "1", "take": "1", "take2": "2", "take3": "3", "stop": "1", "breakeven": False, "breakevenMove": "",       # breakevenMove — расширение Maverick (пусто — выключено), в наборах tradfi_smart его нет
     "shares": {"1": ["100"], "2": ["50", "50"], "3": ["40", "30", "30"]},       # доли позиции для каждого числа тейков
 }
 DEFAULT_TRADE = {
@@ -345,7 +345,8 @@ def _positive(value):
 
 
 def parse_exit(exit_):
-    """Выход одной стороны из полей: {levels, shares, stop, problem, value}; value = {takes, stop, breakeven} или None, если поля заполнены неверно."""
+    """Выход одной стороны из полей: {levels, shares, stop, problem, value}; value = {takes, stop, breakeven, move} или None, если поля заполнены неверно.
+    move — «в безубыток после движения цены в пользу на move %» (None — выключено; поле breakevenMove пустое или 0)."""
     count = parse_value(exit_.get("takeCount"))
     n = int(count) if count is not None and _is_int(count) and 1 <= count <= 3 else 0
     if not n:
@@ -353,6 +354,7 @@ def parse_exit(exit_):
     levels = [parse_value(exit_.get(name)) for name in TAKE_FIELDS[:n]]
     shares = [parse_value(v) for v in (exit_.get("shares") or {}).get(str(n), [])]
     stop = parse_value(exit_.get("stop"))
+    move = parse_value(exit_.get("breakevenMove"))
     if len(shares) != n or not all(_positive(v) for v in levels + shares):
         problem = "Уровень и доля каждого тейка должны быть числами больше нуля."
     elif any(level <= levels[i - 1] for i, level in enumerate(levels) if i > 0):
@@ -361,11 +363,13 @@ def parse_exit(exit_):
         problem = f"Доли тейков в сумме {fmt(_total(shares)).replace('.', ',')} %, нужно 100 %."
     elif not _positive(stop):
         problem = "Стоп-лосс должен быть больше нуля."
+    elif move is not None and math.isnan(move):
+        problem = "«В безубыток после движения» — число больше нуля (или пусто)."
     else:
         problem = ""
     value = None if problem else {
         "takes": [{"pct": pct, "share": shares[i] / 100} for i, pct in enumerate(levels)],
-        "stop": stop, "breakeven": bool(exit_.get("breakeven")) and n > 1}
+        "stop": stop, "breakeven": bool(exit_.get("breakeven")) and n > 1, "move": move or None}
     return {"levels": levels, "shares": shares, "stop": stop, "problem": problem, "value": value}
 
 
@@ -456,7 +460,7 @@ class Trade:
     """Сделка. entry_index — свеча сигнала (вход по рынку — по её закрытию). При входе лимиткой позиция открывается позже, внутри свечи fill_index,
     по цене entry (limit_level — уровень ордера, ref — цена сигнала, от которой он отсчитан); у входа по рынку fill_index равен None."""
     __slots__ = ("side", "entry_index", "entry", "takes", "stop", "liquidation", "fills", "exit_index", "ambiguous",
-                 "margin", "size", "locked", "settled", "pnl", "cash", "fill_index", "limit_level", "ref")
+                 "margin", "size", "locked", "settled", "pnl", "cash", "fill_index", "limit_level", "ref", "be_index")
 
     def __init__(self, side, entry_index, entry, takes, stop, liquidation, fills, exit_index, ambiguous):
         self.side, self.entry_index, self.entry, self.takes, self.stop = side, entry_index, entry, takes, stop
@@ -464,6 +468,7 @@ class Trade:
         self.margin = self.size = self.locked = self.pnl = self.cash = None     # cash — счёт (закрытые результаты) на момент входа
         self.settled = 0
         self.fill_index = self.limit_level = self.ref = None
+        self.be_index = None            # свеча, где стоп перенесён в безубыток по движению цены (breakevenMove); None — не переносился
 
     @property
     def open_index(self):
@@ -488,7 +493,7 @@ def weekend_close_index(end, index):
     return first_ending_at(end, next_weekend_start(end[index]))
 
 
-def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, breakeven=False, close_at=INF, weekend_at=INF, fill=None):
+def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, breakeven=False, close_at=INF, weekend_at=INF, fill=None, be_move=None):
     """Сделка side (+1 лонг, -1 шорт), открытая по закрытию свечи entry_index.
 
     targets — тейки по возрастанию [{pct, share}] (сумма share равна 1); breakeven: после первого тейка стоп переносится на цену входа;
@@ -497,6 +502,8 @@ def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, brea
     fill — (свеча, цена, неясно) исполнения лимитного ордера, поставленного по сигналу на свече entry_index: позиция открывается внутри свечи
     fill[0] по цене fill[1] (уровни считаются от неё). В свече исполнения тейки не засчитываются (порядок цен внутри минуты неизвестен),
     а стоп проверяется; неясно — стоп там мог сработать раньше исполнения (вход по ходу цены), тогда засчитывается стоп и ambiguous.
+    be_move — расширение Maverick: стоп переносится на цену входа, когда цена ушла в пользу позиции на be_move % (не дожидаясь тейка; None — выключено). Порядок внутри свечи тот же,
+    что у переноса после тейка: стоп, достигнутый в той же свече, сработает раньше (и если свеча дошла до уровня переноса, это ambiguous); дошла до уровня и вернулась ко входу — безубыток.
     """
     opens, highs, lows, closes = m.o, m.h, m.l, m.c
     entry = closes[entry_index] if fill is None else fill[1]
@@ -507,6 +514,8 @@ def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, brea
     takes = [level(-t["pct"]) for t in targets]
     liquidation = level(liquidation_pct) if math.isfinite(liquidation_pct) else None
     state = {"protection": level(min(stop_pct, liquidation_pct)), "breakeven": False, "remaining": 1.0, "next": 0}
+    move_level = level(-be_move) if be_move else None          # цена, дойдя до которой позиция переносит стоп в безубыток
+    move_at = None
     ambiguous = False
     fills = []
     last_at = min(close_at, weekend_at)          # дольше этой свечи позиция не держится
@@ -551,14 +560,18 @@ def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, brea
             take_profit(i, open_)
         if state["remaining"] <= 0:
             break
+        if move_level is not None and not state["breakeven"] and _reached(open_, move_level, side):          # свеча открылась уже за уровнем переноса
+            state["protection"], state["breakeven"], move_at = entry, True, i
         if _reached(worst, state["protection"], -side):
-            if _reached(best, takes[state["next"]], side):
+            if _reached(best, takes[state["next"]], side) or (move_level is not None and not state["breakeven"] and _reached(best, move_level, side)):
                 ambiguous = True
             close_rest(i, state["protection"])
             break
         was_at_breakeven = state["breakeven"]
         while state["next"] < count and _reached(best, takes[state["next"]], side):
             take_profit(i, takes[state["next"]])
+        if move_level is not None and not state["breakeven"] and state["remaining"] > 0 and _reached(best, move_level, side):
+            state["protection"], state["breakeven"], move_at = entry, True, i                          # цена ушла в пользу на be_move %: стоп в безубыток
         # безубыток включился внутри этой свечи: не вернулась ли цена ко входу уже после тейка
         if not was_at_breakeven and state["breakeven"] and state["remaining"] > 0:
             closed_back = _reached(close, entry, -side)
@@ -576,6 +589,7 @@ def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, brea
     trade = Trade(side, entry_index, entry, takes, level(stop_pct), liquidation, fills, exit_index, ambiguous)
     if fill is not None:
         trade.fill_index = fill[0]
+    trade.be_index = move_at
     return trade
 
 
@@ -719,7 +733,7 @@ def simulate(m, entries, params):
         at = index if fill is None else fill[0]
         weekend_at = weekend_close_index(end, at) if weekend.get("close") else INF
         trade = run_trade(m, index, side, exit_["takes"], exit_["stop"], liquidation_move(side, leverage, maintenance),
-                          exit_["breakeven"], close_at, weekend_at, fill)
+                          exit_["breakeven"], close_at, weekend_at, fill, exit_.get("move"))
         if fill is not None:
             trade.ref, trade.limit_level = m.c[index], limit_level(m.c[index], side, limit)
         trade.margin, trade.size, trade.locked, trade.cash = margin, margin * leverage, margin, cash

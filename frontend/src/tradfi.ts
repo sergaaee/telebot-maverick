@@ -19,7 +19,7 @@ export const OPS: { value: '>' | '>=' | '<' | '<='; text: string }[] = [
 ];
 
 export const defaultExit = (): TradfiExit => ({
-  takeCount: '1', take: '1', take2: '2', take3: '3', stop: '1', breakeven: false,
+  takeCount: '1', take: '1', take2: '2', take3: '3', stop: '1', breakeven: false, breakevenMove: '',
   shares: { 1: ['100'], 2: ['50', '50'], 3: ['40', '30', '30'] },
 });
 
@@ -55,7 +55,7 @@ function normExit(raw: unknown, shared: Obj | null): TradfiExit {
   };
   return {
     takeCount: ['1', '2', '3'].includes(str(o.takeCount, '1')) ? str(o.takeCount, '1') : '1',
-    take: str(o.take, d.take), take2: str(o.take2, d.take2), take3: str(o.take3, d.take3), stop: str(o.stop, d.stop), breakeven: bool(o.breakeven, false),
+    take: str(o.take, d.take), take2: str(o.take2, d.take2), take3: str(o.take3, d.take3), stop: str(o.stop, d.stop), breakeven: bool(o.breakeven, false), breakevenMove: str(o.breakevenMove, ''),
     shares: { 1: take('1', 1), 2: take('2', 2), 3: take('3', 3) },
   };
 }
@@ -196,6 +196,8 @@ export function exitProblem(e: TradfiExit): string {
   if (Math.abs(sum - 100) > 0.01) return `Доли тейков в сумме ${sum.toLocaleString('ru-RU')} %, нужно 100 %.`;
   const stop = parse(e.stop);
   if (stop == null || !(stop > 0)) return 'Стоп-лосс должен быть больше нуля.';
+  const move = parse(e.breakevenMove ?? '');
+  if (move != null && Number.isNaN(move)) return '«В безубыток после движения» — число больше нуля или пусто.';
   return '';
 }
 

@@ -268,6 +268,16 @@ def scenario(pg, base, db_path, errors):
     check("стоп лонга меняет результат, а стоп шорта — нет изменений в лонговых сделках", total1 != total0, f"{total0} -> {total1}")
     long_stop, short_stop = field(pg, "Стоп-лосс").nth(0).locator("input").input_value(), field(pg, "Стоп-лосс").nth(1).locator("input").input_value()
     check("у лонга и шорта свои стопы", long_stop == "0.2" and short_stop != "0.2", f"{long_stop} / {short_stop}")
+    move = pg.locator("[data-testid=tf-be-move-long]")                     # «В безубыток после движения» (только бэктест): у каждой стороны своё поле, пусто — выключено
+    check("у обеих сторон есть поле «В безубыток после движения», по умолчанию пустое",
+          pg.locator("[data-testid^=tf-be-move-]").count() == 2 and move.input_value() == "")
+    move.fill("abc")
+    check("неверное «В безубыток после движения» блокирует запуск", pg.get_by_role("button", name="Исправьте настройки").is_disabled())
+    move.fill("0.1")
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_timeout(3500)
+    check("«В безубыток после движения» принимается, бэктест считается", pg.locator("table.trades tbody tr").count() > 0 and not pg.get_by_role("button", name="Исправьте настройки").count())
+    move.fill("")
     n_rules = pg.locator("[data-testid^=tf-rule-]").count()
     pg.locator("[data-testid=tf-add-up]").click()
     check("правило сигнала добавляется", pg.locator("[data-testid^=tf-rule-]").count() == n_rules + 1)
