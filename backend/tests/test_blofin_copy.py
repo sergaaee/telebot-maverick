@@ -33,6 +33,7 @@ class FakeCopy(FakeBlofin):
         self.clev = {}
         self.swallow_tpsl = False          # биржа отвечает «успех», но TP/SL не сохраняет
         self.drop_response = False         # ответ на следующий place-order теряется (обрыв связи)
+        self.no_order_id = None            # ответ на place-order без id ордера: "empty" — data = [], "noid" — запись без поля orderId
         self.instruments_down = False
         self.tick = int(time.time() * 1000)                  # часы имитации идут от настоящих: адаптер сверяет время создания ордера со своим
 
@@ -153,6 +154,10 @@ class FakeCopy(FakeBlofin):
         if self.drop_response:
             self.drop_response = False
             raise ConnectionError("read timeout")
+        if self.no_order_id == "empty":
+            return self.ok([])
+        if self.no_order_id == "noid":
+            return self.ok([{"clientOrderId": "", "msg": "", "code": "0"}])
         return self.ok([{"orderId": oid, "clientOrderId": "", "msg": "", "code": "0"}])
 
     def fill_limit(self, oid):
@@ -683,3 +688,41 @@ def test_a_personal_key_is_not_accepted_as_a_copy_key_and_a_copy_key_not_as_pers
 def test_the_label_and_description_say_copy_trading_only_for_copy_accounts():
     a, _ = make()
     assert a.describe()["copy"] is True and a.describe()["net"] == "live" and BlofinAdapter(KEY, SECRET, "live", passphrase=PASS).describe()["copy"] is False
+
+
+@pytest.mark.parametrize("shape", ["empty", "noid"])
+def test_an_accepted_order_without_an_id_in_the_answer_is_found_on_the_exchange_and_protected(shape):
+    a, fake = make()
+    fake.no_order_id = shape
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 100)])
+    assert len(fake.bp) == 1 and res["entry_order"] == next(iter(fake.bp)) and len(fake.writes(CP + "trade/place-order")) == 1      # второй ордер не отправлялся
+    assert tp_view(fake, res["entry_order"]) and [v[0] for v in tp_view(fake, res["entry_order"])] == ["sl", "tp"]                    # позиция сразу под защитой
+
+
+def test_an_accepted_order_without_an_id_that_cannot_be_found_says_the_position_may_be_open():
+    a, fake = make()
+    fake.no_order_id = "empty"
+    fake.hist.clear()
+    orig = fake.open_position
+
+    def open_and_forget(oid, b, price):                                                       # биржа ордер приняла, но ни в истории, ни в позициях по ордерам его не видно
+        orig(oid, b, price)
+        fake.hist.clear()
+        fake.bp.clear()
+    fake.open_position = open_and_forget
+    with pytest.raises(ExchangeError) as e:
+        a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0)
+    assert "не вернул его идентификатор" in str(e.value) and "без стопа" in str(e.value) and len(fake.writes(CP + "trade/place-order")) == 1
+
+
+def test_an_order_without_an_id_is_found_among_positions_when_the_history_does_not_show_it():
+    a, fake = make()
+    fake.no_order_id = "empty"
+    orig = fake.open_position
+
+    def open_without_history(oid, b, price):                                                  # ордер исполнился позицией, но в истории ордеров его пока нет
+        orig(oid, b, price)
+        fake.hist.clear()
+    fake.open_position = open_without_history
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0)
+    assert res["entry_order"] == next(iter(fake.bp)) and len(fake.bp) == 1 and tp_view(fake, res["entry_order"])
