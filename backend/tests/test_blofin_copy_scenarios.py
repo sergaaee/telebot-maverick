@@ -46,20 +46,20 @@ def test_net_mode_skips_only_the_long_and_short_together_scenario():
     assert "❌" not in "\n".join(lines) and "пропущено" in "\n".join(lines)
 
 
-def test_the_two_same_side_positions_are_really_two_positions_with_their_own_protection():
+def test_the_two_same_side_entries_are_really_four_legs_each_with_exactly_one_record():
     fake, run, lines = world(hedge=True)
     assert run.prepare(lambda text: True) == 0
     seen = []
     orig = run.ad.close_amount
 
-    def spy(*a, **kw):                                                                                         # в момент первого закрытия обе позиции уже стоят, у каждой своя защита
+    def spy(*a, **kw):                                                                                         # в момент первого закрытия оба входа (по две ноги) уже стоят, у каждой ноги своя запись
         if not seen:
             seen.append((dict(fake.bp), {k: len(v) for k, v in fake.rec.items()}))
         return orig(*a, **kw)
     run.ad.close_amount = spy
     assert run.run_all(["same_side"]) == 0
     positions, records = seen[0]
-    assert len(positions) == 2 and sorted(records.values()) == [3, 3] and clean(fake)
+    assert len(positions) == 4 and sorted(records.values()) == [1, 1, 1, 1] and clean(fake)
 
 
 def test_a_failed_scenario_is_reported_stops_the_run_and_still_cleans_up():
