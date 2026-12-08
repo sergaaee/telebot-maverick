@@ -183,10 +183,15 @@ class BlofinCopyAdapter(BlofinAdapter):
 
     @staticmethod
     def _order_id(data):
-        """id ордера из ответа place-order: в документации data[0].orderId; на случай другой формы смотрим и объект, и запасные имена полей. -> (orderId | None, clientOrderId)."""
-        for r in (data if isinstance(data, list) else [data]):
+        """id ордера из ответа place-order. -> (orderId | None, clientOrderId). Принимает ответ целиком: на живом счёте Copy Trading ответ — {"orderId": "…", "msg": "success", "code": "0"} (id на верхнем уровне,
+        без data), в документации — data[0].orderId; на всякий случай смотрим и вложенные объекты, и запасные имена полей."""
+        if isinstance(data, dict):
+            rows = [data, *(data["data"] if isinstance(data.get("data"), list) else [data.get("data")])]
+        else:
+            rows = data if isinstance(data, list) else [data]
+        for r in rows:
             if isinstance(r, dict):
-                for k in ("orderId", "ordId", "order_id"):
+                for k in ("orderId", "order_id", "ordId"):
                     if r.get(k) not in (None, ""):
                         return str(r[k]), r.get("clientOrderId")
         return None, None
@@ -201,7 +206,7 @@ class BlofinCopyAdapter(BlofinAdapter):
             except ExchangeError:
                 before = None
         try:
-            data = self._post(f"{CP}/trade/place-order", body, what)
+            data = self._request("POST", f"{CP}/trade/place-order", body=body, what=what, raw=True)       # ответ целиком: у Copy Trading id ордера лежит на верхнем уровне, а не в data
         except BlofinError:
             raise                                                                 # биржа ответила отказом: ордера нет
         except ExchangeError as e:
