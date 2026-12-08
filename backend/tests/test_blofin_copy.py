@@ -158,7 +158,9 @@ class FakeCopy(FakeBlofin):
             return self.ok([])
         if self.no_order_id == "noid":
             return self.ok([{"clientOrderId": "", "msg": "", "code": "0"}])
-        return self.ok([{"orderId": oid, "clientOrderId": "", "msg": "", "code": "0"}])
+        if self.no_order_id == "doc":                                                         # как в документации: data[0].orderId
+            return self.ok([{"orderId": oid, "clientOrderId": "", "msg": "", "code": "0"}])
+        return 200, {"orderId": oid, "msg": "success", "code": "0"}, {}                      # как отвечает живая биржа: id на верхнем уровне, без data
 
     def fill_limit(self, oid):
         o = self.rest.pop(oid)
@@ -802,3 +804,14 @@ def test_the_probe_finds_the_position_when_the_answer_has_no_id():
     p, lines = probe_on(fake)
     assert run(p, "XAU-USDT", market=True, confirm=lambda t: True) == 0
     assert not fake.bp and "новых позиций: 1" in "\n".join(lines)
+
+
+@pytest.mark.parametrize("shape", [None, "doc"])
+def test_the_order_id_is_read_from_the_live_answer_and_from_the_documented_one_without_any_search(shape):
+    a, fake = make()
+    fake.no_order_id = shape                                                                   # None — как отвечает живая биржа ({"orderId": …} без data), doc — как в документации
+    events = []
+    a._log = lambda event, level="info", **f: events.append(event)
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 100)])
+    assert res["entry_order"] == next(iter(fake.bp)) and "order_no_id" not in events and "order_reconciled" not in events
+    assert tp_view(fake, res["entry_order"])
