@@ -214,7 +214,7 @@ def test_candle_sync_runs_at_start_and_by_schedule_and_survives_errors():
 
 def test_api_candle_sync_default_symbols_and_status(app_env, monkeypatch):
     fetched = []
-    monkeypatch.setattr("app.main.backtest.fetch_candles", lambda ex, sym, tf, since, cache_dir, progress=None: fetched.append(sym))
+    monkeypatch.setattr("app.main.backtest.fetch_candles", lambda ex, sym, tf, since, cache_dir, progress=None, **kw: fetched.append(sym))
     monkeypatch.setenv("SYMBOLS", "BTC/USDT:USDT,ETH/USDT:USDT")
     monkeypatch.setenv("CANDLES_SYNC_SYMBOLS", "BTC/USDT:USDT")
     off = HistorySync([], 32, enabled=False)

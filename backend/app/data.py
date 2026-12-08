@@ -22,6 +22,26 @@ def _mtime(p):
         return None
 
 
+SIG = 64                        # сколько байт перед концом разобранной части кеша свечей запоминается, чтобы убедиться, что файл только дописан
+
+
+def _stat_key(p):
+    """Отметка файла кеша: время изменения (нс) и размер — дописанный файл меняет её даже в ту же секунду."""
+    try:
+        st = os.stat(p)
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def _edges(p, end):
+    """(первые SIG байт файла, SIG байт перед позицией end): по ним видно, что разобранная часть кеша с тех пор не менялась."""
+    with open(p, "rb") as f:
+        head = f.read(SIG)
+        f.seek(max(0, end - SIG))
+        return head, f.read(min(SIG, end))
+
+
 class DataStore:
     def __init__(self, s: Settings):
         self.s = s
@@ -248,20 +268,40 @@ class DataStore:
         return backtest.cache_path(self.s.exchange, self._symbol(symbol), self.s.candle_tf, str(self.s.cache_dir))
 
     def _load(self, symbol):
+        """(отметка файла, свечи, времена, состояние разбора). Кеш свечей на миллион строк разбирается секунды и занимает сотни МБ, а дописывается он раз в несколько минут:
+        если файл только вырос (начало и конец разобранной части те же), читаются лишь новые строки, а не весь файл заново."""
         symbol = self._symbol(symbol)
         path = self.candle_path(symbol)
-        key = _mtime(path)
+        key = _stat_key(path)
         with self._lock:
             c = self._candles.get(symbol)
             if c and c[0] == key and key is not None:
                 return c
         if key is None:
             raise FileNotFoundError(f"Нет кеша свечей для {symbol}: {path}")
-        data = backtest.read_cache(path)
-        entry = (key, data, [x[0] for x in data])
+        entry = self._extend(c, path, key) if c else None
+        if entry is None:
+            data, end = backtest.read_cache_from(path)
+            entry = (key, data, [x[0] for x in data], {"end": end, "edges": _edges(path, end)})
         with self._lock:
             self._candles[symbol] = entry
         return entry
+
+    @staticmethod
+    def _extend(prev, path, key):
+        """Прежние свечи + только дописанные строки; None — файл изменился не только в конце (тогда он читается заново целиком)."""
+        st = prev[3] if len(prev) > 3 else None
+        if not st:
+            return None
+        try:
+            if os.path.getsize(path) < st["end"] or _edges(path, st["end"]) != st["edges"]:
+                return None
+            rows, end = backtest.read_cache_from(path, st["end"])
+            if not rows:
+                return (key, prev[1], prev[2], {**st, "end": end})
+            return (key, [*prev[1], *rows], [*prev[2], *[r[0] for r in rows]], {"end": end, "edges": _edges(path, end)})
+        except (OSError, ValueError):
+            return None
 
     def candles(self, symbol=None):
         return self._load(symbol)[1]
@@ -270,8 +310,12 @@ class DataStore:
         return self._load(symbol)[2]
 
     def reload_candles(self, symbol=None):
+        """Кеш свечи заменён целиком (загрузка с нуля, окна топ-коинов): прочитать заново."""
         with self._lock:
             self._candles.pop(self._symbol(symbol), None)
+
+    def refresh_candles(self, symbol=None):
+        """Хвост кеша докачан: ничего не сбрасываем — при следующем обращении _load сам подтянет только новые строки (или перечитает файл, если он изменился не только в конце)."""
 
     # ---------- окно для графика ----------
     def native_tf(self, symbol=None):

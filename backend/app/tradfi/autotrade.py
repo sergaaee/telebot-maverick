@@ -26,6 +26,7 @@ import os
 import time
 
 from .. import manage
+from ..timing import timings
 from ..tradelog import trade_error, trade_log
 from ..trading import EXCHANGE_LABELS
 from . import messages, tickers
@@ -128,13 +129,17 @@ class AutoTrader:
         for t in trades:
             for ex, rec in t["ex"].items():
                 if rec["status"] == "pending":
-                    self.try_open(sub, t, ex, rec, coin, say, calc_price)
+                    with timings.measure("auto.open", exchange=ex):
+                        self.try_open(sub, t, ex, rec, coin, say, calc_price)
                 elif rec["status"] == "closing":
-                    self.close(sub, t, ex, rec, rec.get("why", ""), coin, say)
+                    with timings.measure("auto.close", exchange=ex):
+                        self.close(sub, t, ex, rec, rec.get("why", ""), coin, say)
                 elif rec["status"] == "working":
-                    self.poll(sub, t, ex, rec, coin, say)
+                    with timings.measure("auto.poll", exchange=ex):
+                        self.poll(sub, t, ex, rec, coin, say)
                 elif rec["status"] == "open" and rec.get("own"):
-                    self.stack_sync(sub, t, ex, rec, coin, say)
+                    with timings.measure("auto.sync", exchange=ex):             # чтение позиции и ордеров на бирже, довыставление защиты
+                        self.stack_sync(sub, t, ex, rec, coin, say)
         for t in trades:
             if t["closed_at"] is not None:
                 self.verify(sub, t, coin, say)

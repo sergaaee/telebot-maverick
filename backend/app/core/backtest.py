@@ -10,6 +10,7 @@
 """
 import argparse
 import csv
+import io
 import json
 import os
 import shutil
@@ -30,12 +31,61 @@ def cache_path(exchange, symbol, tf, cache_dir=CACHE_DIR):
     return os.path.join(cache_dir, f"{key}_{symbol.replace('/', '').replace(':', '_')}_{tf}.csv")
 
 
+def read_cache_from(path, offset=0):
+    """Свечи [(ts,o,h,l,c)] из CSV-кеша начиная с байта offset и новое смещение (сколько байт файла разобрано). Читаются только ЦЕЛЫЕ строки: кеш дописывается на ходу,
+    и недописанный хвост (обрыв записи) не должен превратиться в свечу с обрезанным числом."""
+    rows, pos = [], offset
+    with open(path, "rb") as f:
+        f.seek(offset)
+        for line in f:
+            if not line.endswith(b"\n"):
+                break
+            pos += len(line)
+            if not line.strip():
+                continue
+            rows.append(tuple(float(x) if i else int(x) for i, x in enumerate(line.split(b","))))
+    return rows, pos
+
+
 def read_cache(path):
     """Свечи из CSV-кеша [(ts,o,h,l,c)] или [], если файла нет."""
     if not os.path.exists(path):
         return []
-    with open(path, newline="") as f:
-        return [tuple(float(x) if i else int(x) for i, x in enumerate(r)) for r in csv.reader(f)]
+    return read_cache_from(path)[0]
+
+
+def cache_tail(path, window=4096):
+    """Что нужно для докачки кеша, без чтения всего файла (на миллион свечей это секунды и сотни МБ): метки первой и последней свечи, где начинается последняя строка и где кончается
+    последняя целая. None — файл пуст или не читается как кеш (тогда читается целиком, как раньше)."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            first = f.readline()
+            base = max(0, size - window)
+            f.seek(base)
+            chunk = f.read()
+        end = chunk.rfind(b"\n")
+        if end < 0:
+            return None
+        body = chunk[:end]
+        start = body.rfind(b"\n") + 1
+        if start == 0 and base > 0:                                   # последняя строка длиннее окна: это не кеш свечей
+            return None
+        return {"first": int(first.split(b",")[0]), "last": int(body[start:].split(b",")[0]), "last_start": base + start, "end": base + end + 1}
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _append_rows(path, rows, cut=None):
+    """Дописывает свечи в конец кеша. cut — с какого байта начинать (там строка, которую заменяет первая из новых, или недописанный хвост); без cut — просто в конец. Одной записью:
+    читатель кеша видит либо старый файл, либо файл с новыми строками, а оборванный хвост пропускает (read_cache_from)."""
+    buf = io.StringIO()
+    csv.writer(buf).writerows(rows)
+    with open(path, "r+b") as f:
+        if cut is not None:
+            f.truncate(cut)
+        f.seek(0, 2)
+        f.write(buf.getvalue().encode())
 
 
 def _meta_path(path):
@@ -165,9 +215,11 @@ def _save_window(path, have, covered, tf_ms):
     os.replace(_windows_path(path) + ".tmp", _windows_path(path))
 
 
-def fetch_candles(exchange, symbol, tf, since_ms, cache_dir=CACHE_DIR, progress=None):
+def fetch_candles(exchange, symbol, tf, since_ms, cache_dir=CACHE_DIR, progress=None, result=True):
     """Скачивает свечи [since_ms, now] с кешем в CSV. Возвращает [(ts,o,h,l,c)].
-    progress(n_свечей, ts_последней_мс) вызывается по ходу загрузки (для фоновых задач).""" 
+    progress(n_свечей, ts_последней_мс) вызывается по ходу загрузки (для фоновых задач).
+    result=False — для сервера: список свечей не нужен, поэтому кеш не читается целиком (на миллион свечей это секунды процессора на каждую подгрузку), а новые свечи дописываются
+    в конец файла; возвращает None. Кеша нет или он начинается позже нужного — качается и сохраняется целиком, как и при result=True.""" 
     import ccxt
 
     os.makedirs(cache_dir, exist_ok=True)
@@ -178,30 +230,47 @@ def fetch_candles(exchange, symbol, tf, since_ms, cache_dir=CACHE_DIR, progress=
     legacy = os.path.join(cache_dir, name.replace(key + "_", "binance_", 1))  # кеш старых запусков с --exchange binance
     if not os.path.exists(path) and key != exchange and os.path.exists(legacy):
         shutil.copy(legacy, path)
+    tail = None
     if os.path.exists(path):
-        candles = read_cache(path)[:-1]  # последняя могла быть записана незавершённой старой версией — перекачаем
+        tail = None if result else cache_tail(path)
+        if tail is None:
+            candles = read_cache(path)[:-1]  # последняя могла быть записана незавершённой старой версией — перекачаем
     ex = getattr(ccxt, exchange)({"enableRateLimit": True})
     tf_ms = ex.parse_timeframe(tf) * 1000
     # докачиваем хвост; если кеш начинается позже нужного, качаем заново с нуля
     asked = _read_requested_since(path)
-    if candles and candles[0][0] > since_ms + tf_ms and not (asked is not None and asked <= since_ms):
+    first_ts = tail["first"] if tail else (candles[0][0] if candles else None)
+    if first_ts is not None and first_ts > since_ms + tf_ms and not (asked is not None and asked <= since_ms):
         print(f"  кеш {os.path.basename(path)} начинается позже нужного — качаю заново")
-        candles = []
+        candles, tail = [], None
+    elif tail:
+        print(f"  кеш {os.path.basename(path)}: докачиваю хвост")
     elif candles:
         print(f"  кеш {os.path.basename(path)}: {len(candles)} свечей, докачиваю хвост")
     else:
         print(f"  кеша нет ({os.path.basename(path)}), качаю с начала")
-    if not candles:
+    if not candles and not tail:
         with open(_meta_path(path), "w", encoding="utf-8") as f:   # запоминаем, с какой даты просили (актив мог появиться позже)
             json.dump({"requested_since": since_ms}, f)
-    cur = candles[-1][0] + tf_ms if candles else since_ms
+    # с хвостом кеша в памяти только НОВЫЕ свечи, а последняя строка файла перекачивается (как и раньше: она могла быть записана незавершённой)
+    cur = tail["last"] if tail else (candles[-1][0] + tf_ms if candles else since_ms)
     now = int(time.time() * 1000)
     closed_before = now // tf_ms * tf_ms  # свеча, которая ещё формируется, в кеш не попадает
+    flushed = [0]
 
     def save():
-        with open(path + ".tmp", "w", newline="") as f:
-            csv.writer(f).writerows(candles)
-        os.replace(path + ".tmp", path)
+        if not tail:
+            with open(path + ".tmp", "w", newline="") as f:
+                csv.writer(f).writerows(candles)
+            os.replace(path + ".tmp", path)
+            return
+        new = candles[flushed[0]:]
+        if not new:
+            return
+        # первая запись заменяет последнюю строку файла (её же и перекачали); не совпало (биржа начала позже) — дописываем после неё
+        cut = (tail["last_start"] if new[0][0] == tail["last"] else tail["end"]) if flushed[0] == 0 else None
+        _append_rows(path, new, cut)
+        flushed[0] = len(candles)
 
     pages = 0
     while cur < closed_before:
@@ -238,7 +307,7 @@ def fetch_candles(exchange, symbol, tf, since_ms, cache_dir=CACHE_DIR, progress=
         os.remove(_windows_path(path))        # кеш теперь сплошной, карта «окон» больше не нужна
     except OSError:
         pass
-    return candles
+    return None if tail else candles
 
 
 MAX_TPS = 3

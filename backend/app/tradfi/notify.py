@@ -182,8 +182,10 @@ class TradfiNotifier:
             st["since"], st["processed"] = latest or st["since"], latest or st["processed"]
             return self.save(sub)
         new = latest is not None and minute >= latest and latest > st["processed"]
-        news = self.full(sub, setup, minute, latest, paused) if new else self.track(sub, setup, minute, st["processed"])
-        self.run_auto(sub, setup, news)
+        with timings.measure("tradfi.notify.full" if new else "tradfi.notify.track", config=sub["name"]):
+            news = self.full(sub, setup, minute, latest, paused) if new else self.track(sub, setup, minute, st["processed"])
+        with timings.measure("tradfi.notify.auto", config=sub["name"]):                  # действия на биржах: чтение позиций и ордеров, отправка ордеров
+            self.run_auto(sub, setup, news)
         self.save(sub)
 
     def run_auto(self, sub, setup, news):
