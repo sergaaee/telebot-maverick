@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..data import TIMEFRAMES
+from ..timing import timings
 from .schema import BOOK_KINDS, CANDLE_INTERVALS
 
 MAX_GAP = 120            # сек: снимок, отстоящий от своего момента дальше, не используется
@@ -243,7 +244,7 @@ class TradfiStore:
         """Строка, которая меняется, когда в базе появились НОВЫЕ ПОЛУЧАСОВЫЕ данные стакана (снимок, среднее за 30 минут, L4) или пересобрано прошлое / заменён файл базы: по ней страница
         и страницы мониторинга и портфеля решают, пора ли пересчитывать стратегии. Минутные свечи и минутный стакан на неё не влияют — вход по перекосу возможен только на новой
         получасовке, поэтому раз в минуту ничего пересчитывать не нужно (позиции по сигналам досчитываются отдельно, по свечам, это дёшево)."""
-        with self._con() as con:
+        with timings.measure("tradfi.version"), self._con() as con:                   # если база занята записью обновления, чтение ждёт — по этому названию видно
             past = f"{self._meta(con, f'rev_past:{name}') or '0'}.{self._meta(con, 'created_utc') or ''}"
             books = [con.execute("SELECT ts FROM book WHERE instrument = ? AND kind = ? ORDER BY ts DESC LIMIT 1", (name, kind)).fetchone()
                      for kind in BOOK_KINDS.values()]

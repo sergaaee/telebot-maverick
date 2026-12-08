@@ -8,6 +8,7 @@ import time
 from .. import monitor
 from ..schemas import BacktestParams
 from ..service import ParamError, effective_params
+from ..timing import timings
 from .service import run_tradfi
 
 ID_BASE = 1_000_000                      # номера строк портфеля: у конфигов TradFi — ID_BASE + номер подписки (с номерами крипто-конфигов не пересекаются)
@@ -28,7 +29,8 @@ def result_of(store, defaults, sub):
         hit = _results.get(key)
         if hit and now - hit[0] < TTL:
             return hit[1]
-    res = run_tradfi(store, effective_params(defaults, BacktestParams(**sub["params"])))
+    with timings.measure("tradfi.result", config=sub["name"]):                  # расчёт конфига не из памяти (новые получасовые данные или изменённые настройки)
+        res = run_tradfi(store, effective_params(defaults, BacktestParams(**sub["params"])))
     with _lock:
         _results[key] = (now, res)
         for old in sorted(_results, key=lambda k: _results[k][0])[:-24]:

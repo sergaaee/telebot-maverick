@@ -2,6 +2,7 @@
 import json
 import os
 import threading
+import time
 from bisect import bisect_left, bisect_right
 
 from .core import backtest
@@ -51,6 +52,7 @@ class DataStore:
         self._latest = {}               # id источника -> (mtime, последний отчёт)
         self._coins = {}                # id источника -> (mtime, {время отчёта: [(монета, Coin Index)]})
         self._candles = {}              # символ -> (mtime, свечи, времена)
+        self._stamp = None              # (когда, отметка данных) — см. stamp()
         self._extra = self._load_extra()  # активы, добавленные из интерфейса
         self._tradfi = None             # база режима TradFi (marketdata.db), создаётся при первом обращении
 
@@ -302,6 +304,28 @@ class DataStore:
             return (key, [*prev[1], *rows], [*prev[2], *[r[0] for r in rows]], {"end": end, "edges": _edges(path, end)})
         except (OSError, ValueError):
             return None
+
+    def stamp(self):
+        """Отметка данных, от которых зависит расчёт стратегии: файлы отчётов всех источников и файлы свечей в кеше (актив и топ-коины). Пока она не изменилась,
+        готовый расчёт можно не повторять (monitor.cached_result). Читается из каталога без разбора файлов; результат помнится на секунду-другую."""
+        now = time.monotonic()
+        with self._lock:
+            hit = self._stamp
+            if hit and now - hit[0] < 2.0:
+                return hit[1]
+        files = []
+        try:
+            with os.scandir(self.s.cache_dir) as it:
+                for e in it:
+                    if e.name.endswith((".csv", ".windows", ".meta.json")):
+                        st = e.stat()
+                        files.append((e.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
+        value = (tuple((k, _mtime(v.file)) for k, v in self.s.sources.items()), tuple(sorted(files)))
+        with self._lock:
+            self._stamp = (now, value)
+        return value
 
     def candles(self, symbol=None):
         return self._load(symbol)[1]
