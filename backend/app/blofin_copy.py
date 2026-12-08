@@ -262,7 +262,7 @@ class BlofinCopyAdapter(BlofinAdapter):
             size = None if size is None or size < 0 else size
             sl, tp = _d(r.get("slTriggerPrice")), _d(r.get("tpTriggerPrice"))
             if sl and sl > 0:
-                out.append({"kind": "stop", "price": sl, "size": size})
+                out.append({"kind": "stop", "price": sl, "size": None})                       # стоп — всегда на всю позицию: размер при перестановке берётся заново (позиция могла уменьшиться)
             if tp and tp > 0:
                 out.append({"kind": "take", "price": tp, "size": size})
         return out
@@ -283,11 +283,31 @@ class BlofinCopyAdapter(BlofinAdapter):
                                 "tpTriggerPrice": text_num(e["price"]) if e["kind"] == "take" else None, "createTime": r.get("createTime")})
         return out
 
-    def _tpsl_order(self, m, order_id, kind, contracts, price):
-        """Стоп / тейк позиции: contracts — число контрактов (None — вся позиция, -1). -> составной id."""
+    def _whole_size(self, m, order_id):
+        """Сколько контрактов позиции сейчас можно закрыть (для стопа «на всю позицию»). None — позиция не нашлась."""
+        pos = next((p for p in self._positions_raw(m["instId"], order_id) if p["id"] == str(order_id)), None)
+        return pos["contracts"] if pos else None
+
+    def _tpsl_order(self, m, order_id, kind, contracts, price, whole=None):
+        """Стоп / тейк позиции: contracts — число контрактов (None — вся позиция: берём её текущий размер; в документации для этого «-1», но живая биржа отвечает на него
+        «Amount of contracts must be positive integer» [200051] — «-1» остаётся запасным вариантом, если размер позиции узнать не удалось или биржа не приняла явный). -> составной id.
+        whole — размер позиции, если он уже известен (иначе читается с биржи)."""
         trig = self._price_text(m, price)
-        body = {"orderId": str(order_id), "size": "-1" if contracts is None else text_num(contracts), ("slTriggerPrice" if kind == "stop" else "tpTriggerPrice"): trig}
-        self._post(f"{CP}/trade/place-tpsl-by-order", self._with_broker(body), "стоп" if kind == "stop" else "тейк")
+        what = "стоп" if kind == "stop" else "тейк"
+        key = "slTriggerPrice" if kind == "stop" else "tpTriggerPrice"
+        sizes = [text_num(contracts)] if contracts is not None else []
+        if contracts is None:
+            size = whole if whole is not None else self._whole_size(m, order_id)
+            sizes = ([text_num(size)] if size else []) + ["-1"]
+        first = None
+        for size in sizes:
+            try:
+                self._post(f"{CP}/trade/place-tpsl-by-order", self._with_broker({"orderId": str(order_id), "size": size, key: trig}), what)
+                break
+            except BlofinError as e:
+                first = first or e
+                if size == sizes[-1]:
+                    raise first
         return self._eid(order_id, {"kind": kind, "price": Decimal(trig)})
 
     def _cancel_all(self, order_id):
@@ -339,7 +359,7 @@ class BlofinCopyAdapter(BlofinAdapter):
         parts, warns = self._split_takes(m, symbol, contracts, takes)
         try:
             if stop:
-                placed.append({"kind": "stop", "id": self._tpsl_order(m, order_id, "stop", None, stop), "price": stop, "amount": float(contracts * s["cv"])})
+                placed.append({"kind": "stop", "id": self._tpsl_order(m, order_id, "stop", None, stop, whole=contracts), "price": stop, "amount": float(contracts * s["cv"])})
             for price, share, part in parts:
                 placed.append({"kind": "take", "id": self._tpsl_order(m, order_id, "take", part, price), "price": price, "share": float(share), "amount": float(part * s["cv"])})
             self._expect_live(order_id, [x["id"] for x in placed])

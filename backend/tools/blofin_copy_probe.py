@@ -118,7 +118,9 @@ def run(p, inst="BTC-USDT", market=False, tpsl=False, confirm=lambda text: False
         out(f"\nid позиции: {pos_id or 'НЕ НАЙДЕН'} (в ответе на ордер: {find_id(placed) or 'нет'}; новых позиций: {len(fresh)})")
         if pos_id and tpsl:
             stop = text_num(round_step(Decimal(str(mark)) * Decimal("0.5"), tick))
-            p.call("4. СТОП по ордеру (только стоп, на всю позицию)", "POST", f"{CP}/trade/place-tpsl-by-order", body={"orderId": pos_id, "slTriggerPrice": stop, "size": "-1"})
+            st, resp = p.call("4. СТОП по ордеру, размер -1 (так «вся позиция» описана в документации)", "POST", f"{CP}/trade/place-tpsl-by-order", body={"orderId": pos_id, "slTriggerPrice": stop, "size": "-1"})
+            if not (st == 200 and isinstance(resp, dict) and str(resp.get("code")) == "0"):          # живая биржа -1 не принимает (200051): бот ставит стоп явным размером позиции
+                p.call("4б. СТОП по ордеру, размер = вся позиция явным числом", "POST", f"{CP}/trade/place-tpsl-by-order", body={"orderId": pos_id, "slTriggerPrice": stop, "size": size})
             top = text_num(round_step(Decimal(str(mark)) * Decimal("1.5"), tick))
             p.call("5. ТЕЙК по ордеру (только тейк, часть позиции)", "POST", f"{CP}/trade/place-tpsl-by-order", body={"orderId": pos_id, "tpTriggerPrice": top, "size": size})
             p.call("записи TP/SL позиции", "GET", f"{CP}/trade/pending-tpsl-by-order", {"orderId": pos_id})

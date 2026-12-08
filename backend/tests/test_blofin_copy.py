@@ -32,6 +32,7 @@ class FakeCopy(FakeBlofin):
         self.hist = []                     # история ордеров (новые первыми)
         self.clev = {}
         self.swallow_tpsl = False          # биржа отвечает «успех», но TP/SL не сохраняет
+        self.accept_whole = False          # принимать ли size = -1 («вся позиция», как в документации); живая биржа его отвергает (200051)
         self.drop_response = False         # ответ на следующий place-order теряется (обрыв связи)
         self.no_order_id = None            # ответ на place-order без id ордера: "empty" — data = [], "noid" — запись без поля orderId
         self.instruments_down = False
@@ -205,8 +206,10 @@ class FakeCopy(FakeBlofin):
         if tp and (Decimal(tp) - mark) * d <= 0:
             return self.err(102037 if d == 1 else 102039, "take on the wrong side of the mark price")
         size = Decimal(b["size"])
-        if size != -1 and size > p["avail"]:
-            return self.err(152002, "size is larger than the position")
+        if size == -1 and not self.accept_whole:                                           # документация обещает «-1 = вся позиция», живая биржа так не отвечает
+            return self.err(200051, "Amount of contracts must be positive integer")
+        if size != -1 and (size <= 0 or size > p["avail"]):
+            return self.err(152002 if size > 0 else 200051, "size is larger than the position" if size > 0 else "Amount of contracts must be positive integer")
         if not self.swallow_tpsl:
             self.rec.setdefault(b["orderId"], []).append({"orderId": b["orderId"], "instId": p["inst"], "marginMode": "isolated", "positionSide": "NET", "tpTriggerPrice": tp or "", "tpOrderPrice": "-1" if tp else "",
                                                           "slTriggerPrice": sl or "", "slOrderPrice": "-1" if sl else "", "size": b["size"], "state": "effective", "leverage": "20", "createTime": self.now()})
@@ -270,8 +273,15 @@ def hedged():
 
 
 def tp_view(fake, oid):
-    """Записи TP/SL позиции как (тип, цена, размер)."""
-    return sorted(("sl" if r["slTriggerPrice"] else "tp", Decimal(r["slTriggerPrice"] or r["tpTriggerPrice"]), Decimal(r["size"])) for r in fake.rec.get(oid, []))
+    """Записи TP/SL позиции как (тип, цена, размер). Стоп «на всю позицию» — размер -1, если на бирже он записан явным числом, равным текущему остатку позиции
+    (живая биржа «-1» не принимает); любой другой размер стопа остаётся числом и ломает ожидание теста."""
+    pos, out = fake.bp.get(oid), []
+    for r in fake.rec.get(oid, []):
+        kind, size = ("sl" if r["slTriggerPrice"] else "tp"), Decimal(r["size"])
+        if kind == "sl" and pos is not None and size == pos["avail"]:
+            size = Decimal(-1)
+        out.append((kind, Decimal(r["slTriggerPrice"] or r["tpTriggerPrice"]), size))
+    return sorted(out)
 
 
 def only_pos(fake):
@@ -816,3 +826,49 @@ def test_the_order_id_is_read_from_the_live_answer_and_from_the_documented_one_w
     res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 100)])
     assert res["entry_order"] == next(iter(fake.bp)) and "order_no_id" not in events and "order_reconciled" not in events
     assert tp_view(fake, res["entry_order"])
+
+
+# ---------- размер стопа «на всю позицию»: явный, «-1» биржа не принимает (200051) ----------
+def tpsl_sizes(fake):
+    return [c["body"]["size"] for c in fake.writes(CP + "trade/place-tpsl-by-order")]
+
+
+def test_the_stop_goes_out_with_the_explicit_position_size_and_minus_one_is_never_sent_first():
+    a, fake = make()
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
+    assert tpsl_sizes(fake) == ["100", "50", "50"]                                                                      # стоп — весь объём входа, без пробы «-1»
+    assert tp_view(fake, res["entry_order"])[0] == ("sl", Decimal("3500"), Decimal(-1))
+
+
+def test_a_stop_restored_after_a_partial_close_covers_only_what_is_left():
+    a, fake = make()
+    res = a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 50), (3800.0, 50)])
+    oid = res["entry_order"]
+    a.close_amount(XAU_SYM, "long", 0.02, entry=oid)                                                       # закрыто 20 из 100 контрактов
+    assert fake.bp[oid]["avail"] == 80
+    n = a.cancel_ids(XAU_SYM, [f"{oid}:tp:3800"])                                                           # снятие тейка = снять всё и поставить заново остальное
+    assert n == 1
+    view = tp_view(fake, oid)
+    assert view[0] == ("sl", Decimal("3500"), Decimal(-1)) and [v[0] for v in view] == ["sl", "tp"]       # стоп восстановлен на остаток (80), а не на прежние 100
+    r = a.own_stop(XAU_SYM, "long", 0.08, 3520.0, entry=oid)
+    assert r["status"] == "sent" and tp_view(fake, oid)[0] == ("sl", Decimal("3520"), Decimal(-1))
+
+
+def test_minus_one_is_the_fallback_when_the_position_size_cannot_be_read():
+    a, fake = make()
+    fake.accept_whole = True
+    a.open_market(XAU_SYM, "long", 360.0, 3)
+    oid = next(iter(fake.bp))
+    a._whole_size = lambda m, order_id: None
+    a._tpsl_order(a._market(XAU_SYM, closing=True), oid, "stop", None, 3500.0)
+    assert tpsl_sizes(fake) == ["-1"] and fake.rec[oid][0]["size"] == "-1"
+
+
+def test_when_the_exchange_takes_neither_size_the_entry_is_rolled_back_and_the_error_names_the_reason():
+    a, fake = make()
+    a._whole_size = lambda m, order_id: None                                                                 # размер не узнать, а «-1» биржа не принимает
+    orig = a._tpsl_order
+    a._tpsl_order = lambda m, order_id, kind, contracts, price, whole=None: orig(m, order_id, kind, contracts, price)
+    with pytest.raises(ExchangeError) as e:
+        a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 100)])
+    assert "стоп/тейки не поставлены" in str(e.value) and "200051" in str(e.value) and not fake.bp and not fake.rec
