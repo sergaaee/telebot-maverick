@@ -965,9 +965,9 @@ def test_the_contract_matrix_runs_every_step_cleans_up_and_prints_a_summary():
     text = "\n".join(lines)
     summary = text.split("СВОДКА")[1]
     assert not fake.bp and not fake.rec and not fake.rest and not fake.crec and SECRET not in text and PASS not in text
-    for label in ("K1.", "K2.", "K3.", "K4.", "K5.", "K6.", "K7.", "K8.", "K9.", "K10."):
+    for label in ("D1.", "D2.", "D3.", "D4.", "D5.", "D6.", "D7.", "D8.", "D9.", "K1.", "K2.", "K3.", "K8.", "K9.", "K10."):
         assert label in summary
-    assert "K6. снять ОДИН тейк по algoId" in summary                                                            # тейк снимается по своему algoId, остальные записи остаются
+    assert "D4. снять ОДИН тейк по algoId" in summary                                                            # тейк снимается по своему algoId, остальные записи остаются
     cancelled = [c["body"]["algoId"] for c in fake.writes(CP + "trade/cancel-tpsl-by-contract")]
     assert cancelled and len(set(cancelled)) == len(cancelled)                                                    # каждая запись снята ровно один раз
 
