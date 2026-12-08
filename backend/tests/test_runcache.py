@@ -63,6 +63,8 @@ CASES = [
     {"side": "both", "sl_market": True, "pyramid_enabled": True, "pyramid_max": 3, "pyramid_pct": 10, "trade_pct": 20, "pyramid_avg": True},
     {"side": "both", "entry_limit_pct": 0.15, "entry_limit_dir": "pullback", "entry_limit_ttl_h": 2},
     {"side": "both", "entry_limit_pct": 0.1, "entry_limit_dir": "breakout", "entry_limit_ttl_h": 1.5, "pyramid_enabled": True, "pyramid_max": 2, "pyramid_pct": 10, "trade_pct": 20},
+    {"side": "both", "be_after_move_pct": 0.2},
+    {"side": "both", "be_after_move_pct": 0.2, "pyramid_enabled": True, "pyramid_max": 3, "pyramid_pct": 10, "trade_pct": 20, "pyramid_avg": True},
     {"side": "both", "weekdays_only": True, "liquidation_sim": True, "leverage": 10, "tps": [{"pct": 1, "share": 50}, {"pct": 2, "share": 50}], "be_after_tp1": True},
 ]
 

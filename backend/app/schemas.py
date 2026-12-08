@@ -85,6 +85,7 @@ class BacktestParams(BaseModel):
     confirm: Optional[int] = Field(None, ge=1, le=100)
     tps: Optional[list[TpLevel]] = Field(None, min_length=1, max_length=3, description="тейки частями (1–3), доли в сумме 100%")
     be_after_tp1: Optional[bool] = None
+    be_after_move_pct: Optional[float] = Field(None, ge=0, le=100, description="стоп переносится в цену входа, когда цена ушла в пользу позиции на столько % (не дожидаясь тейка); пусто или 0 — выключено. Только бэктест")
     tp_pct: Optional[float] = Field(None, gt=0, le=100, description="устарело: один тейк на 100% (если tps не передан)")
     sl_pct: Optional[float] = Field(None, gt=0, le=100)
     size: Optional[float] = Field(None, gt=0, description="устарело: размер в единицах актива (в бэктесте интерфейса не используется)")

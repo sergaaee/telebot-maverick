@@ -173,8 +173,8 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
     setTimeout(() => setCfgMsg(null), 4000);
   };
   const toMonitor = async () => {
-    if (coin || deepCoin || dual || tf) {
-      setCfgMsg(tf ? 'Режим «TradFi» работает только в бэктесте и в собственных сигналах панели TradFi: в мониторинг и общий список конфигов бота его добавить нельзя; сигналы в Telegram и автоторговля по нему включаются в разделе «Сигналы в Telegram».' : 'Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
+    if (coin || deepCoin || dual || tf || (p.be_after_move_pct ?? 0) > 0) {
+      setCfgMsg((p.be_after_move_pct ?? 0) > 0 && !tf && !coin && !deepCoin && !dual ? '«В безубыток после движения» пока работает только в бэктесте — в мониторинг такой конфиг добавить нельзя: на бирже бот стоп после такого движения не переносит. Очистите это поле (или используйте перенос после 1-го тейка).' : tf ? 'Режим «TradFi» работает только в бэктесте и в собственных сигналах панели TradFi: в мониторинг и общий список конфигов бота его добавить нельзя; сигналы в Telegram и автоторговля по нему включаются в разделе «Сигналы в Telegram».' : 'Режимы входа с Coin Index и «Два источника» пока работают только в бэктесте — в мониторинг их добавить нельзя (переключите «Вход по» на Deep).');
       setTimeout(() => setCfgMsg(null), 9000);
       return;
     }
@@ -407,6 +407,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
 
       <Section title="Выход и издержки" help="groupExit">
         <TpEditor tps={p.tps} be={p.be_after_tp1} onChange={(t, b) => onChange({ ...p, tps: t, be_after_tp1: b })} />
+        <Num label="В безубыток после движения" help="be_after_move_pct" value={p.be_after_move_pct} step={0.1} suffix="%" placeholder="выкл" onChange={(v) => set('be_after_move_pct', v == null || v <= 0 ? null : v)} />
         <Num label="Стоп-лосс" help="sl_pct" value={p.sl_pct} step={0.5} suffix="%" onChange={num('sl_pct')} />
         <Num label="Депозит" help="deposit" value={p.deposit} step={1000} suffix="$" onChange={num('deposit')} />
         <Num label="Доля депозита на сделку" help="trade_pct" value={p.trade_pct} step={1} suffix="%" onChange={num('trade_pct')} />
