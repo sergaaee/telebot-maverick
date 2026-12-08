@@ -280,15 +280,21 @@ class Run:
             self.cur["error"] = f"{type(e).__name__}: {e}"
             self.out(f"   ❌ сбой: {self.cur['error']}")
         finally:
+            self.cur["work_to"] = len(self.rec.log)                                           # всё после этой точки — уборка, а не сам сценарий
             left = self.cleanup()
             self.cur["to"] = len(self.rec.log)
         self.check(not left, "после сценария на контракте не осталось позиций и ордеров", left)
         ok = not self.cur["error"] and all(c["ok"] for c in self.cur["checks"])
         if not ok:
-            self.out("   — последние обмены с биржей в этом сценарии —")
-            for x in self.rec.log[self.cur["from"]:self.cur["to"]][-10:]:
+            self.out("   — запросы сценария, которые что-то меняли или получили отказ (без уборки) —")
+            work = [x for x in self.rec.log[self.cur["from"]:self.cur["work_to"]] if x["method"] != "GET" or not self.accepted(x)]
+            for x in work[-14:]:
                 self.out("   " + show_exchange(x).replace("\n", "\n   "))
         return ok
+
+    @staticmethod
+    def accepted(x):
+        return x["status"] == 200 and isinstance(x["payload"], dict) and str(x["payload"].get("code")) == "0"
 
     def run_all(self, keys=None, keep_going=False):
         todo = [s for s in SCENARIOS if not keys or s[0] in keys]
@@ -340,7 +346,8 @@ class Run:
         if all(s is not None and s > 0 for s in sizes):
             self.check(sum(sizes) == self.contracts_of(row), "тейки вместе закрывают всю позицию", [text_num(s) for s in sizes])
         stop_sizes = [v[2] for v in view if v[0] == "sl"]
-        self.observe(f"размер записи стопа на бирже: {[text_num(s) if s is not None else None for s in stop_sizes]} (ставился -1 = вся позиция)")
+        self.check(stop_sizes and all(sz is not None and (sz < 0 or sz == self.contracts_of(row)) for sz in stop_sizes), "стоп записан на всю позицию (размер = объёму позиции)",
+                   [text_num(sz) if sz is not None else None for sz in stop_sizes])
         self.check(self.ad.stop_prices(self.sym, side) and self.near(self.ad.stop_prices(self.sym, side)[0], lv["stop"]), "адаптер видит стоп (stop_prices)", self.ad.stop_prices(self.sym, side))
         ids = {str(o["id"]) for o in res["orders"]}
         self.check(ids and ids <= self.ad.live_order_ids(self.sym), "id стопа и тейков из ответа входа есть среди live_order_ids", [sorted(ids), sorted(self.ad.live_order_ids(self.sym))])

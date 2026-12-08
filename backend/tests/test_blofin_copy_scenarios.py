@@ -69,7 +69,7 @@ def test_a_failed_scenario_is_reported_stops_the_run_and_still_cleans_up():
     assert run.run_all() == 1
     text = "\n".join(lines)
     assert len(run.results) == 1 and run.results[0]["error"] and "стоп/тейки не поставлены" in run.results[0]["error"]
-    assert "❌" in text and "последние обмены с биржей" in text and "Прогон остановлен" in text and "--keep-going" in text and clean(fake)
+    assert "❌" in text and "запросы сценария, которые что-то меняли" in text and "place-order" in text and "place-tpsl-by-order" in text and "Прогон остановлен" in text and "--keep-going" in text and clean(fake)
 
 
 def test_keep_going_runs_the_remaining_scenarios_after_a_failure():
