@@ -32,6 +32,7 @@ class FakeCopy(FakeBlofin):
         self.hist = []                     # история ордеров (новые первыми)
         self.clev = {}
         self.swallow_tpsl = False          # биржа отвечает «успех», но TP/SL не сохраняет
+        self.tpsl_model = "free"           # сколько записей TP/SL допускает позиция: "free" — любые, "one" — одна на позицию, "pool" — сумма размеров записей не больше позиции (отказ 200108)
         self.accept_whole = False          # принимать ли size = -1 («вся позиция», как в документации); живая биржа его отвергает (200051)
         self.drop_response = False         # ответ на следующий place-order теряется (обрыв связи)
         self.no_order_id = None            # ответ на place-order без id ордера: "empty" — data = [], "noid" — запись без поля orderId
@@ -210,6 +211,10 @@ class FakeCopy(FakeBlofin):
             return self.err(200051, "Amount of contracts must be positive integer")
         if size != -1 and (size <= 0 or size > p["avail"]):
             return self.err(152002 if size > 0 else 200051, "size is larger than the position" if size > 0 else "Amount of contracts must be positive integer")
+        have = self.rec.get(b["orderId"], [])
+        taken = sum((p["avail"] if Decimal(r["size"]) == -1 else Decimal(r["size"])) for r in have)
+        if have and (self.tpsl_model == "one" or (self.tpsl_model == "pool" and taken + (p["avail"] if size == -1 else size) > p["avail"])):
+            return self.err(200108, "There is already a take-profit/stop-loss order, please do not add it again.")
         if not self.swallow_tpsl:
             self.rec.setdefault(b["orderId"], []).append({"orderId": b["orderId"], "instId": p["inst"], "marginMode": "isolated", "positionSide": "NET", "tpTriggerPrice": tp or "", "tpOrderPrice": "-1" if tp else "",
                                                           "slTriggerPrice": sl or "", "slOrderPrice": "-1" if sl else "", "size": b["size"], "state": "effective", "leverage": "20", "createTime": self.now()})
@@ -872,3 +877,39 @@ def test_when_the_exchange_takes_neither_size_the_entry_is_rolled_back_and_the_e
     with pytest.raises(ExchangeError) as e:
         a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0, takes=[(3700.0, 100)])
     assert "стоп/тейки не поставлены" in str(e.value) and "200051" in str(e.value) and not fake.bp and not fake.rec
+
+
+# ---------- матрица возможностей TP/SL (tools/blofin_copy_probe.py --matrix) ----------
+def matrix_on(fake):
+    from tools.blofin_copy_probe import matrix
+    lines = []
+    p = probe_on(fake)[0]
+    p.out = lines.append
+    return matrix, p, lines
+
+
+@pytest.mark.parametrize("model", ["free", "one", "pool"])
+def test_the_matrix_reports_what_the_exchange_took_and_refused_and_cleans_up(model):
+    fake = FakeCopy()
+    fake.tpsl_model = model
+    matrix, p, lines = matrix_on(fake)
+    assert matrix(p, "XAU-USDT", confirm=lambda t: True) == 0
+    text = "\n".join(lines)
+    summary = text.split("СВОДКА")[1]
+    assert not fake.bp and not fake.rec and not fake.rest and SECRET not in text and PASS not in text
+    refused = [l for l in summary.splitlines() if "ОТКАЗ 200108" in l]
+    labels = " ".join(refused)
+    if model == "free":
+        assert not refused
+    elif model == "one":
+        assert "A2." in labels and "A4." in labels and "C1б." in labels and "C3б." in labels
+    else:                                                                                                       # сумма размеров: тейк после стопа на всю позицию и «лишние» записи — отказ, части позиции — нет
+        assert "A2." in labels and "A4." in labels and "C2." in labels and "C4." in labels
+        assert "C1б." not in labels and "C3б." not in labels
+
+
+def test_the_matrix_needs_a_confirmation_and_sends_no_order_without_it():
+    fake = FakeCopy()
+    matrix, p, lines = matrix_on(fake)
+    assert matrix(p, "XAU-USDT", confirm=lambda t: False) == 0
+    assert not fake.writes() and "Отменено" in "\n".join(lines)
