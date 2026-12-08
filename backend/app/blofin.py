@@ -21,6 +21,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
@@ -87,9 +88,32 @@ class BlofinError(ExchangeError):
         self.code, self.status, self.raw = (str(code) if code is not None else None), status, raw
 
 
+_local = threading.local()
+
+
+def _session():
+    """Сессия requests своего потока: чтения (GET) идут по уже открытому соединению. Раньше каждый запрос открывал новое — TCP и TLS до биржи заново, на дальнем сервере это
+    1–2 с на каждое чтение при проходе автоторговли раз в 10 с. Сессия на поток, а не общая: соединения не делятся между потоками."""
+    session = getattr(_local, "session", None)
+    if session is None:
+        import requests
+        session = _local.session = requests.Session()
+    return session
+
+
 def _requests_transport(method, url, headers, body, timeout):
     import requests
-    r = requests.request(method, url, headers=headers, data=body if body else None, timeout=timeout)
+    kw = {"headers": headers, "data": body if body else None, "timeout": timeout}
+    if method == "GET":                                            # ордера (POST, DELETE) по-прежнему идут по новому соединению: оборванное из пула не должно сорвать ордер
+        try:
+            r = _session().request(method, url, **kw)
+        except requests.exceptions.ConnectionError as e:
+            if isinstance(e, requests.exceptions.ConnectTimeout):
+                raise
+            _local.session = None                                  # сервер закрыл соединение из пула: чтение безопасно повторить на новом
+            r = requests.request(method, url, **kw)
+    else:
+        r = requests.request(method, url, **kw)
     try:
         payload = r.json() if r.content else None
     except ValueError:

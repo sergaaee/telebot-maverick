@@ -8,10 +8,12 @@ import time
 from .core import tradingweek
 from .legacy_off import LEGACY_OFF
 from .schemas import BacktestParams
+from .timing import timings
 from .service import ParamError, run_backtest
 
 _cache, _lock = {}, threading.Lock()
-TTL = 20.0                                              # секунд: страница опрашивает раз в ~30 с, повторные расчёты одинаковых параметров не нужны
+TTL = 20.0                                              # секунд: сколько расчёт годен безусловно (данные при этом могут быть и без отметки)
+MAX_AGE = 600.0                                         # секунд: сколько он годен, пока файлы отчётов и свечей не менялись (время тоже входит в расчёт топ-коинов, поэтому не бесконечно)
 
 
 def _view(res, price, latest, candle_ts, name, config_id, auto, paused, detail=False):
@@ -84,21 +86,51 @@ def compact(view):
     return v
 
 
+_flight = [threading.Lock() for _ in range(32)]
+
+
+def _stamp(store):
+    """Отметка данных хранилища (файлы отчётов и свечей); None — хранилище её не даёт (тогда действует только TTL)."""
+    fn = getattr(store, "stamp", None)
+    if fn is None:
+        return None
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
+def _fresh(hit, now, stamp):
+    """Готовый расчёт годен, если ему меньше TTL секунд, либо данные с тех пор не менялись (отметка та же) и ему меньше MAX_AGE секунд."""
+    age = now - hit[0]
+    return age < TTL or (stamp is not None and hit[2] == stamp and age < MAX_AGE)
+
+
 def cached_result(store, defaults, params, available_fn=None):
-    """Результат расчёта стратегии с краткой (TTL) памятью: страница мониторинга, портфель и бот не считают одно и то же дважды подряд."""
+    """Результат расчёта стратегии с памятью: страница мониторинга, портфель и бот не считают одно и то же заново. Расчёт зависит только от параметров и данных (файлы отчётов и свечей),
+    поэтому пока файлы не менялись, он годен до MAX_AGE секунд (страница опрашивает раз в ~30 с — раньше каждый опрос пересчитывал все конфиги); изменились — считается заново.
+    Одинаковый расчёт, запрошенный сразу двумя запросами, выполняется один раз: второй ждёт первого."""
     if params.get("entry_mode") == "tradfi":
         raise ParamError("Режим «TradFi» работает только в бэктесте и в собственных сигналах панели TradFi: в мониторинге его нет; сигналы в Telegram и автоторговля по нему — в разделе «Сигналы в Telegram»")
     key = json.dumps(params, sort_keys=True, default=str)
+    stamp = _stamp(store)
     now = time.monotonic()
     with _lock:
         hit = _cache.get(key)
-        if hit and now - hit[0] < TTL:
+        if hit and _fresh(hit, now, stamp):
             return hit[1]
-    res = run_backtest(store, defaults, BacktestParams(**{**LEGACY_OFF, **params}), available_fn=available_fn)
-    with _lock:
-        _cache[key] = (now, res)
-        if len(_cache) > 64:
-            _cache.pop(next(iter(_cache)))
+    with _flight[hash(key) % len(_flight)]:
+        now = time.monotonic()
+        with _lock:
+            hit = _cache.get(key)
+            if hit and _fresh(hit, now, stamp):                  # пока ждали, этот же расчёт закончил другой запрос
+                return hit[1]
+        with timings.measure("crypto.backtest", symbol=params.get("symbol")):
+            res = run_backtest(store, defaults, BacktestParams(**{**LEGACY_OFF, **params}), available_fn=available_fn)
+        with _lock:
+            _cache[key] = (now, res, stamp)
+            if len(_cache) > 64:
+                _cache.pop(next(iter(_cache)))
     return res
 
 

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional
@@ -49,6 +50,16 @@ def _adapter(request, db, exchange="hyperliquid"):
 
 def _adapters(request, db):
     return adapters_for(db, request.state.user["id"])
+
+
+def _gather(fn, items):
+    """fn(элемент) для каждого элемента одновременно: запросы к биржам ждут сеть, а не процессор, и по очереди несколько бирж по 1–4 с давали десяток секунд.
+    Результаты — в порядке items; fn сама обрабатывает свои ошибки."""
+    items = list(items)
+    if len(items) < 2:
+        return [fn(x) for x in items]
+    with ThreadPoolExecutor(max_workers=min(len(items), 8)) as pool:
+        return list(pool.map(fn, items))
 from .trading import adapter_for, adapters_for
 
 
@@ -571,10 +582,12 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
                         if r["params"].get("entry_mode") != "tradfi"]       # режим TradFi только в бэктесте
         ads = _adapters(request, db)
         subs = db.tradfi_subs(uid)                                    # конфиги TradFi (раздел «Сигналы в Telegram»): расчёт по их настройкам и статусы позиций на биржах
+        with timings.measure("monitor.accounts"):                      # капитал на биржах: все биржи опрашиваются одновременно
+            accounts = dict(zip(ads, _gather(lambda a: manage_mod.account_quick(a, uid), ads.values())))
         return {"entries": entries, "tradfi": [tradfi_views.entry(store, s.defaults, sub, tradfi_notifier.trades_of(sub)) for sub in subs],
                 "log": db.list_auto_log(uid, 50), "exchange": ads["hyperliquid"].describe(), "bot": watchdog.bot_status(db),
-                "account": manage_mod.account_quick(ads["hyperliquid"], uid),
-                "exchanges": {n: a.describe() for n, a in ads.items()}, "accounts": {n: manage_mod.account_quick(a, uid) for n, a in ads.items()},
+                "account": accounts["hyperliquid"],
+                "exchanges": {n: a.describe() for n, a in ads.items()}, "accounts": accounts,
                 "data": {"source": "Binance (свечи)", "now": int(time.time() * 1000)}}
 
     @app.get("/api/monitor/tradfi/{sub_id}")
@@ -782,16 +795,19 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
             rows = portfolio.collect(store, s.defaults, db.list_configs(uid), available_fn)
         with timings.measure("portfolio.tradfi"):                   # расчёты конфигов TradFi
             rows += [tradfi_views.portfolio_row(store, s.defaults, sub) for sub in db.tradfi_subs(uid)]
-        real = None
-        for name, ad in _adapters(request, db).items():             # реальные счета всех подключённых бирж складываются (Hyperliquid в USDC, Bybit в USDT — оба ≈ доллар)
-            if not ad.real:
-                continue
+
+        def snapshot(item):
+            name, ad = item
             try:
                 with timings.measure("portfolio.exchange", exchange=name):
-                    one = {"equity": ad.account().get("equity") or 0.0, "positions": ad.positions()}
+                    return {"equity": ad.account().get("equity") or 0.0, "positions": ad.positions()}
             except Exception:                      # биржа недоступна — её в блоке «реальная биржа» нет
-                continue
-            real = one if real is None else {"equity": real["equity"] + one["equity"], "positions": real["positions"] + one["positions"]}
+                return None
+        real = None
+        # реальные счета всех подключённых бирж складываются (Hyperliquid в USDC, Bybit в USDT — оба ≈ доллар); опрашиваются одновременно
+        for one in _gather(snapshot, [(n, a) for n, a in _adapters(request, db).items() if a.real]):
+            if one is not None:
+                real = one if real is None else {"equity": real["equity"] + one["equity"], "positions": real["positions"] + one["positions"]}
         with timings.measure("portfolio.build"):
             return portfolio.build_portfolio(rows, real, exclude=prefs["exclude"], total_deposit=prefs["total_deposit"], sizing=prefs["sizing"], compound=prefs["compound"],
                                              guards={"margin_cap_pct": prefs["margin_cap_pct"], "side_pause": prefs["side_pause"]}, date_from=prefs["date_from"], date_to=prefs["date_to"])
