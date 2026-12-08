@@ -28,6 +28,7 @@ class FakeCopy(FakeBlofin):
         self.role = "1"
         self.bp = {}                       # orderId -> позиция по ордеру
         self.rec = {}                      # orderId -> записи TP/SL
+        self.crec = {}                     # algoId -> запись TP/SL по контракту
         self.rest = {}                     # висящие ордера
         self.hist = []                     # история ордеров (новые первыми)
         self.clev = {}
@@ -241,6 +242,46 @@ class FakeCopy(FakeBlofin):
             return self.err(152002, "nothing to close")
         self.reduce(p, size)
         return 200, {"code": "0", "msg": "success"}, {}
+
+    # ----- TP/SL по контракту (по документации: записи с algoId, снимаются по одной) -----
+    def p_trade_place_tpsl_by_contract(self, q, b):
+        bad = self.strict(b, {"instId", "marginMode", "positionSide", "tpTriggerPrice", "slTriggerPrice", "size", "brokerId"}, ["instId", "marginMode", "positionSide", "size"])
+        if bad:
+            return bad
+        ps = b["positionSide"]
+        side = "long" if ps in ("net", "long") else "short"
+        have = sum(p["avail"] for p in self.bp.values() if p["inst"] == b["instId"] and p["side"] == side)
+        if have <= 0:
+            return self.err(152002, "position does not exist")
+        if not b.get("tpTriggerPrice") and not b.get("slTriggerPrice"):
+            return self.err(152001, "tpTriggerPrice or slTriggerPrice is required")
+        size = Decimal(b["size"])
+        if size != -1 and (size <= 0 or size > have):
+            return self.err(152002, "size is larger than the position")
+        algo = self.new_id()
+        self.crec[algo] = {"algoId": algo, "instId": b["instId"], "marginMode": b["marginMode"], "positionSide": ps.upper(), "tpTriggerPrice": b.get("tpTriggerPrice"), "tpOrderPrice": "-1" if b.get("tpTriggerPrice") else None,
+                           "slTriggerPrice": b.get("slTriggerPrice"), "slOrderPrice": "-1" if b.get("slTriggerPrice") else None, "size": b["size"], "state": "effective", "leverage": "5",
+                           "actualSize": fmt(have if size == -1 else min(size, have)), "createTime": self.now()}
+        return self.ok({"algoId": algo})
+
+    def c_trade_pending_tpsl_by_contract(self, q, b):
+        return self.ok([dict(r) for r in self.crec.values() if (not q.get("instId") or r["instId"] == q["instId"]) and (not q.get("algoId") or r["algoId"] == q["algoId"])])
+
+    def p_trade_cancel_tpsl_by_contract(self, q, b):
+        bad = self.strict(b, {"algoId"}, ["algoId"])
+        if bad:
+            return bad
+        if self.crec.pop(b["algoId"], None) is None:
+            return self.err(152002, "no such TP/SL order")
+        return 200, {"code": "0", "msg": "success"}, {}
+
+    def c_account_positions_by_contract(self, q, b):
+        rows = {}
+        for p in self.bp.values():
+            if p["avail"] > 0 and (not q.get("instId") or p["inst"] == q["instId"]):
+                r = rows.setdefault((p["inst"], p["side"]), {"instId": p["inst"], "positionSide": p["side"], "positions": Decimal(0)})
+                r["positions"] += p["avail"]
+        return self.ok([{**r, "positions": fmt(r["positions"])} for r in rows.values()])
 
     def reduce(self, p, size):
         p["avail"] -= size
@@ -913,3 +954,30 @@ def test_the_matrix_needs_a_confirmation_and_sends_no_order_without_it():
     matrix, p, lines = matrix_on(fake)
     assert matrix(p, "XAU-USDT", confirm=lambda t: False) == 0
     assert not fake.writes() and "Отменено" in "\n".join(lines)
+
+
+# ---------- TP/SL «по контракту» (tools/blofin_copy_probe.py --matrix-contract) ----------
+def test_the_contract_matrix_runs_every_step_cleans_up_and_prints_a_summary():
+    from tools.blofin_copy_probe import matrix_contract
+    fake = FakeCopy()
+    p, lines = probe_on(fake)
+    assert matrix_contract(p, "XAU-USDT", confirm=lambda t: True) == 0
+    text = "\n".join(lines)
+    summary = text.split("СВОДКА")[1]
+    assert not fake.bp and not fake.rec and not fake.rest and not fake.crec and SECRET not in text and PASS not in text
+    for label in ("K1.", "K2.", "K3.", "K4.", "K5.", "K6.", "K7.", "K8.", "K9.", "K10."):
+        assert label in summary
+    assert "K6. снять ОДИН тейк по algoId" in summary                                                            # тейк снимается по своему algoId, остальные записи остаются
+    cancelled = [c["body"]["algoId"] for c in fake.writes(CP + "trade/cancel-tpsl-by-contract")]
+    assert cancelled and len(set(cancelled)) == len(cancelled)                                                    # каждая запись снята ровно один раз
+
+
+def test_the_contract_matrix_wont_start_next_to_existing_positions_records_or_without_a_yes():
+    from tools.blofin_copy_probe import matrix_contract
+    fake = FakeCopy()
+    p, lines = probe_on(fake)
+    assert matrix_contract(p, "XAU-USDT", confirm=lambda t: False) == 0 and not fake.writes() and "Отменено" in "\n".join(lines)
+    fake = FakeCopy()
+    fake.crec["7"] = {"algoId": "7", "instId": "XAU-USDT"}
+    p, lines = probe_on(fake)
+    assert matrix_contract(p, "XAU-USDT", confirm=lambda t: True) == 2 and not fake.writes() and "не начнёт" in "\n".join(lines)
