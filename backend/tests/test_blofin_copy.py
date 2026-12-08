@@ -762,3 +762,43 @@ def test_two_new_positions_at_once_are_not_guessed():
     with pytest.raises(ExchangeError) as e:
         a.open_market(XAU_SYM, "long", 360.0, 3, stop=3500.0)
     assert "без стопа" in str(e.value) and state["n"] == 1 and len(fake.writes(CP + "trade/place-order")) == 1
+
+
+# ---------- проба API (tools/blofin_copy_probe.py) ----------
+def probe_on(fake):
+    from tools.blofin_copy_probe import Probe
+    lines = []
+    return Probe(KEY, SECRET, PASS, base_url=fake.base, transport=fake, out=lines.append), lines
+
+
+def test_the_probe_default_run_places_a_far_limit_order_cancels_it_and_never_prints_the_secret():
+    from tools.blofin_copy_probe import run
+    fake = FakeCopy()
+    p, lines = probe_on(fake)
+    assert run(p, "XAU-USDT") == 0
+    text = "\n".join(lines)
+    assert not fake.rest and not fake.bp and "РЫНОЧНЫЙ" not in text and "ЛИМИТНЫЙ" in text and "отмена ордера" in text
+    assert SECRET not in text and PASS not in text and KEY not in text
+    assert [c["path"].rsplit("/", 1)[1] for c in fake.calls if c["method"] == "POST"] == ["place-order", "cancel-order"]
+
+
+def test_the_probe_market_run_needs_a_confirmation_and_closes_what_it_opened():
+    from tools.blofin_copy_probe import run
+    fake = FakeCopy()
+    p, lines = probe_on(fake)
+    assert run(p, "XAU-USDT", market=True, tpsl=True, confirm=lambda t: False) == 0
+    assert not [c for c in fake.calls if c["body"] and c["body"].get("orderType") == "market"] and not fake.bp         # без «yes» рыночный ордер не уходит
+    p, lines = probe_on(fake)
+    assert run(p, "XAU-USDT", market=True, tpsl=True, confirm=lambda t: True) == 0
+    text = "\n".join(lines)
+    assert not fake.bp and not fake.rec and not fake.rest                                                              # позиция закрыта, TP/SL и ордера сняты
+    assert "5. ТЕЙК" in text and "6. снятие" in text and "7. закрытие" in text and SECRET not in text
+
+
+def test_the_probe_finds_the_position_when_the_answer_has_no_id():
+    from tools.blofin_copy_probe import run
+    fake = FakeCopy()
+    fake.no_order_id = "empty"
+    p, lines = probe_on(fake)
+    assert run(p, "XAU-USDT", market=True, confirm=lambda t: True) == 0
+    assert not fake.bp and "новых позиций: 1" in "\n".join(lines)
