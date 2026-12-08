@@ -17,3 +17,5 @@ frontend/.env.local
 signalbot/.env
 backups/
 .env.server
+backend/blofin_copy_scenarios.log
+blofin_copy_scenarios.log
