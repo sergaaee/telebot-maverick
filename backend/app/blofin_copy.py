@@ -148,9 +148,10 @@ class BlofinCopyAdapter(BlofinAdapter):
                 return {"orderId": oid, "instId": p.get("instId"), "state": "filled", "filledSize": p.get("positions"), "size": p.get("positions"), "averagePrice": p.get("averagePrice")}
         return next((r for r in self._history(m["instId"]) if str(r.get("orderId")) == oid), None)
 
-    def _reconcile(self, m, body, started_ms):
+    def _reconcile(self, m, body, started_ms, before=None):
         """Ответа на ордер нет или в нём нет id (обрыв связи, нестандартный ответ): ищем ордер среди новых — сначала в ордерах и истории, потом среди позиций по ордерам (рыночный ордер
-        уже стал позицией, её orderId — id ордера). Ровно один подходящий — наш; ни одного или несколько — не гадаем (второй ордер отправлять нельзя)."""
+        уже стал позицией, её orderId — id ордера). before — id позиций до ордера: новая позиция той же стороны, которой там не было, и есть наш ордер (не зависит от часов и формата полей).
+        Ровно один подходящий — наш; ни одного или несколько — не гадаем (второй ордер отправлять нельзя)."""
         try:
             rows = [*self._resting_rows(m["instId"]), *self._history(m["instId"])]
         except ExchangeError:
@@ -160,18 +161,23 @@ class BlofinCopyAdapter(BlofinAdapter):
         found.discard("None")
         if len(found) == 1:
             return next(iter(found))
-        if not found and body.get("orderType") == "market":
+        if body.get("orderType") == "market":
             ps = body.get("positionSide")
             side = ps if ps in ("long", "short") else ("long" if body.get("side") == "buy" else "short")
+            want = _d(body.get("size"))
             try:
-                pos = {p["id"] for p in self._positions_raw(m["instId"]) if p["inst"] == m["instId"] and p["side"] == side and p["created"] >= started_ms - 60000
-                       and _d(body.get("size")) is not None and p["contracts"] <= _d(body.get("size"))}
+                mine = [p for p in self._positions_raw(m["instId"]) if p["inst"] == m["instId"] and p["side"] == side]
             except ExchangeError:
-                pos = set()
-            pos.discard("None")
+                mine = []
+            if before is not None:
+                fresh = {p["id"] for p in mine if p["id"] not in before and p["id"] != "None"}
+                if len(fresh) == 1:
+                    return next(iter(fresh))
+                mine = [p for p in mine if p["id"] in fresh]                                      # несколько новых — сужаем по размеру и времени
+            pos = {p["id"] for p in mine if p["created"] >= started_ms - 60000 and want is not None and p["contracts"] <= want and p["id"] != "None"}
             if len(pos) == 1:
                 return next(iter(pos))
-            found = pos
+            found = found | pos
         self._log("order_unreconciled", "warn", candidates=len(found), side=body.get("side"), size=body.get("size"))
         return None
 
@@ -188,12 +194,18 @@ class BlofinCopyAdapter(BlofinAdapter):
     def _place(self, m, body, what):
         started = int(self._now() * 1000)
         body = self._with_broker(dict(body))
+        before = None
+        if body.get("orderType") == "market":                                     # какие позиции были до ордера: если id в ответе не придёт, новая позиция — это наш ордер
+            try:
+                before = {p["id"] for p in self._positions_raw(m["instId"])}
+            except ExchangeError:
+                before = None
         try:
             data = self._post(f"{CP}/trade/place-order", body, what)
         except BlofinError:
             raise                                                                 # биржа ответила отказом: ордера нет
         except ExchangeError as e:
-            found = self._reconcile(m, body, started)
+            found = self._reconcile(m, body, started, before)
             if found is None:
                 raise
             self._log("order_reconciled", "warn", what=what, order=found, error=str(e)[:200])
@@ -201,7 +213,7 @@ class BlofinCopyAdapter(BlofinAdapter):
         order_id, client_id = self._order_id(data)
         if not order_id:                                                          # принят, а id в ответе нет: ордер на бирже мог исполниться — ищем его, второй не отправляем
             self._log("order_no_id", "warn", what=what, response=str(data)[:400])
-            found = self._reconcile(m, body, started)
+            found = self._reconcile(m, body, started, before)
             if found is None:
                 raise ExchangeError(f"BloFin принял ордер ({what}), но не вернул его идентификатор, и найти ордер среди новых не удалось — проверьте открытые ордера и позиции на BloFin: позиция могла открыться без стопа и тейков.")
             self._log("order_reconciled", "warn", what=what, order=found, error="в ответе нет orderId")
