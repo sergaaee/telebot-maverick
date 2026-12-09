@@ -90,3 +90,33 @@ def test_reversal_closes_only_the_remainder_of_that_position_by_its_order(cw):
     closes = [c for c in fake.calls if c["method"] == "POST" and c["path"].endswith("close-position-by-order")]
     assert sorted(c["body"]["orderId"] for c in closes) == sorted(legs(oa))
     assert any("обратный сигнал" in t for t in run.said)
+
+
+THREE = [{"pct": 1.0, "share": 0.4}, {"pct": 2.0, "share": 0.3}, {"pct": 3.0, "share": 0.3}]
+TAKE_1 = {"reason": "take", "take": 1, "share": 0.4, "price": 101.0}
+
+
+@pytest.mark.parametrize("stack", [3, 1])             # 3 — позиции со своими ордерами (own_stop по id ног), 1 — одна позиция по тикеру (set_stop по всем ногам стороны)
+def test_breakeven_after_the_first_take_reaches_every_remaining_leg_of_a_three_take_entry(cw, stack):
+    start(cw)
+    fake = cw.cp
+    run = Run(cw, stack=stack)
+    t = sig(1, cw, takes=THREE)
+    run.add(t)
+    run.step()
+    rec = run.rec(0)
+    assert rec["status"] == "open"
+    l1, l2, l3 = legs(rec["own"]["entry"]) if rec.get("own") else sorted(fake.bp)
+    before = {x: leg_rec(fake, x) for x in (l1, l2, l3)}
+    assert len({v[0] for v in before.values()}) == 1 and len({v[1] for v in before.values()}) == 3          # у всех трёх ног один стоп и разные тейки
+    fake.move_price(INST, "101.3")                                                                           # тейк 1 исполнился: первая нога закрыта, вторая и третья живы
+    assert l1 not in fake.bp and l2 in fake.bp and l3 in fake.bp
+    run.step([fills(t, TAKE_1)])
+    assert rec["be"]
+    be = leg_rec(fake, l2)[0]
+    assert be == leg_rec(fake, l3)[0] and be > before[l2][0]                                                 # стоп вышел из начального (ниже входа) и стал одним и тем же у обеих ног
+    assert abs(float(be) - 100.2) < 0.5                                                                      # около цены входа
+    assert leg_rec(fake, l2)[1] == before[l2][1] and leg_rec(fake, l3)[1] == before[l3][1]                   # их тейки на месте
+    assert leg_rec(fake, l2)[2] == fake.bp[l2]["avail"] and leg_rec(fake, l3)[2] == fake.bp[l3]["avail"]      # запись на весь остаток каждой ноги
+    fake.move_price(INST, "102.3")                                                                           # тейк 2 (≈102,2): вторая нога закрылась, третья осталась в безубытке
+    assert l2 not in fake.bp and l3 in fake.bp and leg_rec(fake, l3)[0] == be
