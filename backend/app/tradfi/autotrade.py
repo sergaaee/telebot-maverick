@@ -28,7 +28,7 @@ import time
 from .. import manage
 from ..timing import timings
 from ..tradelog import trade_error, trade_log
-from ..trading import EXCHANGE_LABELS
+from ..trading import EXCHANGE_LABELS, ExchangeAdapter
 from . import messages, tickers
 
 log = logging.getLogger("tradfi.auto")
@@ -36,6 +36,7 @@ VERIFY_GRACE = 300          # сек после закрытия по расчё
 GIVE_UP = 3600              # сек: дольше подтверждения закрытия не ждём — предупреждаем, что нужно проверить счёт
 CLOSE_TRIES = 12            # попыток закрыть позицию (раз в проход) до тревоги
 RECENT_CLOSE = 120          # сек: столько после закрытия позиции ботом список позиций на бирже считается мог отстать — встречный вход ждёт, а не отменяется
+FOREIGN_TOL = 1.02          # размер позиции на бирже больше объёма этой сделки более чем на 2 % — рядом есть чужой размер (ручная сделка, другой конфиг)
 OPEN_TRIES = 6              # попыток войти, пока не получилось сверить позиции / узнать капитал (до ордера)
 PROTECT_TRIES = 4           # попыток поставить стоп и тейки после исполнения лимитки (раз в проход), потом тревога: позиция на бирже без защиты
 FINAL = ("closed", "skipped", "failed", "unknown")
@@ -871,7 +872,15 @@ class AutoTrader:
     def breakeven(self, sub, t, ex, rec, coin, say):
         if rec.get("own"):
             return self.stack_breakeven(sub, t, ex, rec, coin, say)
+        if rec.get("be_skipped"):
+            return
         ad = self.adapter_for(sub["user_id"], ex)
+        guard = self.single_guard(ad, t, rec)
+        if guard and guard["foreign"]:                                   # перенос стопа в этом режиме заменил бы стопы ВСЕЙ позиции стороны, в том числе чужой
+            rec["be_skipped"] = True
+            say(messages.auto_alert(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), f"стоп в безубыток не переношу: по тикеру на бирже {guard['size']:g}, а у этой сделки {guard['mine']:g} — рядом есть чужой размер (ручная сделка или другой конфиг), "
+                                                                               "и перенос заменил бы стопы всей позиции, включая чужие. Поставьте стоп на цену входа вручную; чтобы такие позиции вести раздельно, включите у конфига «поз. по тикеру» больше 1 или «игнор. чужих поз.»."))
+            return
         price = self.real_entry(ad, rec["symbol"], t["side"], rec["entry"]) or rec["entry"]            # безубыток — на среднюю цену входа из позиции на бирже, как она там записана сейчас
         status, res = self._do(sub, t, "move_stop", ex, ad, rec["symbol"], lambda: ad.set_stop(rec["symbol"], t["side"], price), {"to": "безубыток", "price": price})
         if status == "error":
@@ -881,11 +890,60 @@ class AutoTrader:
         if status != "skipped":
             say(messages.auto_moved(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), price, sim=status == "dry_run"))
 
+    @staticmethod
+    def single_guard(ad, t, rec):
+        """Режим «одна позиция по тикеру» не помнит id ордеров, а закрытие и перенос стопа действуют на ВСЮ позицию стороны. Перед ними сверяем с биржей, что кроме этой сделки по тикеру ничего нет
+        (рядом могла появиться ручная сделка или позиция другого конфига с «игнор. чужих поз.»). -> {"size": на бирже, "mine": объём этой сделки, "foreign": есть чужой размер, "stop_gone": её стопа на бирже уже нет
+        (сработал) — True / стоп на месте — False / не знаем — None} или None, если сверить нечем (счёт не подключён, биржа не ответила, объём входа неизвестен)."""
+        if not ad.real:
+            return None
+        try:
+            mine = float(rec.get("amount") or 0)
+            base = rec["symbol"].split("/")[0]
+            pos = next((p for p in ad.positions() if (p.get("symbol") or "").split("/")[0] == base and p.get("side") == t["side"]), None)
+        except Exception as e:                                           # noqa: BLE001
+            log.warning("автоторговля TradFi: сверка размера позиции %s: %s", rec.get("symbol"), e)
+            return None
+        if mine <= 0:
+            return None
+        size = float(pos["size"]) if pos else 0.0
+        stop_gone = None
+        expected = rec.get("entry") if rec.get("be") else rec.get("stop")
+        if size > 0 and expected and type(ad).stop_prices is not ExchangeAdapter.stop_prices:
+            try:
+                live = ad.stop_prices(rec["symbol"], t["side"])
+                stop_gone = not any(abs(float(x) / expected - 1) < 0.003 for x in live)
+            except Exception as e:                                       # noqa: BLE001
+                log.warning("автоторговля TradFi: сверка стопа %s: %s", rec.get("symbol"), e)
+        return {"size": size, "mine": mine, "foreign": size > mine * FOREIGN_TOL + 1e-12, "stop_gone": stop_gone}
+
+    def close_slice(self, sub, t, ex, rec, ad, why, guard, coin, say):
+        """Закрытие сделки, рядом с которой на бирже есть чужой размер: всю позицию стороны не закрываем и чужие ордера не снимаем.
+        Стоп сделки уже сработал на бирже (или неизвестно) — нечего закрывать, остаток по тикеру чужой; стоп на месте — по рынку (reduce-only) только объём этой сделки."""
+        label = EXCHANGE_LABELS.get(ex, ex)
+        symbol = rec["symbol"]
+        if guard["stop_gone"] is not False or not getattr(ad, "stackable", False):
+            rec["status"] = "closed"
+            self.closed_at[(sub["id"], ex)] = self.clock()
+            say(messages.auto_alert(coin, sub["name"], label, f"сделка закрыта ({why}); по тикеру на бирже осталось {guard['size']:g}, а у этой сделки было {guard['mine']:g}. Я эту позицию не закрываю и ордера не снимаю — "
+                                                                  "остаток, судя по всему, чужой (ручная сделка или другой конфиг). Проверьте позицию, её стоп и тейки на бирже: ордера закрытой сделки могли остаться."))
+            return
+        status, res = self._do(sub, t, "close", ex, ad, symbol, lambda: ad.close_amount(symbol, t["side"], guard["mine"]), {"reason": why, "amount": guard["mine"], "single": True})
+        if status == "error":
+            return self.close_failed(sub, ex, rec, why, res.get("error"), coin, say)
+        rec["status"] = "closed"
+        self.closed_at[(sub["id"], ex)] = self.clock()
+        say(messages.auto_alert(coin, sub["name"], label, f"сделка закрыта ({why}): по рынку закрыт только её объём {guard['mine']:g} из {guard['size']:g} на бирже — остальное чужое, я его не трогаю и чужие ордера не снимаю. "
+                                                              "Стоп и тейки этой сделки могли остаться на бирже — проверьте и снимите лишнее."))
+
     def close(self, sub, t, ex, rec, why, coin, say):
         """Закрытие позиции по рынку; не вышло — повторяется на каждом проходе (позицию без присмотра оставлять нельзя), тревога один раз."""
         if rec.get("own"):
             return self.stack_close(sub, t, ex, rec, why, coin, say)
         ad = self.adapter_for(sub["user_id"], ex)
+        guard = self.single_guard(ad, t, rec)
+        if guard and (guard["foreign"] or guard["stop_gone"]):           # по тикеру есть не только эта сделка: закрывать всю позицию стороны нельзя
+            return self.close_slice(sub, t, ex, rec, ad, why, guard, coin, say)
         status, res = self._do(sub, t, "close", ex, ad, rec["symbol"], lambda: ad.close_market(rec["symbol"], t["side"], 1.0), {"reason": why})
         label = EXCHANGE_LABELS.get(ex, ex)
         if status == "error":
