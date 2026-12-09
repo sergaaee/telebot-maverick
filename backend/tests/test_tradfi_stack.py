@@ -280,7 +280,7 @@ def test_a_filled_take_shrinks_only_its_own_stop(sw):
     start(sw)
     ex = sw.fakes["bybit"]
     run = Run(sw)
-    run.add(sig(1, sw), sig(2, sw))
+    run.add(sig(1, sw, breakeven=False), sig(2, sw, breakeven=False))              # без безубытка: стоп только садится на остаток, цена прежняя
     run.step()
     a, b = run.rec(0), run.rec(1)
     b_ids = {a["own"]["stop"]["id"] for _ in [0]} and {b["own"]["stop"]["id"], *[tk["id"] for tk in b["own"]["takes"]]}
@@ -290,7 +290,7 @@ def test_a_filled_take_shrinks_only_its_own_stop(sw):
     half = a["own"]["amount"] / 2
     assert a["own"]["remaining"] == pytest.approx(half) and a["own"]["takes"][0]["done"] and not a["own"]["takes"][1]["done"]
     assert old_stop not in ex.live and a["own"]["stop"]["id"] in ex.live and a["own"]["stop"]["id"] != old_stop     # стоп пересажен: новый на остаток, старый снят
-    assert ex.live[a["own"]["stop"]["id"]]["amount"] == pytest.approx(half)
+    assert ex.live[a["own"]["stop"]["id"]]["amount"] == pytest.approx(half) and ex.live[a["own"]["stop"]["id"]]["price"] == pytest.approx(100.2 * 0.99) and not a.get("be")
     assert b_ids <= set(ex.live) and b["own"]["remaining"] == pytest.approx(b["own"]["amount"])           # ордера второй позиции не тронуты
     assert ("cancel_ids", (old_stop,)) in ex.calls and not WHOLE_POSITION_CALLS & set(ex.kinds())
     n = len(ex.calls)
@@ -302,7 +302,7 @@ def test_a_failed_stop_resize_is_retried_and_reported_once(sw):
     start(sw)
     ex = sw.fakes["bybit"]
     run = Run(sw)
-    run.add(sig(1, sw))
+    run.add(sig(1, sw, breakeven=False))
     run.step()
     a = run.rec(0)
     ex.execute(a["own"]["takes"][0]["id"])
@@ -331,6 +331,58 @@ def test_breakeven_moves_the_stop_of_that_position_to_its_own_entry_and_remainin
     assert ex.live[a["own"]["stop"]["id"]]["amount"] == pytest.approx(a["own"]["amount"] / 2)
     assert ex.live[b_stop]["price"] == pytest.approx(101.0 * 0.99) and not b.get("be")                    # стоп второй позиции остался на месте
     assert not WHOLE_POSITION_CALLS & set(ex.kinds()) and len(run.texts("Стоп перенесён в безубыток")) == 1
+
+
+def test_breakeven_is_set_at_once_when_the_exchange_fills_take_one_without_waiting_for_the_candle(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    run = Run(sw)
+    first = sig(1, sw)
+    run.add(first)
+    run.step()
+    a = run.rec(0)
+    ex.execute(a["own"]["takes"][0]["id"])                                                               # на бирже исполнился тейк 1; свечи расчёта с этим исполнением ещё нет
+    n = len([c for c in ex.calls if c[0] == "own_stop"])
+    run.step()
+    stop = ex.live[a["own"]["stop"]["id"]]
+    assert a["be"] and stop["price"] == pytest.approx(100.2) and stop["amount"] == pytest.approx(a["own"]["amount"] / 2)         # сразу на цену входа и на остаток
+    assert len([c for c in ex.calls if c[0] == "own_stop"]) == n + 1 and len(run.texts("Стоп перенесён в безубыток")) == 1       # одним ордером, без промежуточной пересадки по старой цене
+    m = len(ex.calls)
+    run.step([fills(first, TAKE1)])                                                                      # потом приходит расчёт по свечам: ничего не повторяется
+    run.step()
+    assert len(ex.calls) == m and len(run.texts("Стоп перенесён в безубыток")) == 1
+
+
+def test_without_breakeven_in_the_config_a_filled_take_only_shrinks_the_stop(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    run = Run(sw)
+    run.add(sig(1, sw, breakeven=False))
+    run.step()
+    a = run.rec(0)
+    ex.execute(a["own"]["takes"][0]["id"])
+    run.step()
+    stop = ex.live[a["own"]["stop"]["id"]]
+    assert not a.get("be") and stop["price"] == pytest.approx(100.2 * 0.99) and stop["amount"] == pytest.approx(a["own"]["amount"] / 2) and not run.texts("безубыток")
+
+
+def test_if_the_immediate_breakeven_fails_the_stop_still_follows_the_remainder_and_the_calculation_finishes_the_job(sw):
+    start(sw)
+    ex = sw.fakes["bybit"]
+    run = Run(sw)
+    first = sig(1, sw)
+    run.add(first)
+    run.step()
+    a = run.rec(0)
+    ex.execute(a["own"]["takes"][0]["id"])
+    ex.fail["own_stop"] = "биржа недоступна"                                                             # первая попытка (безубыток) не проходит
+    run.step()
+    stop = ex.live[a["own"]["stop"]["id"]]
+    assert not a.get("be") and stop["price"] == pytest.approx(100.2 * 0.99) and stop["amount"] == pytest.approx(a["own"]["amount"] / 2)       # стоп хотя бы сел на остаток по старой цене
+    run.step()
+    assert not a.get("be")                                                                               # сверка с биржей безубыток не повторяет: он придёт по расчёту
+    run.step([fills(first, TAKE1)])
+    assert a["be"] and ex.live[a["own"]["stop"]["id"]]["price"] == pytest.approx(100.2) and len(run.texts("Стоп перенесён в безубыток")) == 1
 
 
 def test_closing_by_reversal_closes_only_the_remainder_of_that_position(sw):

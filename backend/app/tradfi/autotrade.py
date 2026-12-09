@@ -511,6 +511,12 @@ class AutoTrader:
             return self.stack_finish(sub, t, ex, rec, ad, "стоп на бирже сработал (ордер стопа исчез)", coin, say, announce=True, takes_only=True)
         if left <= 0:
             return self.stack_finish(sub, t, ex, rec, ad, "все тейки исполнены", coin, say)
+        if t["breakeven"] and not rec.get("be") and not own.get("be_tried") and own["takes"] and own["takes"][0]["done"]:
+            # тейк 1 исполнился на бирже — безубыток сразу, не дожидаясь свечи расчёта (она приходит через 1,5–3 минуты): стоп встаёт и на остаток, и на цену входа одним ордером.
+            own["be_tried"] = True                                        # одна попытка отсюда; не вышло — безубыток придёт по расчёту (on_fills) и стоп пересядет на остаток ниже
+            self.stack_breakeven(sub, t, ex, rec, coin, say)
+            if rec.get("be"):
+                return
         if stop and not getattr(ad, "by_order", False) and (stop.get("amount") or 0) > left * (1 + 1e-6):       # тейк исполнился: стоп должен закрывать только остаток этой позиции (иначе он задел бы чужое); не вышло — повторим
             self.stack_restop(sub, t, ex, rec, ad, stop["price"], {"to": "остаток после тейка"}, coin, say)
 

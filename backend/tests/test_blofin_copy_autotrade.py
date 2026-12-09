@@ -111,7 +111,13 @@ def test_breakeven_after_the_first_take_reaches_every_remaining_leg_of_a_three_t
     assert len({v[0] for v in before.values()}) == 1 and len({v[1] for v in before.values()}) == 3          # у всех трёх ног один стоп и разные тейки
     fake.move_price(INST, "101.3")                                                                           # тейк 1 исполнился: первая нога закрыта, вторая и третья живы
     assert l1 not in fake.bp and l2 in fake.bp and l3 in fake.bp
-    run.step([fills(t, TAKE_1)])
+    run.step()                                                                                               # свечи расчёта с тейком ещё нет: безубыток ставится по исполнению тейка на бирже
+    if stack == 3:
+        assert rec["be"]
+        run.step([fills(t, TAKE_1)])                                                                         # потом приходит расчёт — ничего не меняется
+    else:
+        assert not rec.get("be")                                                                             # одна позиция по тикеру: бирже не сверяется, ждёт свечу расчёта
+        run.step([fills(t, TAKE_1)])
     assert rec["be"]
     be = leg_rec(fake, l2)[0]
     assert be == leg_rec(fake, l3)[0] and be > before[l2][0]                                                 # стоп вышел из начального (ниже входа) и стал одним и тем же у обеих ног
