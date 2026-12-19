@@ -278,6 +278,46 @@ def scenario(pg, base, db_path, errors):
     pg.wait_for_timeout(3500)
     check("«В безубыток после движения» принимается, бэктест считается", pg.locator("table.trades tbody tr").count() > 0 and not pg.get_by_role("button", name="Исправьте настройки").count())
     move.fill("")
+
+    # --- стоп и тейки в ATR вместо % (у каждой стороны свои единицы, таймфрейм и период)
+    on = lambda tid: pg.locator(f"[data-testid={tid}].on").count() == 1
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_timeout(3000)
+    total_pct = stat_total(pg)                                                # стоп лонга 0.2 %, шорта по умолчанию, всё в %
+    check("по умолчанию стоп и тейки лонга и шорта в %, полей ATR нет", on("tf-stop-unit-long-pct") and on("tf-take-unit-long-pct") and on("tf-stop-unit-short-pct") and on("tf-take-unit-short-pct")
+          and pg.locator("[data-testid^=tf-atr-tf-]").count() == 0 and pg.locator("[data-testid^=tf-atr-period-]").count() == 0)
+    pg.locator("[data-testid=tf-stop-unit-long-atr]").click()
+    check("стоп лонга в ATR: подпись «ATR», у лонга появились таймфрейм и период, у шорта — нет",
+          pg.locator("[data-testid=tf-stop-long] + em").inner_text() == "ATR" and pg.locator("[data-testid=tf-atr-tf-long]").count() == 1 and pg.locator("[data-testid=tf-atr-period-long]").count() == 1
+          and pg.locator("[data-testid=tf-atr-tf-short]").count() == 0 and pg.locator("[data-testid=tf-exit-long] .tp-row em").first.inner_text() == "%")
+    pg.locator("[data-testid=tf-take-unit-long-atr]").click()
+    check("тейки лонга в ATR: у уровней подпись «ATR», у шорта по-прежнему %", pg.locator("[data-testid=tf-exit-long] .tp-row em").first.inner_text() == "ATR"
+          and pg.locator("[data-testid=tf-exit-short] .tp-row em").first.inner_text() == "%")
+    pg.locator("[data-testid=tf-stop-long]").fill("1.5")
+    pg.locator("[data-testid=tf-take-long-1]").fill("2")
+    pg.locator("[data-testid=tf-atr-tf-long]").select_option("1h")
+    pg.locator("[data-testid=tf-atr-period-long]").fill("0")
+    check("период ATR 0 блокирует запуск", pg.get_by_role("button", name="Исправьте настройки").is_disabled())
+    pg.locator("[data-testid=tf-atr-period-long]").fill("10")
+    with pg.expect_request(lambda r: r.url.endswith("/api/backtest") and r.method == "POST") as req:
+        pg.get_by_role("button", name="Запустить").click()
+    ex = req.value.post_data_json["tradfi"]["exits"]
+    check("в запрос уходят единицы, таймфрейм и период ATR каждой стороны",
+          ex["long"]["stopUnit"] == "atr" and ex["long"]["takeUnit"] == "atr" and ex["long"]["atrTf"] == "1h" and str(ex["long"]["atrPeriod"]) == "10" and ex["long"]["stop"] == "1.5"
+          and ex["short"]["stopUnit"] == "pct" and ex["short"]["takeUnit"] == "pct", str(ex))
+    pg.wait_for_timeout(3500)
+    atr_api = pg.evaluate("""(b) => fetch('/api/backtest', {method:'POST', headers:{'content-type':'application/json','x-maverick':'1'}, body: JSON.stringify(b)}).then(r => r.json())""", req.value.post_data_json)
+    longs = [t for t in atr_api["trades"] if t["side"] == "long"]
+    ok = longs and all(t["atr"] > 0 and abs(abs(t["entry"] - t["sl"]) - 1.5 * t["atr"]) < 1e-6 * t["entry"] and abs(abs(t["tp"] - t["entry"]) - 2 * t["atr"]) < 1e-6 * t["entry"] for t in longs)
+    check("лонги в ответе: стоп 1.5 ATR(1h, 10), тейк 2 ATR от цены входа", bool(ok), f"{len(longs)} лонгов")
+    check("шорты (в %) без ATR", all("atr" not in t for t in atr_api["trades"] if t["side"] == "short"))
+    check("в ATR запуск считается, таблица сделок на месте", pg.locator("table.trades tbody tr").count() > 0 and not pg.get_by_role("button", name="Исправьте настройки").count())
+    pg.locator("[data-testid=tf-stop-unit-long-pct]").click(); pg.locator("[data-testid=tf-take-unit-long-pct]").click()
+    pg.locator("[data-testid=tf-stop-long]").fill("0.2"); pg.locator("[data-testid=tf-take-long-1]").fill("1")
+    check("обратно в %: поля ATR скрыты", pg.locator("[data-testid^=tf-atr-tf-]").count() == 0 and on("tf-stop-unit-long-pct"))
+    pg.get_by_role("button", name="Запустить").click()
+    pg.wait_for_timeout(3000)
+    check("после возврата в % результат прежний", stat_total(pg) == total_pct, f"{total_pct} -> {stat_total(pg)}")
     n_rules = pg.locator("[data-testid^=tf-rule-]").count()
     pg.locator("[data-testid=tf-add-up]").click()
     check("правило сигнала добавляется", pg.locator("[data-testid^=tf-rule-]").count() == n_rules + 1)

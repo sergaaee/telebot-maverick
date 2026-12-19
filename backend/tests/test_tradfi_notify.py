@@ -46,7 +46,9 @@ class FakeApi:
 
 
 class World:
-    """Растущая база gold (свечи и стакан «average») и всё для уведомителя; feed(minute, k) дописывает данные, как это делает автообновление."""
+    """Растущая база gold (свечи и стакан «average») и всё для уведомителя; feed(minute, k) дописывает данные, как это делает автообновление.
+    wiggle — размах минутной свечи вокруг цены закрытия (доля): с нулевым у ровных минут нет диапазона, а значит и ATR."""
+    wiggle = 0.0
 
     def __init__(self, tmp_path, monkeypatch, send_chat=777):
         for key, value in dict(TP_LEVELS="", TP_PCT="2", SL_PCT="3", BE_AFTER_TP1="", COOLDOWN_H="0", FEE="0", SLIPPAGE="0").items():
@@ -78,7 +80,7 @@ class World:
         """База доходит до minutes минутных свечей и snaps снимков стакана; часы — на конец последней свечи."""
         con = connect(self.path)
         if minutes > self.fed:
-            add_candles(con, "gold", "1m", S0 + self.fed * 60, minutes - self.fed, 60, price=self.closes[self.fed - 1] if self.fed else 100.0, closes=self.closes[self.fed:minutes])
+            add_candles(con, "gold", "1m", S0 + self.fed * 60, minutes - self.fed, 60, price=self.closes[self.fed - 1] if self.fed else 100.0, closes=self.closes[self.fed:minutes], wiggle=self.wiggle)
             self.fed = minutes
         if snaps > self.snaps:
             add_book(con, "gold", "30m_avg", self.rows[self.snaps:snaps])

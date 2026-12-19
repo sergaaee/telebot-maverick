@@ -76,8 +76,10 @@ def exit_text(cfg):
         n = int(cfg.get("takeCount") or 1)
         levels = [cfg.get(k) for k in ("take", "take2", "take3")][:n]
         shares = (cfg.get("shares") or {}).get(str(n)) or []
-        takes = " / ".join(f"{lv}%×{shares[i] if i < len(shares) else '?'}%" for i, lv in enumerate(levels))
-        return f"SL {cfg.get('stop')}% · TP {takes}" + (" · БУ после TP1" if cfg.get("breakeven") and n > 1 else "")
+        tp_unit, sl_unit = ("ATR" if cfg.get("takeUnit") == "atr" else "%"), ("ATR" if cfg.get("stopUnit") == "atr" else "%")
+        takes = " / ".join(f"{lv}{'' if tp_unit == '%' else ' '}{tp_unit}×{shares[i] if i < len(shares) else '?'}%" for i, lv in enumerate(levels))
+        atr = f" · ATR {cfg.get('atrTf') or '15m'}×{cfg.get('atrPeriod') or '14'}" if "ATR" in (tp_unit, sl_unit) else ""
+        return f"SL {cfg.get('stop')}{'' if sl_unit == '%' else ' '}{sl_unit} · TP {takes}{atr}" + (" · БУ после TP1" if cfg.get("breakeven") and n > 1 else "")
     except (TypeError, ValueError, AttributeError):
         return "выход задан неверно"
 

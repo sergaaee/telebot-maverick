@@ -1,3 +1,4 @@
+import { ATR_MAX_PERIOD, ATR_TFS } from './tps';
 import type { Params, TradfiBookSource, TradfiExit, TradfiInstrument, TradfiParams, TradfiSignal, TradfiTrendSide } from './types';
 
 /** Режим «TradFi»: умолчания, разбор наборов tradfi_smart (presets/*.json) и обратно. Ключи настроек те же, что в наборах, чтобы они загружались 1:1. */
@@ -20,6 +21,7 @@ export const OPS: { value: '>' | '>=' | '<' | '<='; text: string }[] = [
 
 export const defaultExit = (): TradfiExit => ({
   takeCount: '1', take: '1', take2: '2', take3: '3', stop: '1', breakeven: false, breakevenMove: '',
+  stopUnit: 'pct', takeUnit: 'pct', atrTf: '15m', atrPeriod: '14',
   shares: { 1: ['100'], 2: ['50', '50'], 3: ['40', '30', '30'] },
 });
 
@@ -56,6 +58,8 @@ function normExit(raw: unknown, shared: Obj | null): TradfiExit {
   return {
     takeCount: ['1', '2', '3'].includes(str(o.takeCount, '1')) ? str(o.takeCount, '1') : '1',
     take: str(o.take, d.take), take2: str(o.take2, d.take2), take3: str(o.take3, d.take3), stop: str(o.stop, d.stop), breakeven: bool(o.breakeven, false), breakevenMove: str(o.breakevenMove, ''),
+    stopUnit: o.stopUnit === 'atr' ? 'atr' : 'pct', takeUnit: o.takeUnit === 'atr' ? 'atr' : 'pct',      // старые наборы без этих полей — в %
+    atrTf: ATR_TFS.includes(str(o.atrTf, '')) ? str(o.atrTf, d.atrTf) : d.atrTf, atrPeriod: str(o.atrPeriod, d.atrPeriod),
     shares: { 1: take('1', 1), 2: take('2', 2), 3: take('3', 3) },
   };
 }
@@ -185,6 +189,9 @@ export const parseTf = parse;
 export const LIMIT_MAX_PCT = 20;
 export const LIMIT_MAX_TTL_H = 168;
 
+/** Задан ли стоп или хотя бы тейки в ATR (тогда нужны таймфрейм и период ATR). */
+export const usesAtr = (e: Pick<TradfiExit, 'stopUnit' | 'takeUnit'>): boolean => e.stopUnit === 'atr' || e.takeUnit === 'atr';
+
 /** Что не так с выходом стороны (или пустая строка). Те же правила, что в tradfi_smart. */
 export function exitProblem(e: TradfiExit): string {
   const n = Number(e.takeCount);
@@ -198,6 +205,11 @@ export function exitProblem(e: TradfiExit): string {
   if (stop == null || !(stop > 0)) return 'Стоп-лосс должен быть больше нуля.';
   const move = parse(e.breakevenMove ?? '');
   if (move != null && Number.isNaN(move)) return '«В безубыток после движения» — число больше нуля или пусто.';
+  if (usesAtr(e)) {
+    if (!ATR_TFS.includes(e.atrTf)) return `ATR: таймфрейм — один из ${ATR_TFS.join(', ')}.`;
+    const period = parse(e.atrPeriod ?? '');
+    if (period == null || !Number.isInteger(period) || period < 1 || period > ATR_MAX_PERIOD) return `ATR: период — целое число от 1 до ${ATR_MAX_PERIOD}.`;
+  }
   return '';
 }
 

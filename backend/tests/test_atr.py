@@ -127,3 +127,14 @@ def test_single_bar_object_api():
     assert s.starts == [0, 10, 20] and s.high == [6, 7, 9] and s.low == [1, 4, 5] and s.close == [5, 6, 8]
     assert s.at(9) is None and s.at(30) == pytest.approx(4.0)       # TR: 5, 3, 4 -> ATR(2) = 4, 4
     assert s.at(20) == pytest.approx(4.0)                           # свеча 10..19 закрылась: ATR = (5 + 3) / 2
+
+
+def test_a_flat_market_has_no_atr():
+    flat = [(T0 + i * M, 100.0, 100.0, 100.0, 100.0) for i in range(60 * 3)]      # ни одного движения: ATR равен нулю, расстояний не отложить
+    at = build_atr(flat, "15m", 14)
+    assert at(T0 + 3 * H) is None
+    moving = flat + [(T0 + 3 * H + i * M, 100.0, 100.5, 99.5, 100.0) for i in range(30)]
+    # у 12 свечей 15 минут ATR 0 (TR = 0); две первые «живые» свечи (10:00-10:15 и 10:15-10:30) дают TR = 1,0 и 1,0:
+    # ATR(2) на первой = (0 + 1) / 2 = 0,5 (последние два TR — 0 и 1), на второй = (0,5 * 1 + 1) / 2 = 0,75
+    at = build_atr(moving, "15m", 2)
+    assert at(T0 + 3 * H + 15 * M) == pytest.approx(0.5) and at(T0 + 3 * H + 30 * M) == pytest.approx(0.75)

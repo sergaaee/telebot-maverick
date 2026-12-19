@@ -18,6 +18,7 @@ from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..core.atr import build_atr_columns
 from ..data import TIMEFRAMES
 from ..timing import timings
 from .schema import BOOK_KINDS, CANDLE_INTERVALS
@@ -96,12 +97,23 @@ def _floats(seq):
 class Minutes:
     """Минутные свечи колонками (секунды Unix): start — открытие, end — закрытие. Колонки — массивы array (int64 и float64), а не списки Python: год минут одного инструмента
     занимает десятки мегабайт вместо сотен, а срезы, bisect, len и индексы работают так же. После создания не меняется: обновление строит новый объект."""
-    __slots__ = ("start", "end", "o", "h", "l", "c", "_ms")
+    __slots__ = ("start", "end", "o", "h", "l", "c", "_ms", "_atr", "parent")
 
-    def __init__(self, start=None, end=None, o=None, h=None, l=None, c=None):
+    def __init__(self, start=None, end=None, o=None, h=None, l=None, c=None, parent=None):
         self.start, self.end = _ints(start if start is not None else ()), _ints(end if end is not None else ())
         self.o, self.h, self.l, self.c = (_floats(x if x is not None else ()) for x in (o, h, l, c))
         self._ms = None
+        self._atr = {}
+        self.parent = parent                 # у среза (диапазон дат, хвост позиции) — вся история, из которой он вырезан: ATR считается по ней, чтобы был прогрев
+
+    def atr(self, tf, period):
+        """-> функция at(секунды Unix): ATR (в цене) по последней закрытой свече таймфрейма tf на этот момент или None, если свечей меньше периода. Считается один раз на (tf, period)."""
+        src = self.parent or self
+        key = (tf, period)
+        fn = src._atr.get(key)
+        if fn is None:
+            fn = src._atr[key] = build_atr_columns(src.start, src.h, src.l, src.c, tf, period)
+        return fn
 
     def __len__(self):
         return len(self.start)

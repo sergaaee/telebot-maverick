@@ -77,11 +77,13 @@ class Atr:
         return self
 
     def at(self, moment):
-        """ATR по последней свече таймфрейма, закрывшейся не позже moment (в тех же единицах времени); None — свечей меньше периода или данных ещё нет."""
+        """ATR по последней свече таймфрейма, закрывшейся не позже moment (в тех же единицах времени); None — свечей меньше периода, данных ещё нет
+        или ATR равен нулю (рынок стоял: расстояний от нуля не отложить)."""
         i = bisect_right(self.starts, moment - self.step) - 1
         if i < 0 or i >= len(self.atr):
             return None
-        return self.atr[i]
+        value = self.atr[i]
+        return value if value else None
 
 
 def build_atr(candles, tf, period=DEFAULT_PERIOD, state=None):

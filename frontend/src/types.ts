@@ -23,6 +23,12 @@ export interface TradfiExit {
   breakeven: boolean;
   /** в безубыток после движения цены в пользу на столько %; пусто — выключено (только бэктест) */
   breakevenMove: string;
+  /** единицы стопа и тейков: % от цены входа или число ATR (в ATR поля stop и take* — множители) */
+  stopUnit: 'pct' | 'atr';
+  takeUnit: 'pct' | 'atr';
+  /** таймфрейм и период ATR (работают, когда хотя бы одна единица — ATR) */
+  atrTf: string;
+  atrPeriod: string;
   shares: Record<'1' | '2' | '3', string[]>;
 }
 export interface TradfiTrendSide { direction: 'above' | 'below'; periods: number[]; frames: string[] }

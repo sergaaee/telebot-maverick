@@ -1,13 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import { fmtDate } from '../format';
 import { HELP } from '../helpTexts';
-import { MAX_TPS, fillRemainder, resizeTps, sumShares, validateTps } from '../tps';
+import { ATR_TFS, MAX_TPS, fillRemainder, resizeTps, sumShares, validateTps } from '../tps';
 import type { AssetInfo, BacktestResult, EntryMode, Job, Only, Params, Side, SourceInfo, TfMode, TpLevel, TradfiConfig, TradfiStatus } from '../types';
 import { importBotConfigs } from '../api';
 import { configFileName, exportConfig } from '../configIO';
 import { paramsToPreset, presetFileName, tradfiProblem } from '../tradfi';
 import Help from './Help';
-import { Label, Num, Section } from './fields';
+import { Label, Num, Section, UnitSwitch } from './fields';
 import TradfiPanel from './TradfiPanel';
 
 interface Props {
@@ -45,19 +45,6 @@ const EMAS = [5, 10, 20, 50, 100, 200];
 type NumKey = {
   [K in keyof Params]-?: Params[K] extends number | null ? K : never;
 }[keyof Params];
-
-/** Переключатель единиц стопа и тейков: % от цены входа или число ATR. */
-function UnitSwitch({ value, onChange, testId }: { value: 'pct' | 'atr'; onChange: (v: 'pct' | 'atr') => void; testId: string }) {
-  return (
-    <div className="seg seg-sm" data-testid={testId}>
-      {([['pct', '%'], ['atr', 'ATR']] as const).map(([k, t]) => (
-        <button type="button" key={k} className={value === k ? 'on' : ''} onClick={() => onChange(k)} data-testid={`${testId}-${k}`}>{t}</button>
-      ))}
-    </div>
-  );
-}
-
-const ATR_TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 
 /** Тейк-профиты частями: число уровней (1–3), расстояние и доля позиции на каждом, перенос стопа в безубыток после первого. */
 function TpEditor({ tps, be, onChange, unit = 'pct', onUnit }: { tps: TpLevel[]; be: boolean; onChange: (t: TpLevel[], be: boolean) => void; unit?: 'pct' | 'atr'; onUnit?: (u: 'pct' | 'atr') => void }) {

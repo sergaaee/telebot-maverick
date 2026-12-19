@@ -31,7 +31,7 @@ REASON = {"take": "TP", "stop": "SL", "breakeven": "BE", "liquidation": "LIQ", "
 LABEL = {"stop": "SL", "breakeven": "BE", "liquidation": "LIQ", "reverse": "REV", "weekend": "WKND", "open": "OPEN"}
 SKIP_TEXT = {"busy": "позиция этой стороны уже открыта (лимит позиций)", "funds": "не хватает свободной маржи",
              "weekend": "выходные", "no_candle": "нет минутной свечи в момент сигнала",
-             "cancel": "лимитка отменена: пришёл обратный сигнал", "pending": "лимитка ждёт исполнения"}      # «лимитка не исполнилась за N ч» — со сроком, см. run_tradfi
+             "atr": "ATR недоступен (не прогрет или равен нулю)", "cancel": "лимитка отменена: пришёл обратный сигнал", "pending": "лимитка ждёт исполнения"}      # «лимитка не исполнилась за N ч» — со сроком, см. run_tradfi
 SIGNALS_LIMIT = 5000
 
 
@@ -65,7 +65,7 @@ def be_ts(trade, fills, after_tp1, m):
 
 
 def _slice(m, lo, hi):
-    return m if (lo == 0 and hi == len(m)) else Minutes(m.start[lo:hi], m.end[lo:hi], m.o[lo:hi], m.h[lo:hi], m.l[lo:hi], m.c[lo:hi])
+    return m if (lo == 0 and hi == len(m)) else Minutes(m.start[lo:hi], m.end[lo:hi], m.o[lo:hi], m.h[lo:hi], m.l[lo:hi], m.c[lo:hi], parent=m.parent or m)
 
 
 def _date_ms(text, end=False):
@@ -188,6 +188,9 @@ def run_tradfi(store, eff, now_ms=None):
             out["limit"] = {"level": tr.entry, "ref": tr.ref, "dir": limit["dir"], "wait_h": (m.start[tr.fill_index] - m.end[tr.entry_index]) / 3600}
         if tr.liquidation is not None:
             out["liquidation"] = tr.liquidation
+        if tr.atr is not None:                        # стоп и/или тейки в ATR: ATR на вход (в цене); % расстояний — как применены к этой сделке
+            out["atr"] = tr.atr
+            out["sl_pct"], out["tp_pcts"] = tr.stop_pct, list(tr.takes_pct)
         if signal_time in by_time:
             snapshot, res = by_time[signal_time]
             color = "up" if d == 1 else "down"
@@ -303,7 +306,11 @@ def run_tradfi(store, eff, now_ms=None):
     lev = params["leverage"]
     for d, name in ((1, "лонга"), (-1, "шорта")):
         move = E.liquidation_move(d, lev, params["maintenance"])
-        if params["exits"][d]["stop"] >= move:
+        if (params["exits"][d].get("atr") or {}).get("stop"):            # стоп в ATR: расстояние у каждой сделки своё — считаем сделки, у которых стоп оказался не ближе ликвидации
+            far = sum(1 for tr in engine_trades if tr.side == d and tr.stop_pct >= move)
+            if far:
+                warnings.append(f"Стоп {name} в ATR: у {far} сделок он не ближе ликвидации ({move:.2f} % при плече {E.fmt(lev)}×) — там сработала ликвидация и пропала вся маржа")
+        elif params["exits"][d]["stop"] >= move:
             warnings.append(f"Стоп {name} {E.fmt(params['exits'][d]['stop'])} % не ближе ликвидации ({move:.2f} % при плече {E.fmt(lev)}×): вместо него сработает ликвидация и пропадёт вся маржа")
     if comp.missing:
         warnings.append(f"{comp.missing} входов без минутной свечи (не дальше 5 минут до снимка стакана) пропущены")

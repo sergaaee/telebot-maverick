@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
 import { fmtTs } from '../format';
 import { HELP } from '../helpTexts';
-import { BOOK_SOURCE_NAMES, FRAME_NAMES, LIMIT_MAX_PCT, LIMIT_MAX_TTL_H, OPS, TRADFI_FRAMES, TRADFI_PERIODS, defaultTradfi, exitProblem, limitProblem, liquidationMove, parseTf } from '../tradfi';
+import { BOOK_SOURCE_NAMES, FRAME_NAMES, LIMIT_MAX_PCT, LIMIT_MAX_TTL_H, OPS, TRADFI_FRAMES, TRADFI_PERIODS, defaultTradfi, exitProblem, limitProblem, liquidationMove, parseTf, usesAtr } from '../tradfi';
+import { ATR_TFS } from '../tps';
 import type { BacktestResult, Params, TradfiBookSource, TradfiCondition, TradfiExit, TradfiInstrument, TradfiParams, TradfiSignal, TradfiStatus, TradfiTrendSide } from '../types';
 import Help from './Help';
-import { Label, Num, Section, Txt } from './fields';
+import { Label, Num, Section, Txt, UnitSwitch } from './fields';
 import TradfiPresets from './TradfiPresets';
 import TradfiSignalsSection, { useTradfiSignals } from './TradfiSignals';
 
@@ -93,6 +94,9 @@ function ExitEditor({ e, onChange, side, liq }: { e: TradfiExit; onChange: (e: T
   const sum = shares.reduce((a, v) => a + (parseTf(v) || 0), 0);
   const stop = parseTf(e.stop);
   const moveBad = Number.isNaN(parseTf(e.breakevenMove ?? ''));
+  const takeAtr = e.takeUnit === 'atr', stopAtr = e.stopUnit === 'atr';
+  const periodNum = parseTf(e.atrPeriod ?? '');
+  const periodBad = periodNum == null || !Number.isInteger(periodNum) || periodNum < 1 || periodNum > 200;
   const setShare = (i: number, v: string) => onChange({ ...e, shares: { ...e.shares, [key]: shares.map((x, k) => (k === i ? v : x)) } });
   return (
     <div className="tp-editor" data-testid={`tf-exit-${side}`}>
@@ -104,6 +108,10 @@ function ExitEditor({ e, onChange, side, liq }: { e: TradfiExit; onChange: (e: T
           ))}
         </div>
       </div>
+      <div className="field">
+        <Label text="Тейки в" help="tradfi_unit_take" />
+        <UnitSwitch value={e.takeUnit ?? 'pct'} onChange={(u) => onChange({ ...e, takeUnit: u })} testId={`tf-take-unit-${side}`} />
+      </div>
       <div className="tp-head">
         <span />
         <span>расстояние <Help text={HELP.tradfi_take_level} /></span>
@@ -113,8 +121,8 @@ function ExitEditor({ e, onChange, side, liq }: { e: TradfiExit; onChange: (e: T
         <div className="tp-row" key={f}>
           <b>TP{i + 1}</b>
           <span className="input-wrap">
-            <input type="text" inputMode="decimal" className="tf-in" value={e[f]} onChange={(ev) => onChange({ ...e, [f]: ev.target.value })} aria-label={`${side === 'long' ? 'Лонг' : 'Шорт'}: тейк ${i + 1}`} />
-            <em>%</em>
+            <input type="text" inputMode="decimal" className="tf-in" value={e[f]} onChange={(ev) => onChange({ ...e, [f]: ev.target.value })} aria-label={`${side === 'long' ? 'Лонг' : 'Шорт'}: тейк ${i + 1}`} data-testid={`tf-take-${side}-${i + 1}`} />
+            <em>{takeAtr ? 'ATR' : '%'}</em>
           </span>
           <span className="input-wrap">
             <input type="text" inputMode="decimal" className="tf-in" value={shares[i]} onChange={(ev) => setShare(i, ev.target.value)} aria-label={`${side === 'long' ? 'Лонг' : 'Шорт'}: доля тейка ${i + 1}`} />
@@ -123,14 +131,29 @@ function ExitEditor({ e, onChange, side, liq }: { e: TradfiExit; onChange: (e: T
         </div>
       ))}
       <div className={`tp-sum ${problem ? 'bad' : 'ok'}`}>Σ долей: {Number(sum.toFixed(4))}%{problem ? ` — ${problem}` : ''}</div>
-      <Txt label="Стоп-лосс" help="tradfi_stop" value={e.stop} onChange={(v) => onChange({ ...e, stop: v })} suffix="%" invalid={!(stop != null && stop > 0)} />
+      <div className="field">
+        <Label text="Стоп-лосс в" help="tradfi_unit_stop" />
+        <UnitSwitch value={e.stopUnit ?? 'pct'} onChange={(u) => onChange({ ...e, stopUnit: u })} testId={`tf-stop-unit-${side}`} />
+      </div>
+      <Txt label="Стоп-лосс" help="tradfi_stop" value={e.stop} onChange={(v) => onChange({ ...e, stop: v })} suffix={stopAtr ? 'ATR' : '%'} invalid={!(stop != null && stop > 0)} testId={`tf-stop-${side}`} />
+      {usesAtr(e) && (
+        <>
+          <label className="field">
+            <Label text="ATR: таймфрейм" help="tradfi_atr_tf" />
+            <select value={e.atrTf ?? '15m'} onChange={(ev) => onChange({ ...e, atrTf: ev.target.value })} data-testid={`tf-atr-tf-${side}`}>
+              {ATR_TFS.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+          </label>
+          <Txt label="ATR: период" help="tradfi_atr_period" value={e.atrPeriod ?? '14'} onChange={(v) => onChange({ ...e, atrPeriod: v })} invalid={periodBad} testId={`tf-atr-period-${side}`} />
+        </>
+      )}
       <label className="field check">
         <input type="checkbox" checked={e.breakeven && n > 1} disabled={n < 2} onChange={(ev) => onChange({ ...e, breakeven: ev.target.checked })} />
         <Label text="В безубыток после 1-го тейка" help="tradfi_breakeven" />
       </label>
       <Txt label="В безубыток после движения" help="tradfi_breakeven_move" value={e.breakevenMove} onChange={(v) => onChange({ ...e, breakevenMove: v })} suffix="%" placeholder="выкл" testId={`tf-be-move-${side}`}
            invalid={moveBad} />
-      {liq != null && stop != null && stop >= liq && <div className="src-info warn-text">стоп не ближе ликвидации ({liq.toFixed(2)} %): сработает ликвидация</div>}
+      {liq != null && stop != null && stop >= liq && !stopAtr && <div className="src-info warn-text">стоп не ближе ликвидации ({liq.toFixed(2)} %): сработает ликвидация</div>}
     </div>
   );
 }

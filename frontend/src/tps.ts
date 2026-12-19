@@ -42,3 +42,7 @@ export function fillRemainder(tps: TpLevel[]): TpLevel[] {
   const others = tps.slice(0, -1).reduce((a, l) => a + l.share, 0);
   return tps.map((l, i) => (i === tps.length - 1 ? { ...l, share: round2(100 - others) } : l));
 }
+
+/** Таймфреймы свечей, по которым считается ATR (как в бэктесте). */
+export const ATR_TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+export const ATR_MAX_PERIOD = 200;

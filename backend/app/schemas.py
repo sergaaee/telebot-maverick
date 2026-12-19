@@ -31,6 +31,10 @@ class TradfiExit(BaseModel):
     stop: Num = "1"
     breakeven: bool = False
     breakevenMove: Num = Field("", description="в безубыток после движения цены в пользу позиции на столько %, не дожидаясь тейка; пусто или 0 — выключено. Расширение Maverick, только бэктест")
+    stopUnit: str = Field("pct", max_length=8, description="единица стопа: pct — % от цены входа, atr — число ATR. Расширение Maverick (в наборах tradfi_smart нет)")
+    takeUnit: str = Field("pct", max_length=8, description="единица тейков: pct — %, atr — число ATR. Расширение Maverick")
+    atrTf: str = Field("15m", max_length=8, description="таймфрейм свечей ATR (1m, 5m, 15m, 30m, 1h, 4h, 1d); работает, когда стоп или тейки заданы в ATR")
+    atrPeriod: Num = Field("14", description="период ATR (целое число 1–200); работает, когда стоп или тейки заданы в ATR")
     shares: dict[str, list[Num]] = Field(default_factory=lambda: {"1": ["100"], "2": ["50", "50"], "3": ["40", "30", "30"]}, max_length=3)
 
 

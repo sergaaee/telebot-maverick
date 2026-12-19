@@ -50,7 +50,7 @@ def test_atr_changes_the_result_and_the_timeframe_matters(client):
 def test_signals_before_the_atr_warms_up_are_skipped_and_explained(client):
     j = post(client, sl_unit="atr", sl_pct=2.0, atr_tf="4h", atr_period=200)                      # 200 четырёхчасовых свечей в тестовых данных нет
     assert j["trades"] == []
-    assert any("ATR" in (s.get("reason") or "") for s in j["signals"])
+    assert any("ATR недоступен" in (s.get("reason") or "") for s in j["signals"])
 
 
 def test_no_liquidation_warning_for_a_stop_in_atr(client):
