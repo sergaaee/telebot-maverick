@@ -28,7 +28,7 @@ from app.upscale import ACCOUNT_TYPES as UP_TYPES, verify_upscale
 
 from app.trading import BYBIT_KEY
 
-from .engine import Cancelled, EvalError, fingerprint
+from .engine import AtrUnavailable, Cancelled, EvalError, fingerprint
 from .ui import EXC_CODE, MonitorUI
 from .transport import TelegramError
 
@@ -1110,7 +1110,7 @@ class SignalService:
                     continue
                 report = self.engine.report(p, sig["ts"])
                 entry = self.engine.price_fn(p["symbol"]) if self.b.live_price else None
-                plan = self.engine.plan(sig["side"], entry, p["tps"], p["sl_pct"]) if entry else None
+                plan = self._plan_now(cfg, p, sig["side"], entry, res)
                 top = self.engine.top_plan(res, sig, report) if p.get("top_enabled") else None
                 self.send(chat, fm.signal_message(cfg, res, sig, report, plan, entry, top, label, stale_note=warn))
                 self._auto_open(cfg, res, sig, plan)
@@ -1174,6 +1174,19 @@ class SignalService:
             trade_error("auto_fail", e, user=cfg["user_id"], config=cfg["id"], name=cfg["name"], kind=kind, symbol=symbol, side=side, target=ex)
         self.db.add_auto_log(cfg["user_id"], cfg["id"], kind, symbol, side, status, {**details, **res, "exchange": ad.name, "target": ex})
         return status, res
+
+    def _plan_now(self, cfg, p, side, entry, res=None):
+        """План сделки от цены входа entry. В % — как раньше. Стоп / тейки в ATR — по ATR из расчёта конфига на последней свече (res['atr_now']; res нет — конфиг пересчитывается).
+        None — нет цены входа или ATR недоступен (причина — в журнале): по такому плану позицию открывать нельзя."""
+        if not entry:
+            return None
+        if not self.engine.uses_atr(p):
+            return self.engine.plan(side, entry, p["tps"], p["sl_pct"])
+        try:
+            return self.engine.plan_for(p, side, entry, ((res if res is not None else self._eval_quiet(cfg)) or {}).get("atr_now"))
+        except AtrUnavailable as e:
+            trade_log("atr_unavailable", "warn", user=cfg["user_id"], config=cfg["id"], name=cfg["name"], side=side, reason=str(e))
+            return None
 
     def _auto_open(self, cfg, res, sig, plan, only=None):
         """Автомод «открывать по сигналу»: вход или добор по новому сигналу на КАЖДОЙ бирже, где он включён (объём и лимитный вход — по настройкам конфига для этой биржи).
@@ -1346,6 +1359,9 @@ class SignalService:
                 trade_log("auto_skipped", "info", user=cfg["user_id"], config=cfg["id"], symbol=p["symbol"], side=sig["side"], target=ex, reason=f"{'добор' if pend.get('pyramid') else 'вход'} по прошлому сигналу уже ждёт исполнения")
                 return
             self._cancel_pending(pend, cfg, ad, "пришёл обратный сигнал")
+        if plan is None and self.engine.uses_atr(p):                    # стоп и тейки в ATR, а плана нет (нет цены или ATR недоступен): без уровней позицию не открываем
+            self._skip_open(cfg, p, sig, add, ad, "стоп и тейки заданы в ATR, а ATR или цена сейчас недоступны — вход без уровней не выполняется", retry=True, ex=ex)
+            return
         pre = manage.preflight_open(ad, p["symbol"], sig["side"], add)
         if pre.get("skip"):
             self._skip_open(cfg, p, sig, add, ad, pre["skip"], retry=pre.get("retry", False), ex=ex)
@@ -1501,7 +1517,12 @@ class SignalService:
             self.db.add_auto_log(cfg["user_id"], cfg["id"], "catchup", p["symbol"], sig["side"], "skipped", {"signal_ts": sig["ts"], "note": why})
             self.send(chat, f"⏩ {name}: вход по свежему сигналу не выполнен — {esc(why)}.")
             return
-        plan = self.engine.plan(sig["side"], price, p["tps"], p["sl_pct"])
+        plan = self._plan_now(cfg, p, sig["side"], price, res)
+        if plan is None:                                                          # стоп / тейки в ATR, а ATR посчитать нельзя: входить без уровней нельзя
+            why = "стоп и тейки заданы в ATR, а ATR сейчас недоступен (свечей меньше периода или рынок стоял) — вход без уровней не выполняю"
+            self.db.add_auto_log(cfg["user_id"], cfg["id"], "catchup", p["symbol"], sig["side"], "skipped", {"signal_ts": sig["ts"], "note": why})
+            self.send(chat, f"⏩ {name}: вход по свежему сигналу не выполнен — {esc(why)}.")
+            return
         side_ru = "в лонг" if sig["side"] == "long" else "в шорт"
         if not is_add:
             self.send(chat, f"⏩ {name}: догоняю сигнал {side_ru} от {fm.ts_str(sig['ts'])} ({age:.0f} мин назад, цена {price:g}, от цены сигнала {fm.pct(move, 2)}).")
@@ -1620,7 +1641,10 @@ class SignalService:
             return
         entry = st.get("avg") or pend["level"]
         p = cfg["params"]
-        plan = self.engine.plan(pend["side"], entry, p["tps"], p["sl_pct"])
+        plan = self._plan_now(cfg, p, pend["side"], entry)
+        if plan is None:
+            self.send(chat, f"🚨 {name}: лимитка добора исполнена по {fm.price(entry)} (добавлено {filled:g}), но стоп и тейки в ATR НЕ поставлены — ATR недоступен. Проверьте позицию на бирже и поставьте уровни вручную!")
+            return
         held = bool(p.get("sl_hold_strong") or p.get("sl_market")) and self._hold_stop(cfg, ex, self._eval_quiet(cfg), pend["side"])
         stt, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], filled, None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id"))),
                           {"signal_ts": pend["signal_ts"], "entry": entry, "size": filled, "partial": partial, "add": True, "leg": pend.get("leg"), "stop": "не ставится: метрики сильны" if held else "поставлен"}, ad=ad, ex=ex)
@@ -1643,7 +1667,10 @@ class SignalService:
             return
         p = cfg["params"]
         entry = pos.get("entry") or pend["level"]
-        plan = self.engine.plan(pend["side"], entry, p["tps"], p["sl_pct"])
+        plan = self._plan_now(cfg, p, pend["side"], entry)
+        if plan is None:
+            self.send(chat, f"🚨 {name}: лимитка исполнена по {fm.price(entry)}, но стоп и тейки в ATR НЕ поставлены — ATR недоступен. Проверьте позицию на бирже и поставьте уровни вручную!")
+            return
         held = bool(p.get("sl_hold_strong") or p.get("sl_market")) and self._hold_stop(cfg, ex, self._eval_quiet(cfg), pend["side"])
         st, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], pos["size"], None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id"))),
                          {"signal_ts": pend["signal_ts"], "entry": entry, "size": pos["size"], "partial": partial, "stop": "не ставится: метрики сильны" if held else "поставлен"}, ad=ad, ex=ex)
@@ -1721,7 +1748,10 @@ class SignalService:
         if price and ((price >= row["level"]) if d == 1 else (price <= row["level"])):
             self.db.clear_pending(row["config_id"], ex)
             p = manage.effective_params(cfg["params"], cfg["ex"][ex]["over"])
-            plan = self.engine.plan(row["side"], price, p["tps"], p["sl_pct"])
+            plan = self._plan_now(cfg, p, row["side"], price)
+            if plan is None:
+                self.send(chat, f"⚠️ {name}: цена дошла до {fm.price(row['level'])} ({fm.price(price)}), но стоп и тейки заданы в ATR, а ATR сейчас недоступен — {'добор' if add else 'вход'} по ходу не выполнен.")
+                return
             sig = {"ts": row["signal_ts"], "side": row["side"], "pyramid": add, "leg": (row.get("leg") or 2) if add else 1}
             self.send(chat, f"▶️ {name}: цена дошла до {fm.price(row['level'])} ({fm.price(price)}) — {'добираю' if add else 'вхожу'} по рынку.")
             pre = manage.preflight_open(ad, row["symbol"], row["side"], add)
@@ -1766,7 +1796,7 @@ class SignalService:
                 continue
             sig = {"ts": r["signal_ts"], "side": r["side"], "pyramid": r["pyramid"], "leg": r["leg"] or 1}
             entry = self.engine.price_fn(p["symbol"]) if self.b.live_price else None
-            plan = self.engine.plan(sig["side"], entry, p["tps"], p["sl_pct"]) if entry else None
+            plan = self._plan_now(cfg, p, sig["side"], entry, res)
             trade_log("auto_retry", "warn", user=cfg["user_id"], config=cfg["id"], name=cfg["name"], signal_ts=r["signal_ts"], side=r["side"], age_min=round(age, 1), previous_error=r["reason"], target=ex)
             self.send(chat, f"🔁 {name}: повторяю {'добор' if r['pyramid'] else 'вход'} {'в лонг' if r['side'] == 'long' else 'в шорт'} по сигналу {fm.ts_str(r['signal_ts'])} (прошлая попытка не удалась: {esc(str(r['reason'])[:120])}).")
             self._auto_open(cfg, res, sig, plan, only={ex})

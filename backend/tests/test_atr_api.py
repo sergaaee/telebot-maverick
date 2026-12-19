@@ -68,3 +68,15 @@ def test_results_come_out_the_same_from_the_cache(client):
     kw = dict(sl_unit="atr", sl_pct=2.0, tp_unit="atr", tps=[{"pct": 3.0, "share": 100}], atr_tf="5m", atr_period=14)
     first, second = post(client, **kw), post(client, **kw)
     assert [(t["entry"], t["sl"], t["exit"], t["atr"]) for t in first["trades"]] == [(t["entry"], t["sl"], t["exit"], t["atr"]) for t in second["trades"]]
+
+
+def test_atr_now_is_the_atr_on_the_last_minute_for_the_bot_and_absent_in_percent_mode(client):
+    from app.core.atr import build_atr
+    store = client.app.state.store
+    j = post(client, sl_unit="atr", sl_pct=2.0, atr_tf="5m", atr_period=14)
+    candles = store.candles(j["params"]["symbol"])
+    now = j["atr_now"]
+    assert now["ts"] == candles[-1][0] + 60_000 and now["tf"] == "5m" and now["period"] == 14 and now["value"] > 0
+    assert now["value"] == pytest.approx(build_atr(candles, "5m", 14)(now["ts"]))                       # то же ATR, что у независимого расчёта по тем же свечам
+    assert post(client, sl_pct=2.0)["atr_now"] is None
+    assert post(client, sl_unit="atr", sl_pct=2.0, atr_tf="4h", atr_period=200)["atr_now"] is None      # не прогрет — значения нет, а не 0
