@@ -355,6 +355,32 @@ def scenario(pg, base, state_url):
           and pg.locator(".tp-editor label.field.check input").is_checked())
     check("у блока тейков есть подсказки «?»", pg.locator(".tp-editor .help").count() >= 4)
 
+    # --- стоп и тейки в ATR вместо %
+    on = lambda tid: pg.locator(f"[data-testid={tid}].on").count() == 1
+    check("по умолчанию стоп и тейки в %, настроек ATR нет", on("sl-unit-pct") and on("tp-unit-pct") and pg.locator("[data-testid=atr-tf]").count() == 0
+          and pg.locator(".tp-row em").first.inner_text() == "%" and field(pg, "Стоп-лосс").locator("em").inner_text() == "%")
+    pg.locator("[data-testid=sl-unit-atr]").click()
+    check("стоп в ATR: подпись поля «ATR», появились таймфрейм и период ATR", field(pg, "Стоп-лосс").locator("em").inner_text() == "ATR"
+          and pg.locator("[data-testid=atr-tf]").count() == 1 and field(pg, "ATR: период").count() == 1 and pg.locator(".tp-row em").first.inner_text() == "%")
+    pg.locator("[data-testid=tp-unit-atr]").click()
+    check("тейки в ATR: подпись уровней «ATR», настройки ATR общие", pg.locator(".tp-row em").first.inner_text() == "ATR" and pg.locator("[data-testid=atr-tf]").count() == 1)
+    num(pg, "Стоп-лосс").fill("1.5")
+    pg.locator("[data-testid=atr-tf]").select_option("1h")
+    num(pg, "ATR: период").fill("10")
+    with pg.expect_request(lambda r: r.url.endswith("/api/backtest") and r.method == "POST") as req:
+        run_btn.click()
+    body = req.value.post_data_json
+    check("в запрос уходят единицы, таймфрейм и период ATR", body.get("sl_unit") == "atr" and body.get("tp_unit") == "atr" and body.get("atr_tf") == "1h" and body.get("atr_period") == 10 and body.get("sl_pct") == 1.5, str({k: body.get(k) for k in ("sl_unit", "tp_unit", "atr_tf", "atr_period", "sl_pct")}))
+    pg.wait_for_selector("table.trades tbody tr", timeout=30000); pg.wait_for_timeout(1500)
+    atr_api = pg.evaluate("""(b) => fetch('/api/backtest', {method:'POST', headers:{'content-type':'application/json','x-maverick':'1'}, body: JSON.stringify(b)}).then(r => r.json())""", body)
+    ok = atr_api["trades"] and all(t["atr"] > 0 and abs(abs(t["entry"] - t["sl"]) - 1.5 * t["atr"]) < 1e-6 * t["entry"] for t in atr_api["trades"])
+    check("сделки в ответе: стоп отстоит от входа на 1.5 ATR(1h, 10)", bool(ok), f"{len(atr_api['trades'])} сделок")
+    pg.reload(); pg.wait_for_selector("table.trades tbody tr", timeout=30000); pg.wait_for_timeout(1500)
+    check("после перезагрузки сохранились единицы, таймфрейм и период ATR", on("sl-unit-atr") and on("tp-unit-atr") and pg.locator("[data-testid=atr-tf]").input_value() == "1h" and num(pg, "ATR: период").input_value() == "10")
+    pg.locator("[data-testid=sl-unit-pct]").click(); pg.locator("[data-testid=tp-unit-pct]").click()
+    num(pg, "Стоп-лосс").fill("2")
+    check("обратно в %: настройки ATR скрыты", pg.locator("[data-testid=atr-tf]").count() == 0 and on("sl-unit-pct"))
+
     # --- топ-коины
     check("пока торговля топ-коинами выключена, вкладок нет", pg.locator(".tabs-row").count() == 0)
     pg.get_by_role("button", name="Топ-коины", exact=False).first.click() if "▸" in pg.locator("aside.params .group-head", has_text="Топ-коины").inner_text() else None

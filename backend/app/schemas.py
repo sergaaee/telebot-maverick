@@ -88,7 +88,11 @@ class BacktestParams(BaseModel):
     be_after_tp1: Optional[bool] = None
     be_after_move_pct: Optional[float] = Field(None, ge=0, le=100, description="стоп переносится в цену входа, когда цена ушла в пользу позиции на столько % (не дожидаясь тейка); пусто или 0 — выключено. Только бэктест")
     tp_pct: Optional[float] = Field(None, gt=0, le=100, description="устарело: один тейк на 100% (если tps не передан)")
-    sl_pct: Optional[float] = Field(None, gt=0, le=100)
+    sl_pct: Optional[float] = Field(None, gt=0, le=100, description="стоп-лосс: % от цены входа или (sl_unit=atr) число ATR")
+    sl_unit: Optional[Literal["pct", "atr"]] = Field(None, description="в чём задан стоп: pct — % от цены входа, atr — число ATR (sl_pct читается как множитель ATR)")
+    tp_unit: Optional[Literal["pct", "atr"]] = Field(None, description="в чём заданы тейки: pct — % от цены входа, atr — число ATR (pct уровней в tps читается как множитель ATR)")
+    atr_tf: Optional[Literal["1m", "5m", "15m", "30m", "1h", "4h", "1d"]] = Field(None, description="таймфрейм свечей, по которым считается ATR (когда стоп или тейки заданы в ATR)")
+    atr_period: Optional[int] = Field(None, ge=1, le=200, description="период ATR (по Уайлдеру, как в TradingView)")
     size: Optional[float] = Field(None, gt=0, description="устарело: размер в единицах актива (в бэктесте интерфейса не используется)")
     deposit: Optional[float] = Field(None, gt=0, le=1e12, description="начальный депозит, $")
     trade_pct: Optional[float] = Field(None, gt=0, le=100, description="доля текущего депозита, которая идёт в маржу сделки, %")

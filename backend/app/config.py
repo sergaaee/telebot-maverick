@@ -159,6 +159,8 @@ def load_settings() -> Settings:
         short_local_max=_num("SHORT_LOCAL_MAX", 0.7), short_scalp_max=_num("SHORT_SCALP_MAX", 1.2),
         global_min=_num("GLOBAL_MIN", None), short_global_max=_num("SHORT_GLOBAL_MAX", None),
         confirm=_num("CONFIRM", 4, int), tps=_tps(), be_after_tp1=_bool("BE_AFTER_TP1"), be_after_move_pct=None, sl_pct=_num("SL_PCT", 2.0),
+        # единицы стопа и тейков: pct — % от цены входа, atr — число ATR (sl_pct и % уровней TP_LEVELS читаются как множители), таймфрейм и период ATR
+        sl_unit=(_opt("SL_UNIT") or "pct").lower(), tp_unit=(_opt("TP_UNIT") or "pct").lower(), atr_tf=(_opt("ATR_TF") or "15m").lower(), atr_period=_num("ATR_PERIOD", 14, int),
         size=_num("ORDER_SIZE", 0.1),
         deposit=_num("DEPOSIT", 10000.0), trade_pct=_num("TRADE_PCT", 10.0), leverage=_num("LEVERAGE", 1.0), compound=_bool("COMPOUND", True), fee=_num("FEE", 0.0005), slip=_num("SLIPPAGE", 0.0),
         # вход лимитным ордером: % движения цены от цены сигнала (0 — по рынку), сторона (pullback — откат, breakout — по ходу), срок жизни ордера, часов

@@ -9,7 +9,7 @@ import MiniLines from './MiniLines';
 const PARAMS: [string, string][] = [
   ['local_min', 'DL для лонга (≥)'], ['scalp_min', 'DS для лонга (≥)'], ['global_min', 'DG для лонга (≥)'],
   ['short_local_max', 'DL для шорта (≤)'], ['short_scalp_max', 'DS для шорта (≤)'], ['short_global_max', 'DG для шорта (≤)'],
-  ['sl_pct', 'Стоп-лосс, %'], ['confirm', 'Подтверждение, отчётов'],
+  ['sl_pct', 'Стоп-лосс (% или ATR)'], ['confirm', 'Подтверждение, отчётов'],
 ];
 const usd = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(0)} $`;
 

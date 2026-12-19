@@ -3,6 +3,7 @@ import { autoOffAll, closeExchangePosition, closeTestPosition, panicStop, setCat
 import { PENDING_CONFIG_KEY, configText } from '../configIO';
 import { fmtPct, fmtPf, fmtPrice, fmtTs, fmtUsd, signClass } from '../format';
 import { downloadText } from '../tradesCsv';
+import { exitLine } from '../tps';
 import { HELP } from '../helpTexts';
 import type { AutoLogItem, ExchangeAccount, ExchangeInfo, ExchangeName, ExchangeOverrides, ExchangePosition, MonitorEntry, MonitorLeg, MonitorResponse } from '../types';
 import { Card as StatCard } from './StatsPanel';
@@ -88,7 +89,7 @@ function PositionTab({ e }: { e: MonitorEntry }) {
           <tbody>{(pos.legs ?? []).map((l, i) => <Leg key={i} l={l} side={pos.side} />)}</tbody>
         </table>
       </div>
-      {e.settings && <div className="muted small">План: SL {e.settings.sl_pct}% · TP {e.settings.tps.map((t) => `${t.pct}%×${t.share}`).join(' / ')}{e.settings.be_after_tp1 ? ' · БУ после TP1' : ''} · плечо {e.settings.leverage}×{e.settings.pyramid_leverage ? ` (доборы ${e.settings.pyramid_leverage}×)` : ''} · {e.settings.trade_pct}% депозита {fmtUsd(e.settings.deposit)}</div>}
+      {e.settings && <div className="muted small">План: {exitLine(e.settings)}{e.settings.be_after_tp1 ? ' · БУ после TP1' : ''} · плечо {e.settings.leverage}×{e.settings.pyramid_leverage ? ` (доборы ${e.settings.pyramid_leverage}×)` : ''} · {e.settings.trade_pct}% депозита {fmtUsd(e.settings.deposit)}</div>}
     </>
   );
 }
@@ -153,7 +154,7 @@ function ParamsTab({ e }: { e: MonitorEntry }) {
     ['Пороги лонга', `DL ≥ ${p.local_min} · DS ≥ ${p.scalp_min}${p.long_scalp_max != null ? ` и ≤ ${p.long_scalp_max}` : ''}${p.global_min != null ? ` · DG ≥ ${p.global_min}` : ''}`], ['Пороги шорта', `DL ≤ ${p.short_local_max} · DS ≤ ${p.short_scalp_max}${p.short_scalp_min != null ? ` и ≥ ${p.short_scalp_min}` : ''}${p.short_global_max != null ? ` · DG ≤ ${p.short_global_max}` : ''}`],
     ['Подтверждение', `${p.confirm} отчётов подряд`], ['Остывание', p.cool_drop != null ? `откат ${p.cool_drop} (${p.cool_metric})` : p.cool_declines != null ? `${p.cool_declines} отчётов подряд (${p.cool_metric})` : 'выключено'],
     ['Ликвидации (фильтр)', p.liq_hours != null ? `окно ${p.liq_hours} ч, ≤ ${p.liq_frac} пика, перцентиль ${p.liq_pct}` : 'выключено'], ['Тренд', p.trend_enabled ? `EMA ${(p.trend_emas as number[]).join('/')} на ${p.trend_tf}` : 'выключен'],
-    ['Выход', `SL ${p.sl_pct}% · TP ${(p.tps as { pct: number; share: number }[]).map((t) => `${t.pct}%×${t.share}`).join(' / ')}${p.be_after_tp1 ? ' · БУ после TP1' : ''}`],
+    ['Выход', `${exitLine(p as unknown as Parameters<typeof exitLine>[0])}${p.be_after_tp1 ? ' · БУ после TP1' : ''}`],
     ['Вход', p.entry_limit_pct ? `${p.entry_limit_dir === 'breakout' ? 'по ходу цены' : 'лимиткой на откат'} ${p.entry_limit_pct}% · ордер живёт ${p.entry_limit_ttl_h ?? 4} ч${p.entry_limit_adds ? ' · доборы тоже лимиткой' : ''}` : 'по рынку'], ['Фандинг', p.funding_apr ? `${p.funding_apr}% годовых · период ${p.funding_period_h ?? 8} ч${p.funding_mode === 'cost' ? ' · платят обе стороны' : ''}` : 'не учитывается'], ['Размер', `депозит ${fmtUsd(p.deposit as number)} · ${p.trade_pct}% · плечо ${p.leverage}× · ${p.compound ? 'сложный %' : 'фикс. сумма'}`],
     ['Пирамидинг', p.pyramid_enabled ? `до ${p.pyramid_max} × ${p.pyramid_pct}%${p.pyramid_avg ? ' с усреднением' : ''}${p.pyramid_leverage ? `, плечо ${p.pyramid_leverage}×` : ''}${p.pyramid_move_pct ? `, движение ≥ ${p.pyramid_move_pct}%` : ''}` : 'выключен'],
     ['Не открывать по выходным', on('weekend_no_entry')], ['Закрывать перед выходными', p.weekend_close ? `да${p.friday_close_before_min ? ` (за ${String(p.friday_close_before_min)} мин до закрытия NY)` : ''}` : 'нет'], ['Закрытие по DS', [p.exit_long_ds, p.exit_short_ds, p.exit_long_ds_max, p.exit_short_ds_min].some((v) => v != null) ? [p.exit_long_ds != null ? `лонг при DS ≤ ${p.exit_long_ds}` : '', p.exit_long_ds_max != null ? `лонг при DS ≥ ${p.exit_long_ds_max}` : '', p.exit_short_ds != null ? `шорт при DS ≥ ${p.exit_short_ds}` : '', p.exit_short_ds_min != null ? `шорт при DS ≤ ${p.exit_short_ds_min}` : ''].filter(Boolean).join(' · ') : 'выключено'], ['Моделировать ликвидацию', on('liquidation_sim')], ['Не ставить SL, пока метрики сильны', on('sl_hold_strong')], ['Стоп-лосс по маркету (решает отчёт)', on('sl_market')],

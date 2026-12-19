@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 import time
 
+from .core import atr as atr_mod
 from .core import backtest, montecarlo, topcoins, trend
 from .core import equity as equity_mod
 from .core import funding as funding_mod
@@ -477,7 +478,7 @@ def _trade_out(n, t, rep, at=None, sec=None):
     if sec is not None:                                                # режим «Два источника»: метрики второго источника на момент сигнала
         v = sec.get(t["signal_ts"])
         out.update(local2=v[0] if v else None, scalp2=v[1] if v else None, global2=v[2] if v else None)
-    for k in ("symbol", "coin", "top_value", "partial", "window_end", "leg", "group", "pyramid", "avg", "adds_n", "adds", "entry_first", "w_total", "funding_pct", "funding_usd", "limit", "sl_market"):
+    for k in ("symbol", "coin", "top_value", "partial", "window_end", "leg", "group", "pyramid", "avg", "adds_n", "adds", "entry_first", "w_total", "funding_pct", "funding_usd", "limit", "sl_market", "atr"):
         if k in t:
             out[k] = t[k]
     return out
@@ -672,12 +673,21 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         snap = None
     est = dict(snap["ent"]) if snap else {}
     tst = dict(snap["trend"]) if snap and snap.get("trend") else {}
+    ast = dict(snap["atr"]) if snap and snap.get("atr") else {}
     allow = None
     if eff.get("trend_enabled"):
         emas = sorted(set(eff.get("trend_emas") or []))
         if not emas:
             raise ParamError("Фильтр тренда: выберите хотя бы одну EMA")
         allow = trend.build_trend(candles_all, eff["trend_tf"], emas, state=tst)       # EMA считается по всей истории свечей (прогрев), а не только по периоду; докладываются только новые свечи
+    atr = None
+    sl_atr, tp_atr = eff.get("sl_unit") == "atr", eff.get("tp_unit") == "atr"
+    if sl_atr or tp_atr:                                          # стоп и/или тейки в ATR: расстояния считаются по ATR закрытых свечей выбранного таймфрейма на момент входа
+        if eff.get("atr_tf") not in atr_mod.TFS:
+            raise ParamError(f"Таймфрейм ATR: {eff.get('atr_tf')!r} — допустимы {', '.join(atr_mod.TFS)}")
+        if not (isinstance(eff.get("atr_period"), int) and 1 <= eff["atr_period"] <= atr_mod.MAX_PERIOD):
+            raise ParamError(f"Период ATR: целое число от 1 до {atr_mod.MAX_PERIOD}")
+        atr = {"at": atr_mod.build_atr(candles_all, eff["atr_tf"], eff["atr_period"], state=ast), "sl": sl_atr, "tp": tp_atr}      # по всей истории свечей (прогрев), как EMA тренда
     lev = eff["leverage"]
     lev_add = eff.get("pyramid_leverage") or lev                  # плечо доборов; не задано — как у первой ноги
     mmr = eff["maint_margin_pct"] / 100 if eff.get("liquidation_sim") else None
@@ -723,7 +733,7 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         warnings.append("Доборы лимиткой: нужны включённый пирамидинг и вход лимиткой (% движения цены больше 0) — пока опция ни на что не влияет")
     lim_ttl_ms = int(entry_limit["ttl_h"] * 3.6e6) if entry_limit else 0
     run_kw = dict(sl_pct=eff["sl_pct"], fee=eff["fee"], size=eff["size"], slip=eff["slip"], cooldown_h=extra.get("cooldown_h", 0.0), be_after_tp1=bool(eff.get("be_after_tp1")), be_move=eff.get("be_after_move_pct") or None, pyramid=pyramid,
-                  signal_gap_h=eff.get("signal_gap_h") or 0.0, hold=None if sl_market else hold, mstop=hold if sl_market else None, leverage=lev, add_leverage=lev_add, mmr=mmr, week=week, entry_limit=entry_limit, dsx=dsx)
+                  signal_gap_h=eff.get("signal_gap_h") or 0.0, hold=None if sl_market else hold, mstop=hold if sl_market else None, leverage=lev, add_leverage=lev_add, mmr=mmr, week=week, entry_limit=entry_limit, dsx=dsx, atr=atr)
     kept, kept_skipped, resume, from_ts = [], [], None, None
     if snap and snap.get("sim"):
         kept, kept_skipped, resume, from_ts = _closed_prefix(snap["sim"], lim_ttl_ms)
@@ -737,14 +747,14 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
             changed = not snap or snap["n_sigs"] != len(sigs) or snap["n_candles"] != len(candles_all)
             if changed:
                 rc.put(ckey, {"n_sigs": len(sigs), "sig_probe": runcache.probe(sigs), "n_candles": len(candles_all), "c_probe": runcache.probe(candles_all),
-                              "ent": est, "trend": tst or None,
+                              "ent": est, "trend": tst or None, "atr": ast or None,
                               "sim": {"trades": raw_trades, "skipped": skipped, "safe_ts": min(candles[-1][0], sigs[-1][0])}})
         except Exception as e:
             log.warning("runcache: снимок не сохранён: %s", e)
 
     apply_sizing(trades, eff["deposit"], eff["trade_pct"], eff["leverage"], eff.get("compound", True), pyr_pct, eff.get("pyramid_leverage"))
     funding_mod.fill_funding_usd(trades)
-    if not mmr:
+    if not mmr and not sl_atr:                                    # стоп в ATR: расстояние зависит от входа, заранее его с ликвидацией не сравнить
         for who, lv in (("", eff["leverage"]), (" доборов", lev_add if pyramid else None)):
             if lv and eff["sl_pct"] * lv >= 100:
                 warnings.append(f"Плечо{who} {lv:g}× при стопе {eff['sl_pct']:g}%: стоп находится за ценой ликвидации — на бирже позицию ликвидируют раньше стопа; включите «моделировать ликвидацию», чтобы учесть это в расчёте")

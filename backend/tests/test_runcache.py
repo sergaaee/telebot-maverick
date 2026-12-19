@@ -64,6 +64,10 @@ CASES = [
     {"side": "both", "entry_limit_pct": 0.15, "entry_limit_dir": "pullback", "entry_limit_ttl_h": 2},
     {"side": "both", "entry_limit_pct": 0.1, "entry_limit_dir": "breakout", "entry_limit_ttl_h": 1.5, "pyramid_enabled": True, "pyramid_max": 2, "pyramid_pct": 10, "trade_pct": 20},
     {"side": "both", "be_after_move_pct": 0.2},
+    {"side": "both", "sl_unit": "atr", "sl_pct": 2.0, "atr_tf": "15m", "atr_period": 14},
+    {"side": "both", "sl_unit": "atr", "tp_unit": "atr", "sl_pct": 3.0, "tps": [{"pct": 1, "share": 50}, {"pct": 3, "share": 50}], "be_after_tp1": True, "atr_tf": "5m", "atr_period": 10},
+    {"side": "both", "tp_unit": "atr", "tps": [{"pct": 2, "share": 100}], "atr_tf": "1h", "atr_period": 7, "pyramid_enabled": True, "pyramid_max": 3, "pyramid_pct": 10, "trade_pct": 20, "pyramid_avg": True},
+    {"side": "both", "sl_unit": "atr", "tp_unit": "atr", "sl_pct": 2.0, "tps": [{"pct": 1, "share": 100}], "atr_tf": "30m", "entry_limit_pct": 0.1, "entry_limit_dir": "pullback", "entry_limit_ttl_h": 2},
     {"side": "both", "be_after_move_pct": 0.2, "pyramid_enabled": True, "pyramid_max": 3, "pyramid_pct": 10, "trade_pct": 20, "pyramid_avg": True},
     {"side": "both", "weekdays_only": True, "liquidation_sim": True, "leverage": 10, "tps": [{"pct": 1, "share": 50}, {"pct": 2, "share": 50}], "be_after_tp1": True},
 ]
