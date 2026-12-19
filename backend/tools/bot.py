@@ -28,6 +28,9 @@ async def main():
         # в бэктесте и интерфейсе такая стратегия считается иначе, чем бот её исполнил бы, поэтому молча упрощать нельзя
         raise SystemExit("Бот пока умеет один тейк на всю позицию без переноса в безубыток. Задайте в backend/.env один уровень "
                          "(TP_LEVELS пустой или '6:100') и BE_AFTER_TP1=false. Тейки частями и БУ сейчас работают в бэктесте и интерфейсе.")
+    if D.get("sl_unit") == "atr" or D.get("tp_unit") == "atr":
+        raise SystemExit("Этот бот считает стоп и тейк в процентах от цены входа и ATR не умеет. Уберите SL_UNIT=atr / TP_UNIT=atr из backend/.env "
+                         "(стоп и тейки в ATR работают в бэктесте, сигналах Telegram и автоторговле бота signalbot).")
     trader = Trader(
         S.exchange,
         os.getenv("API_KEY"),

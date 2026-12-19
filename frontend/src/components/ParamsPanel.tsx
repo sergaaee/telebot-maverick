@@ -1,13 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import { fmtDate } from '../format';
 import { HELP } from '../helpTexts';
-import { MAX_TPS, fillRemainder, resizeTps, sumShares, validateTps } from '../tps';
+import { ATR_TFS, MAX_TPS, fillRemainder, resizeTps, sumShares, validateTps } from '../tps';
 import type { AssetInfo, BacktestResult, EntryMode, Job, Only, Params, Side, SourceInfo, TfMode, TpLevel, TradfiConfig, TradfiStatus } from '../types';
 import { importBotConfigs } from '../api';
 import { configFileName, exportConfig } from '../configIO';
 import { paramsToPreset, presetFileName, tradfiProblem } from '../tradfi';
 import Help from './Help';
-import { Label, Num, Section } from './fields';
+import { Label, Num, Section, UnitSwitch } from './fields';
 import TradfiPanel from './TradfiPanel';
 
 interface Props {
@@ -47,7 +47,7 @@ type NumKey = {
 }[keyof Params];
 
 /** Тейк-профиты частями: число уровней (1–3), расстояние и доля позиции на каждом, перенос стопа в безубыток после первого. */
-function TpEditor({ tps, be, onChange }: { tps: TpLevel[]; be: boolean; onChange: (t: TpLevel[], be: boolean) => void }) {
+function TpEditor({ tps, be, onChange, unit = 'pct', onUnit }: { tps: TpLevel[]; be: boolean; onChange: (t: TpLevel[], be: boolean) => void; unit?: 'pct' | 'atr'; onUnit?: (u: 'pct' | 'atr') => void }) {
   const n = tps.length;
   const err = validateTps(tps);
   const sum = sumShares(tps);
@@ -63,6 +63,12 @@ function TpEditor({ tps, be, onChange }: { tps: TpLevel[]; be: boolean; onChange
           ))}
         </div>
       </div>
+      {onUnit && (
+        <div className="field">
+          <Label text="Тейки в" help="tp_unit" />
+          <UnitSwitch value={unit} onChange={onUnit} testId="tp-unit" />
+        </div>
+      )}
       <div className="tp-head">
         <span />
         <span>расстояние <Help text={HELP.tp_level_pct} /></span>
@@ -72,8 +78,8 @@ function TpEditor({ tps, be, onChange }: { tps: TpLevel[]; be: boolean; onChange
         <div className="tp-row" key={i}>
           <b>TP{i + 1}</b>
           <span className="input-wrap">
-            <input type="number" step={0.5} min={0} value={Number.isFinite(l.pct) ? l.pct : ''} onChange={(e) => setLevel(i, { pct: e.target.value === '' ? NaN : Number(e.target.value) })} />
-            <em>%</em>
+            <input type="number" step={unit === 'atr' ? 0.25 : 0.5} min={0} value={Number.isFinite(l.pct) ? l.pct : ''} onChange={(e) => setLevel(i, { pct: e.target.value === '' ? NaN : Number(e.target.value) })} data-testid={`tp-level-${i + 1}`} />
+            <em>{unit === 'atr' ? 'ATR' : '%'}</em>
           </span>
           <span className="input-wrap">
             <input type="number" step={5} min={0} max={100} value={Number.isFinite(l.share) ? l.share : ''} onChange={(e) => setLevel(i, { share: e.target.value === '' ? NaN : Number(e.target.value) })} />
@@ -406,9 +412,24 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
       </Section>}
 
       <Section title="Выход и издержки" help="groupExit">
-        <TpEditor tps={p.tps} be={p.be_after_tp1} onChange={(t, b) => onChange({ ...p, tps: t, be_after_tp1: b })} />
+        <TpEditor tps={p.tps} be={p.be_after_tp1} onChange={(t, b) => onChange({ ...p, tps: t, be_after_tp1: b })} unit={p.tp_unit} onUnit={(u) => set('tp_unit', u)} />
         <Num label="В безубыток после движения" help="be_after_move_pct" value={p.be_after_move_pct} step={0.1} suffix="%" placeholder="выкл" onChange={(v) => set('be_after_move_pct', v == null || v <= 0 ? null : v)} />
-        <Num label="Стоп-лосс" help="sl_pct" value={p.sl_pct} step={0.5} suffix="%" onChange={num('sl_pct')} />
+        <div className="field">
+          <Label text="Стоп-лосс в" help="sl_unit" />
+          <UnitSwitch value={p.sl_unit} onChange={(u) => set('sl_unit', u)} testId="sl-unit" />
+        </div>
+        <Num label="Стоп-лосс" help="sl_pct" value={p.sl_pct} step={p.sl_unit === 'atr' ? 0.25 : 0.5} suffix={p.sl_unit === 'atr' ? 'ATR' : '%'} onChange={num('sl_pct')} />
+        {(p.sl_unit === 'atr' || p.tp_unit === 'atr') && (
+          <>
+            <label className="field">
+              <Label text="ATR: таймфрейм" help="atr_tf" />
+              <select value={p.atr_tf} onChange={(e) => set('atr_tf', e.target.value)} data-testid="atr-tf">
+                {ATR_TFS.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </label>
+            <Num label="ATR: период" help="atr_period" value={p.atr_period} step={1} onChange={(v) => set('atr_period', Math.min(200, Math.max(1, Math.round(v ?? 14))))} />
+          </>
+        )}
         <Num label="Депозит" help="deposit" value={p.deposit} step={1000} suffix="$" onChange={num('deposit')} />
         <Num label="Доля депозита на сделку" help="trade_pct" value={p.trade_pct} step={1} suffix="%" onChange={num('trade_pct')} />
         <Num label="Плечо" help="leverage" value={p.leverage} step={1} suffix="×" onChange={num('leverage')} />

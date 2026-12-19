@@ -255,7 +255,8 @@ class MonitorUI:
             lines.append(f"📊 Метрики сейчас: DG {'–' if rep.get('dg') is None else f'{rep['dg']:.2f}'} · DL {rep['dl']:.2f} · DS {rep['ds']:.2f}")
         st = e.get("settings")
         if st:
-            lines.append(f"План: SL {st['sl_pct']:g}% · TP " + " / ".join(f"{t['pct']:g}%×{t['share']:g}" for t in st["tps"]) + (" · БУ после TP1" if st["be_after_tp1"] else "")
+            lines.append(f"План: SL {st['sl_pct']:g}{fm.dist_unit(st.get('sl_unit'))} · TP " + " / ".join(f"{t['pct']:g}{fm.dist_unit(st.get('tp_unit'))}×{t['share']:g}" for t in st["tps"])
+                         + (f" · ATR {st.get('atr_tf')}×{st.get('atr_period')}" if "atr" in (st.get("sl_unit"), st.get("tp_unit")) else "") + (" · БУ после TP1" if st["be_after_tp1"] else "")
                          + f" · плечо {st['leverage']:g}× · {st['trade_pct']:g}% депозита")
         ads = self._ads(user)
         shown = [n for n in EX_ORDER if self._shown(c, n, ads[n].real)]
@@ -323,14 +324,15 @@ class MonitorUI:
                 body = f"📜 {title} · последние {len(h)} закрытых\n" + "\n".join(rows)
         elif tab == "params":
             p = e.get("params") or {}
-            tps = " / ".join(f"{t['pct']:g}%×{t['share']:g}" for t in p.get("tps", []))
+            tps = " / ".join(f"{t['pct']:g}{fm.dist_unit(p.get('tp_unit'))}×{t['share']:g}" for t in p.get("tps", []))
             body = (f"⚙️ {title}\n{esc(str(p.get('source')))} · {esc(str(p.get('symbol')))} · сторона {p.get('side')} · метрика {p.get('only') or 'Local+Scalp'}\n"
                     f"Лонг: DL ≥ {p.get('local_min')} · DS ≥ {p.get('scalp_min')}" + (f" и ≤ {p['long_scalp_max']:g}" if p.get("long_scalp_max") is not None else "") + (f" · DG ≥ {p['global_min']}" if p.get("global_min") is not None else "") + "\n"
                     f"Шорт: DL ≤ {p.get('short_local_max')} · DS ≤ {p.get('short_scalp_max')}" + (f" и ≥ {p['short_scalp_min']:g}" if p.get("short_scalp_min") is not None else "") + (f" · DG ≤ {p['short_global_max']}" if p.get("short_global_max") is not None else "") + "\n"
                     f"Подтверждение {p.get('confirm')} · остывание "
                     + (f"откат {p['cool_drop']}" if p.get("cool_drop") is not None else f"{p['cool_declines']} подряд" if p.get("cool_declines") is not None else "выкл")
                     + f" · ликвидации {'вкл' if p.get('liq_hours') is not None else 'выкл'} · тренд {'вкл' if p.get('trend_enabled') else 'выкл'}\n"
-                    f"SL {p.get('sl_pct')}% · TP {tps}" + (" · БУ после TP1" if p.get("be_after_tp1") else "") + "\n"
+                    f"SL {p.get('sl_pct')}{fm.dist_unit(p.get('sl_unit'))} · TP {tps}" + (f" · ATR {p.get('atr_tf')}×{p.get('atr_period')}" if "atr" in (p.get("sl_unit"), p.get("tp_unit")) else "")
+                    + (" · БУ после TP1" if p.get("be_after_tp1") else "") + "\n"
                     f"Депозит {p.get('deposit'):g} $ · {p.get('trade_pct')}% · плечо {p.get('leverage')}× · {'сложный %' if p.get('compound') else 'фикс. сумма'}\n"
                     f"Пирамидинг {'вкл' if p.get('pyramid_enabled') else 'выкл'} · не открывать по выходным {'да' if tradingweek.options(p)[0] else 'нет'} · закрывать перед выходными {'да' if tradingweek.options(p)[1] else 'нет'} · ликвидация в расчёте {'да' if p.get('liquidation_sim') else 'нет'}\n"
                     f"Уведомлений: {c['alerts']}")

@@ -21,6 +21,7 @@ import math
 import re
 from bisect import bisect_left, bisect_right
 
+from ..core.atr import MAX_PERIOD as ATR_MAX_PERIOD, TFS as ATR_TFS
 from .week import is_weekend, next_weekend_start
 
 BOOK_STEP = 1800            # сек между соседними снимками стакана
@@ -38,6 +39,7 @@ NAN = math.nan
 
 DEFAULT_EXIT = {
     "takeCount": "1", "take": "1", "take2": "2", "take3": "3", "stop": "1", "breakeven": False, "breakevenMove": "",       # breakevenMove — расширение Maverick (пусто — выключено), в наборах tradfi_smart его нет
+    "stopUnit": "pct", "takeUnit": "pct", "atrTf": "15m", "atrPeriod": "14",       # расширение Maverick: стоп и тейки в % от цены входа (pct) или в числах ATR (atr: stop и take читаются как множители), таймфрейм и период ATR
     "shares": {"1": ["100"], "2": ["50", "50"], "3": ["40", "30", "30"]},       # доли позиции для каждого числа тейков
 }
 DEFAULT_TRADE = {
@@ -345,8 +347,9 @@ def _positive(value):
 
 
 def parse_exit(exit_):
-    """Выход одной стороны из полей: {levels, shares, stop, problem, value}; value = {takes, stop, breakeven, move} или None, если поля заполнены неверно.
-    move — «в безубыток после движения цены в пользу на move %» (None — выключено; поле breakevenMove пустое или 0)."""
+    """Выход одной стороны из полей: {levels, shares, stop, problem, value}; value = {takes, stop, breakeven, move, atr} или None, если поля заполнены неверно.
+    move — «в безубыток после движения цены в пользу на move %» (None — выключено; поле breakevenMove пустое или 0).
+    atr — None, пока и стоп, и тейки в %; иначе {stop, take: что задано в ATR, tf, period}: тогда takes[].pct и stop — числа ATR, а не % (см. resolve_levels)."""
     count = parse_value(exit_.get("takeCount"))
     n = int(count) if count is not None and _is_int(count) and 1 <= count <= 3 else 0
     if not n:
@@ -355,6 +358,11 @@ def parse_exit(exit_):
     shares = [parse_value(v) for v in (exit_.get("shares") or {}).get(str(n), [])]
     stop = parse_value(exit_.get("stop"))
     move = parse_value(exit_.get("breakevenMove"))
+    units = {k: exit_.get(k) or "pct" for k in ("stopUnit", "takeUnit")}
+    atr_tf, atr_period = exit_.get("atrTf") or DEFAULT_EXIT["atrTf"], parse_value(exit_.get("atrPeriod"))
+    if atr_period is None:
+        atr_period = float(DEFAULT_EXIT["atrPeriod"])
+    in_atr = "atr" in units.values()
     if len(shares) != n or not all(_positive(v) for v in levels + shares):
         problem = "Уровень и доля каждого тейка должны быть числами больше нуля."
     elif any(level <= levels[i - 1] for i, level in enumerate(levels) if i > 0):
@@ -365,11 +373,18 @@ def parse_exit(exit_):
         problem = "Стоп-лосс должен быть больше нуля."
     elif move is not None and math.isnan(move):
         problem = "«В безубыток после движения» — число больше нуля (или пусто)."
+    elif any(u not in ("pct", "atr") for u in units.values()):
+        problem = "Стоп и тейки задаются в процентах или в ATR."
+    elif in_atr and atr_tf not in ATR_TFS:
+        problem = f"ATR: таймфрейм — один из {', '.join(ATR_TFS)}."
+    elif in_atr and not (_is_int(atr_period) and 1 <= atr_period <= ATR_MAX_PERIOD):
+        problem = f"ATR: период — целое число от 1 до {ATR_MAX_PERIOD}."
     else:
         problem = ""
     value = None if problem else {
         "takes": [{"pct": pct, "share": shares[i] / 100} for i, pct in enumerate(levels)],
-        "stop": stop, "breakeven": bool(exit_.get("breakeven")) and n > 1, "move": move or None}
+        "stop": stop, "breakeven": bool(exit_.get("breakeven")) and n > 1, "move": move or None,
+        "atr": {"stop": units["stopUnit"] == "atr", "take": units["takeUnit"] == "atr", "tf": atr_tf, "period": int(atr_period)} if in_atr else None}
     return {"levels": levels, "shares": shares, "stop": stop, "problem": problem, "value": value}
 
 
@@ -460,7 +475,7 @@ class Trade:
     """Сделка. entry_index — свеча сигнала (вход по рынку — по её закрытию). При входе лимиткой позиция открывается позже, внутри свечи fill_index,
     по цене entry (limit_level — уровень ордера, ref — цена сигнала, от которой он отсчитан); у входа по рынку fill_index равен None."""
     __slots__ = ("side", "entry_index", "entry", "takes", "stop", "liquidation", "fills", "exit_index", "ambiguous",
-                 "margin", "size", "locked", "settled", "pnl", "cash", "fill_index", "limit_level", "ref", "be_index")
+                 "margin", "size", "locked", "settled", "pnl", "cash", "fill_index", "limit_level", "ref", "be_index", "stop_pct", "takes_pct", "atr")
 
     def __init__(self, side, entry_index, entry, takes, stop, liquidation, fills, exit_index, ambiguous):
         self.side, self.entry_index, self.entry, self.takes, self.stop = side, entry_index, entry, takes, stop
@@ -469,6 +484,9 @@ class Trade:
         self.settled = 0
         self.fill_index = self.limit_level = self.ref = None
         self.be_index = None            # свеча, где стоп перенесён в безубыток по движению цены (breakevenMove); None — не переносился
+        self.stop_pct = None            # стоп и тейки сделки в % от цены входа, как они применены (при задании в ATR — пересчитанные по ATR на вход); takes_pct — по тейкам
+        self.takes_pct = ()
+        self.atr = None                 # ATR (в цене) на вход, если стоп или тейки заданы в ATR
 
     @property
     def open_index(self):
@@ -587,6 +605,7 @@ def run_trade(m, entry_index, side, targets, stop_pct, liquidation_pct=INF, brea
         i += 1
     exit_index = INF if state["remaining"] > 0 else fills[-1].index
     trade = Trade(side, entry_index, entry, takes, level(stop_pct), liquidation, fills, exit_index, ambiguous)
+    trade.stop_pct, trade.takes_pct = stop_pct, [t["pct"] for t in targets]
     if fill is not None:
         trade.fill_index = fill[0]
     trade.be_index = move_at
@@ -655,7 +674,24 @@ def planned_trade(side, index, entry, targets, stop_pct, liquidation_pct):
     def level(pct):
         return entry * (1 - (side * pct) / 100)
     liquidation = level(liquidation_pct) if math.isfinite(liquidation_pct) else None
-    return Trade(side, index, entry, [level(-t["pct"]) for t in targets], level(stop_pct), liquidation, [], INF, False)
+    plan = Trade(side, index, entry, [level(-t["pct"]) for t in targets], level(stop_pct), liquidation, [], INF, False)
+    plan.stop_pct, plan.takes_pct = stop_pct, [t["pct"] for t in targets]
+    return plan
+
+
+def resolve_levels(m, index, exit_):
+    """(тейки [{pct, share}], стоп %, ATR | None) для входа по сигналу на свече index. В % — как в настройках. В ATR расстояния пересчитываются в % от цены сигнала
+    (закрытие свечи index): число × ATR последней закрытой свечи таймфрейма на конец свечи index / цена × 100; для входа лимиткой процент остаётся тем же и применяется к цене исполнения.
+    None — ATR недоступен (закрытых свечей таймфрейма меньше периода или ATR равен нулю): сигнал пропускается."""
+    atr = exit_.get("atr")
+    if not atr:
+        return exit_["takes"], exit_["stop"], None
+    value = m.atr(atr["tf"], atr["period"])(m.end[index])
+    if value is None:
+        return None
+    k = value / m.c[index] * 100
+    takes = [{**t, "pct": t["pct"] * k} for t in exit_["takes"]] if atr["take"] else exit_["takes"]
+    return takes, (exit_["stop"] * k if atr["stop"] else exit_["stop"]), value
 
 
 class Skipped(list):
@@ -675,7 +711,7 @@ def simulate(m, entries, params):
     одной стороны может быть открыто сразу (INF — сколько угодно): пока лимит занят, новые сигналы этой стороны пропускаются.
     exits {1: выход, -1: выход} — тейки, стоп и безубыток каждой стороны. params.reversals (из reversal_minutes): позиция закрывается и на
     первом следующем обратном сигнале, даже если сделка по нему в этом расчёте не открывается. params.weekend {noEntry, close}: не открывать
-    сделки в выходные; закрывать позиции перед ними. Возвращает (trades, skipped [(side, entry_index, reason: weekend|busy|funds|limit|cancel|pending)]).
+    сделки в выходные; закрывать позиции перед ними. Возвращает (trades, skipped [(side, entry_index, reason: weekend|busy|funds|atr|limit|cancel|pending)]).
 
     params.limit {pct, dir, ttl} (None — по рынку): вход не по закрытию свечи сигнала, а лимитным ордером от этой цены (см. limit_order). Пока ордер
     стоит, он занимает место в лимите позиций стороны и резервирует маржу. Не исполнился за срок — limit, снят обратным сигналом (при reverse) — cancel,
@@ -719,6 +755,11 @@ def simulate(m, entries, params):
             skipped.append((side, index, reason))
             continue
         exit_ = exits[side]
+        resolved = resolve_levels(m, index, exit_)
+        if resolved is None:
+            skipped.append((side, index, "atr"))
+            continue
+        takes, stop_pct, atr_value = resolved
         close_at = _first_after(reversals[side], index) if reversals else INF
         fill = None
         if limit:
@@ -726,14 +767,16 @@ def simulate(m, entries, params):
             if fill is None:
                 skipped.append((side, index, why))
                 waiting.append((side, margin, index, until))
-                plan = planned_trade(side, index, limit_level(m.c[index], side, limit), exit_["takes"], exit_["stop"], liquidation_move(side, leverage, maintenance))
+                plan = planned_trade(side, index, limit_level(m.c[index], side, limit), takes, stop_pct, liquidation_move(side, leverage, maintenance))
+                plan.atr = atr_value
                 plan.ref, plan.limit_level, plan.margin, plan.size, plan.locked, plan.cash = m.c[index], plan.entry, margin, margin * leverage, margin, cash
                 skipped.orders[(index, side)] = plan
                 continue
         at = index if fill is None else fill[0]
         weekend_at = weekend_close_index(end, at) if weekend.get("close") else INF
-        trade = run_trade(m, index, side, exit_["takes"], exit_["stop"], liquidation_move(side, leverage, maintenance),
+        trade = run_trade(m, index, side, takes, stop_pct, liquidation_move(side, leverage, maintenance),
                           exit_["breakeven"], close_at, weekend_at, fill, exit_.get("move"))
+        trade.atr = atr_value
         if fill is not None:
             trade.ref, trade.limit_level = m.c[index], limit_level(m.c[index], side, limit)
         trade.margin, trade.size, trade.locked, trade.cash = margin, margin * leverage, margin, cash

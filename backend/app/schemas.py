@@ -31,6 +31,10 @@ class TradfiExit(BaseModel):
     stop: Num = "1"
     breakeven: bool = False
     breakevenMove: Num = Field("", description="в безубыток после движения цены в пользу позиции на столько %, не дожидаясь тейка; пусто или 0 — выключено. Расширение Maverick, только бэктест")
+    stopUnit: str = Field("pct", max_length=8, description="единица стопа: pct — % от цены входа, atr — число ATR. Расширение Maverick (в наборах tradfi_smart нет)")
+    takeUnit: str = Field("pct", max_length=8, description="единица тейков: pct — %, atr — число ATR. Расширение Maverick")
+    atrTf: str = Field("15m", max_length=8, description="таймфрейм свечей ATR (1m, 5m, 15m, 30m, 1h, 4h, 1d); работает, когда стоп или тейки заданы в ATR")
+    atrPeriod: Num = Field("14", description="период ATR (целое число 1–200); работает, когда стоп или тейки заданы в ATR")
     shares: dict[str, list[Num]] = Field(default_factory=lambda: {"1": ["100"], "2": ["50", "50"], "3": ["40", "30", "30"]}, max_length=3)
 
 
@@ -88,7 +92,11 @@ class BacktestParams(BaseModel):
     be_after_tp1: Optional[bool] = None
     be_after_move_pct: Optional[float] = Field(None, ge=0, le=100, description="стоп переносится в цену входа, когда цена ушла в пользу позиции на столько % (не дожидаясь тейка); пусто или 0 — выключено. Только бэктест")
     tp_pct: Optional[float] = Field(None, gt=0, le=100, description="устарело: один тейк на 100% (если tps не передан)")
-    sl_pct: Optional[float] = Field(None, gt=0, le=100)
+    sl_pct: Optional[float] = Field(None, gt=0, le=100, description="стоп-лосс: % от цены входа или (sl_unit=atr) число ATR")
+    sl_unit: Optional[Literal["pct", "atr"]] = Field(None, description="в чём задан стоп: pct — % от цены входа, atr — число ATR (sl_pct читается как множитель ATR)")
+    tp_unit: Optional[Literal["pct", "atr"]] = Field(None, description="в чём заданы тейки: pct — % от цены входа, atr — число ATR (pct уровней в tps читается как множитель ATR)")
+    atr_tf: Optional[Literal["1m", "5m", "15m", "30m", "1h", "4h", "1d"]] = Field(None, description="таймфрейм свечей, по которым считается ATR (когда стоп или тейки заданы в ATR)")
+    atr_period: Optional[int] = Field(None, ge=1, le=200, description="период ATR (по Уайлдеру, как в TradingView)")
     size: Optional[float] = Field(None, gt=0, description="устарело: размер в единицах актива (в бэктесте интерфейса не используется)")
     deposit: Optional[float] = Field(None, gt=0, le=1e12, description="начальный депозит, $")
     trade_pct: Optional[float] = Field(None, gt=0, le=100, description="доля текущего депозита, которая идёт в маржу сделки, %")

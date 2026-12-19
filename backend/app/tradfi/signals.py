@@ -65,6 +65,15 @@ def fills_out(fills, m):
     return [{"reason": f.reason, "take": f.take, "share": f.share, "price": f.price, "pnl": f.pnl, "time": m.end[f.index]} for f in fills]
 
 
+def atr_note(trade, exit_):
+    """Для сигнала, у которого стоп или тейки заданы в ATR: ATR на вход (в цене), таймфрейм, период и расстояния в ATR (стоп — None, если он в %; тейки — [] если в %). Иначе None."""
+    atr = exit_.get("atr")
+    if not atr or trade.atr is None:
+        return None
+    return {"value": trade.atr, "tf": atr["tf"], "period": atr["period"], "stop": exit_["stop"] if atr["stop"] else None,
+            "takes": [t["pct"] for t in exit_["takes"]] if atr["take"] else []}
+
+
 def evaluate(store, instrument, saved, source, fee, since=None, example=False):
     """Полный расчёт конфига по базе. saved — настройки в виде набора tradfi_smart (service.saved_settings), fee — комиссия, % за вход и выход вместе.
 
@@ -104,7 +113,7 @@ def evaluate(store, instrument, saved, source, fee, since=None, example=False):
         arrow = res["arrows"][color]
         exit_ = params["exits"][d]
         liq_pct = E.liquidation_move(d, params["leverage"], params["maintenance"])
-        liquidated = exit_["stop"] >= liq_pct
+        liquidated = trade.stop_pct >= liq_pct
         stop_price = trade.liquidation if liquidated else trade.stop
 
         def pnl(price, share, reason):
@@ -120,8 +129,9 @@ def evaluate(store, instrument, saved, source, fee, since=None, example=False):
         return {
             **({"limit": order} if order else {}),
             "side": "long" if d == 1 else "short", "time": time, "entry_end": entry_end, "entry": trade.entry, "margin": trade.margin, "size": trade.size,
-            "takes": [{"pct": t["pct"], "share": t["share"], "price": trade.takes[i], "pnl": pnl(trade.takes[i], t["share"], "take")} for i, t in enumerate(exit_["takes"])],
-            "stop": {"pct": liq_pct if liquidated else exit_["stop"], "price": stop_price, "set": exit_["stop"], "liquidation": liquidated,
+            "takes": [{"pct": trade.takes_pct[i], "share": t["share"], "price": trade.takes[i], "pnl": pnl(trade.takes[i], t["share"], "take")} for i, t in enumerate(exit_["takes"])],
+            "atr": atr_note(trade, exit_),
+            "stop": {"pct": liq_pct if liquidated else trade.stop_pct, "price": stop_price, "set": trade.stop_pct, "liquidation": liquidated,
                      "pnl": pnl(stop_price, 1, "liquidation" if liquidated else "stop")},
             "liquidation": {"pct": liq_pct, "price": trade.liquidation}, "liquidation_pct": liq_pct, "breakeven": exit_["breakeven"], "reverse": params["reverse"],
             "fee": params["fee"], "weekend_close": params["weekend"]["close"], "closes_at": next_weekend_start(entry_end) if params["weekend"]["close"] else None,
@@ -162,7 +172,7 @@ def follow(m, position, turns, now, known_book=0):
     stop = len(m)
     if position["reverse"] and known_book and now < known_book + HALF + LATE_BOOK:
         stop = bisect_left(m.end, known_book + HALF + 1)
-    c = Minutes(m.start[start:stop], m.end[start:stop], m.o[start:stop], m.h[start:stop], m.l[start:stop], m.c[start:stop])
+    c = Minutes(m.start[start:stop], m.end[start:stop], m.o[start:stop], m.h[start:stop], m.l[start:stop], m.c[start:stop], parent=m.parent or m)
     close_at = INF
     if position["reverse"]:
         turn = next((t for t in (turns or {}).get(str(position["side"]), []) if t > position["entry_end"]), None)

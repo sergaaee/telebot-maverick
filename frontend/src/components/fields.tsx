@@ -55,3 +55,14 @@ export function Section({ title, help, children, open = true }: { title: string;
     </section>
   );
 }
+
+/** Переключатель единиц стопа и тейков: % от цены входа или число ATR. */
+export function UnitSwitch({ value, onChange, testId }: { value: 'pct' | 'atr'; onChange: (v: 'pct' | 'atr') => void; testId: string }) {
+  return (
+    <div className="seg seg-sm" data-testid={testId}>
+      {([['pct', '%'], ['atr', 'ATR']] as const).map(([k, t]) => (
+        <button type="button" key={k} className={value === k ? 'on' : ''} onClick={() => onChange(k)} data-testid={`${testId}-${k}`}>{t}</button>
+      ))}
+    </div>
+  );
+}

@@ -312,6 +312,7 @@ def fetch_candles(exchange, symbol, tf, since_ms, cache_dir=CACHE_DIR, progress=
 
 MAX_TPS = 3
 LIMIT_ADD_PENDING = "лимитка добора ждёт исполнения"   # то же для добора пирамидинга: сигнал добора подтверждён, ордер ещё не исполнен, а данные кончились
+ATR_COLD = "ATR недоступен (не прогрет или равен нулю)"      # пропуск сигнала: свечей выбранного таймфрейма меньше периода ATR (или рынок стоял — ATR равен нулю)
 LIMIT_PENDING = "лимитка ждёт исполнения"       # сигнал подтверждён, ордер ещё не исполнен, а данные кончились (в бэктесте — не пропуск, а ожидание)
 
 
@@ -478,8 +479,9 @@ class AvgPosition:
     с обычной одиночной сделкой, а после добора остаток делится между оставшимися тейками в прежних пропорциях.
     Порядок внутри свечи и правила исполнения — те же, что в _scan (стоп → тейки → возврат в безубыток в той же свече, гэпы по open, hold)."""
 
-    def __init__(self, candles, d, i0, price0, w0, levels, sl_pct, slip, be, hold=None, lev0=1.0, mmr=None, until=None, mstop=None, dsx=None, be_move=None):
+    def __init__(self, candles, d, i0, price0, w0, levels, sl_pct, slip, be, hold=None, lev0=1.0, mmr=None, until=None, mstop=None, dsx=None, be_move=None, atr=None):
         self.c, self.d, self.n = candles, d, len(candles)
+        self.atr = atr                   # (значение ATR на вход первой ноги, стоп в ATR?, тейки в ATR?) или None — всё в %: расстояния в ATR — это числа ATR от средней цены входа, ATR не пересчитывается доборами
         self.be_move, self.be_k = be_move, None   # перенос стопа в безубыток после движения цены в пользу на be_move % от средней цены входа (см. _scan) и свеча, где это случилось
         self.mstop, self.k0 = mstop, i0  # «стоп-лосс по маркету» (см. _scan) и свеча входа
         self.dsx = dsx                   # закрытие по DS нового отчёта (см. _scan)
@@ -507,11 +509,18 @@ class AvgPosition:
         self.q0 += q_new
         self.adds.append((i, price, w))
 
+    def _gap(self, value, in_atr):
+        """Расстояние от средней цены входа в цене: value — % или (если in_atr) число ATR."""
+        return self.atr[0] * value if in_atr else self.A * value / 100
+
+    def _level(self, k):
+        return self.A + self.d * self._gap(self.levels[k][0], bool(self.atr and self.atr[2]))
+
     def prices(self):
-        return [self.A * (1 + self.d * p / 100) for p, _ in self.levels]
+        return [self._level(k) for k in range(len(self.levels))]
 
     def sl(self):
-        return self.A * (1 - self.d * self.sl_pct / 100)
+        return self.A - self.d * self._gap(self.sl_pct, bool(self.atr and self.atr[1]))
 
     def liq(self):
         """(цена ликвидации, цена банкротства) объединённой позиции: эффективное плечо = объём / маржа, маржа изолированная."""
@@ -558,7 +567,7 @@ class AvgPosition:
                 break
             be_now = False
             while self.k_tp < len(self.levels) and k != self.no_tp_k:
-                lvl = self.A * (1 + d * self.levels[self.k_tp][0] / 100)
+                lvl = self._level(self.k_tp)
                 if not ((h >= lvl) if d == 1 else (l <= lvl)):
                     break
                 px = max(lvl, o) if d == 1 else min(lvl, o)
@@ -619,7 +628,7 @@ class AvgPosition:
 
 
 def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0, cooldown_h=0.0, be_after_tp1=False, notional=None,
-               pyramid=None, signal_gap_h=0.0, hold=None, skipped=None, leverage=1.0, add_leverage=None, mmr=None, week=None, resume=None, entry_limit=None, mstop=None, dsx=None, be_move=None):
+               pyramid=None, signal_gap_h=0.0, hold=None, skipped=None, leverage=1.0, add_leverage=None, mmr=None, week=None, resume=None, entry_limit=None, mstop=None, dsx=None, be_move=None, atr=None):
     """Прогоняет готовые события входа [(ts_мс, +1 лонг / -1 шорт)] по свечам. levels — результат normalize_tps. notional (USD) задаёт размер
     позиции в долларах вместо size (в единицах актива).
 
@@ -648,6 +657,9 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
         стоит, повторные сигналы той же стороны пропускаются, обратный сигнал отменяет её; если позиция закрылась до исполнения, добор отменяется; исполненный добор — отдельная нога
         (или добор в усреднённую позицию) с входом по цене лимитки в свече исполнения (тейки в ней не засчитываются);
       be_move — перенос стопа в цену входа, когда цена ушла в пользу позиции на be_move % (не только после тейка; см. _scan); у усреднённой позиции — от средней цены;
+      atr={"at": функция ts_мс -> ATR в цене | None, "sl": стоп в ATR?, "tp": тейки в ATR?} — расстояния в ATR вместо %: у каждой ноги стоп и/или тейки (sl_pct и % уровней читаются как числа ATR)
+        отстоят от цены её входа на «число × ATR закрытых свечей таймфрейма на открытие свечи входа» (core/atr.py); у усреднённой позиции ATR берётся на вход первой ноги и
+        не пересчитывается, расстояния откладываются от средней цены. ATR ещё не прогрет (свечей таймфрейма меньше периода) — сигнал пропускается;
       skipped — список, в который дописываются (ts, сторона, причина) пропущенных сигналов;
       resume={"group": номер последней уже закрытой позиции, "last_group": её сделки, "last_open_ts": время её открытия} — продолжение после закрытых позиций: events
         должны начинаться с первого события после них, возвращаются только новые сделки (паузы после стопа и между сигналами учитывают сохранённую позицию)."""
@@ -683,10 +695,11 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
 
     def open_leg(sts, d, side, i, leg_no, entry_px=None, no_tp_first=False):
         entry = entry_px if entry_px is not None else candles[i][1] * (1 + d * slip)
-        prices = [entry * (1 + d * p / 100) for p, _ in levels]
-        sl = entry * (1 - d * sl_pct / 100)
+        a = atr["at"](candles[i][0]) if atr else None             # ATR на открытие свечи входа: расстояния в ATR — число × ATR от цены входа
+        prices = [entry + d * (p * a if atr["tp"] else entry * p / 100) for p, _ in levels] if atr else [entry * (1 + d * p / 100) for p, _ in levels]
+        sl = entry - d * (sl_pct * a if atr["sl"] else entry * sl_pct / 100) if atr else entry * (1 - d * sl_pct / 100)
         leg = {"side": side, "signal_ts": sts, "entry_ts": candles[i][0], "entry": entry, "tp": prices[-1], "tps": prices,
-               "tp_shares": levels_shares, "sl": sl, "be": be, "leg": leg_no, "group": group, "pyramid": leg_no > 1, "_i": i}
+               "tp_shares": levels_shares, "sl": sl, "be": be, "leg": leg_no, "group": group, "pyramid": leg_no > 1, "_i": i, **({"atr": a} if atr else {})}
         hold_d = (lambda t: hold(d, t)) if hold else None
         ms = (gate, (lambda t, d=d: mstop(d, t))) if gate is not None else None
         if ms:
@@ -758,6 +771,9 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
         i = bisect_left(ts, sts)
         if i >= n:
             skip(sts, side, "нет свечи входа")
+            continue
+        if atr and atr["at"](candles[i][0]) is None:
+            skip(sts, side, ATR_COLD)                       # свечей таймфрейма меньше периода ATR: расстояний стопа и тейков ещё нет (позиций к этому моменту быть не может)
             continue
         if add_pend is not None and add_pend["fk"] < i:
             flush_add()                                     # лимитка добора исполнилась раньше этого сигнала
@@ -883,11 +899,13 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
             ms = (gate, (lambda t, d=d: mstop(d, t))) if gate is not None else None
             dx = (dgate, (lambda t, d=d: dsx(d, t))) if dgate is not None else None
             avg_pos = AvgPosition(candles, d, fill_i, entry, pyramid["w0"], levels, sl_pct, slip, be, hold_d, leverage, mmr,
-                                  tradingweek.next_close(candles[fill_i][0], wk_before) if wk_close else None, ms, dx, be_move)
+                                  tradingweek.next_close(candles[fill_i][0], wk_before) if wk_close else None, ms, dx, be_move,
+                                  (atr["at"](candles[fill_i][0]), atr["sl"], atr["tp"]) if atr else None)
             if lim:
                 avg_pos.no_tp_k = fill_i
             avg_trade = {"side": side, "signal_ts": sts, "entry_ts": candles[fill_i][0], "entry_first": entry, "be": be, "leg": 1, "group": group,
-                         "pyramid": False, "add_signals": [], "tp_shares": levels_shares, "_j": n, "_events": [], "_i": fill_i, **({"sl_market": True} if ms else {})}
+                         "pyramid": False, "add_signals": [], "tp_shares": levels_shares, "_j": n, "_events": [], "_i": fill_i, **({"sl_market": True} if ms else {}),
+                         **({"atr": avg_pos.atr[0]} if atr else {})}
             trades.append(avg_trade)
             open_legs.append(avg_trade)
             leg = avg_trade
@@ -910,7 +928,7 @@ def run_events(events, candles, levels, sl_pct, fee=0.00055, size=0.1, slip=0.0,
 def simulate(signals, candles, local_min, scalp_min, tp_pct, sl_pct, fee=0.00055, size=0.1, slip=0.0, confirm=1,
              short=None, liq=None, cool=None, cooldown_h=0.0, only=None, tps=None, be_after_tp1=False, event_filter=None,
              pyramid=None, signal_gap_h=0.0, sl_hold_strong=False, skipped=None, global_min=None, short_global_max=None,
-             leverage=1.0, add_leverage=None, mmr=None, week=None, sl_market=False, be_move=None):
+             leverage=1.0, add_leverage=None, mmr=None, week=None, sl_market=False, be_move=None, atr=None):
     """global_min / short_global_max — пороги Deep Global (None — не учитывается; в режиме only='global' учитывается только он).
     short=(local_max, scalp_max) включает шорты; liq/cool — фильтры входа (см. entries.py).
     tps — тейки частями [(% от цены входа, % позиции)], 1–3 уровня (по умолчанию один тейк tp_pct на 100%);
@@ -925,7 +943,7 @@ def simulate(signals, candles, local_min, scalp_min, tp_pct, sl_pct, fee=0.00055
     chk = strong_checker(signals, local_min, scalp_min, short, global_min, short_global_max) if (sl_hold_strong or sl_market) else None
     return run_events(events, candles, levels, sl_pct, fee, size, slip, cooldown_h, be_after_tp1,
                       pyramid=pyramid, signal_gap_h=signal_gap_h, hold=chk if sl_hold_strong and not sl_market else None, skipped=skipped, leverage=leverage, add_leverage=add_leverage, mmr=mmr, week=week,
-                      mstop=chk if sl_market else None, be_move=be_move)
+                      mstop=chk if sl_market else None, be_move=be_move, atr=atr)
 
 
 def strong_checker(signals, local_min, scalp_min, short, global_min=None, short_global_max=None, ds_range=None, long_pred=None, gate=None):

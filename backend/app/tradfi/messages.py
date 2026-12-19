@@ -87,6 +87,10 @@ def entry(signal, coin, preset, current=None, example=False):
     else:
         lines.append(f"🛑 <b>Стоп:</b> <code>{price(stop['price'])}</code>  {percent(stop['pct'])} → "
                      f"<b>{money(stop['pnl'], True)}</b>")
+    atr = signal.get("atr")
+    if atr:                                    # стоп и/или тейки заданы в ATR: уровни выше уже пересчитаны, здесь — из чего
+        parts = ([f"стоп {number(atr['stop'])} ATR"] if atr["stop"] is not None else []) + ([f"тейки {' / '.join(number(x) for x in atr['takes'])} ATR"] if atr["takes"] else [])
+        lines.append(f"📐 ATR {atr['tf']}·{atr['period']} = <code>{price(atr['value'])}</code>: {', '.join(parts)}")
     if signal["breakeven"]:
         lines.append(f"↪️ После тейка 1 стоп переносится в безубыток <code>{price(signal['entry'])}</code>")
     if signal["reverse"]:
@@ -230,12 +234,14 @@ def welcome(own, coin, preset):
     # условия входа (правила по стакану, число стрелок подряд, фильтр тренда, источник стакана) не пишем — только выходы и размер
     for side in about["sides"]:
         sign = 1 if side["side"] == "long" else -1
-        takes = side["exit"]["takes"]
-        take = ", ".join(percent(t["pct"]) + (f" ({percent(t['share'] * 100)})" if len(takes) > 1 else "") for t in takes)
+        takes, atr = side["exit"]["takes"], side["exit"].get("atr")
+        dist = lambda value, in_atr: f"{number(value)} ATR" if in_atr else percent(value)           # расстояние: число ATR или %
+        take = ", ".join(dist(t["pct"], atr and atr["take"]) + (f" ({percent(t['share'] * 100)})" if len(takes) > 1 else "") for t in takes)
         lines += ["", f"{SIDES[sign][0]} <b>{SIDES[sign][1].capitalize()}</b>",
                   *(["⚠️ Настройки входа заполнены неверно, входов не будет"] if side["need"] is None else []),
-                  f"🎯 {take}   🛑 {percent(side['exit']['stop'])}"
-                  + ("   ↪️ безубыток после тейка 1" if side["exit"]["breakeven"] else "")]
+                  f"🎯 {take}   🛑 {dist(side['exit']['stop'], atr and atr['stop'])}"
+                  + ("   ↪️ безубыток после тейка 1" if side["exit"]["breakeven"] else ""),
+                  *([f"📐 ATR {atr['tf']}, период {atr['period']}: расстояния в ATR считаются на момент входа по закрытым свечам"] if atr else [])]
         lines.append("Позиций сразу: " + ("без лимита" if side["limit"] is None else f"не больше {side['limit']}"))
     now = about["open"]
     if about.get("limit"):

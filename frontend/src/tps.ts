@@ -17,6 +17,14 @@ export function validateTps(tps: TpLevel[]): string | null {
   return null;
 }
 
+/** Выход одной строкой: «SL 2% · TP 1%×50 / 3%×50»; в ATR — «SL 2 ATR · TP 1 ATR×50 / 3 ATR×50 · ATR 15m×14». */
+export function exitLine(p: { sl_pct: number; tps: TpLevel[]; sl_unit?: string; tp_unit?: string; atr_tf?: string; atr_period?: number }): string {
+  const sl = p.sl_unit === 'atr' ? `${p.sl_pct} ATR` : `${p.sl_pct}%`;
+  const tp = p.tps.map((t) => `${t.pct}${p.tp_unit === 'atr' ? ' ATR' : '%'}×${t.share}`).join(' / ');
+  const atr = p.sl_unit === 'atr' || p.tp_unit === 'atr' ? ` · ATR ${p.atr_tf ?? '15m'}×${p.atr_period ?? 14}` : '';
+  return `SL ${sl} · TP ${tp}${atr}`;
+}
+
 const PRESET_SHARES: Record<number, number[]> = { 1: [100], 2: [50, 50], 3: [40, 30, 30] };
 
 /** Меняет число тейков: существующие уровни сохраняются, новый ставится дальше последнего, доли — по заготовке (50/50, 40/30/30). */
@@ -34,3 +42,7 @@ export function fillRemainder(tps: TpLevel[]): TpLevel[] {
   const others = tps.slice(0, -1).reduce((a, l) => a + l.share, 0);
   return tps.map((l, i) => (i === tps.length - 1 ? { ...l, share: round2(100 - others) } : l));
 }
+
+/** Таймфреймы свечей, по которым считается ATR (как в бэктесте). */
+export const ATR_TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+export const ATR_MAX_PERIOD = 200;

@@ -15,6 +15,10 @@ class EvalError(RuntimeError):
     pass
 
 
+class AtrUnavailable(EvalError):
+    """Стоп / тейки заданы в ATR, а ATR посчитать нельзя (свечей меньше периода, ATR равен нулю) или нет цены входа: план без расстояний не строится."""
+
+
 class Cancelled(Exception):
     """Пользователь отменил подсчёт (/cancel)."""
 
@@ -216,6 +220,27 @@ class Engine:
         d = 1 if side == "long" else -1
         return {"levels": [{"pct": l["pct"], "share": l["share"], "price": entry * (1 + d * l["pct"] / 100)} for l in tps],
                 "sl": entry * (1 - d * sl_pct / 100), "sl_pct": sl_pct}
+
+    @staticmethod
+    def uses_atr(p):
+        """Стоп или тейки конфига заданы в ATR (а не в %)."""
+        return p.get("sl_unit") == "atr" or p.get("tp_unit") == "atr"
+
+    def plan_for(self, p, side, entry, atr_now=None):
+        """План сделки по параметрам конфига p от цены entry. Расстояния в % — как есть. В ATR: число × ATR / цена входа × 100 (то есть число × ATR в цене от входа),
+        ATR — на последней минутной свече из расчёта (res['atr_now']): по закрытой свече таймфрейма, как при входе в бэктесте. AtrUnavailable, если ATR или цены нет."""
+        if not self.uses_atr(p):
+            return self.plan(side, entry, p["tps"], p["sl_pct"])
+        value = (atr_now or {}).get("value")
+        if not entry:
+            raise AtrUnavailable("нет цены входа, а стоп / тейки заданы в ATR")
+        if not value:
+            raise AtrUnavailable(f"ATR {p.get('atr_tf')}·{p.get('atr_period')} недоступен (свечей меньше периода или рынок стоял)")
+        k = value / entry * 100
+        sl_atr, tp_atr = p.get("sl_unit") == "atr", p.get("tp_unit") == "atr"
+        plan = self.plan(side, entry, [{**l, "pct": l["pct"] * k} for l in p["tps"]] if tp_atr else p["tps"], p["sl_pct"] * k if sl_atr else p["sl_pct"])
+        plan["atr"] = {"value": value, "tf": p.get("atr_tf"), "period": p.get("atr_period"), "sl": p["sl_pct"] if sl_atr else None, "tps": [l["pct"] for l in p["tps"]] if tp_atr else []}
+        return plan
 
     def top_plan(self, result, sig, report):
         """Сделка по топ-коину отчёта для нового сигнала (или причина, почему её нет)."""

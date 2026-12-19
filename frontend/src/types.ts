@@ -23,6 +23,12 @@ export interface TradfiExit {
   breakeven: boolean;
   /** в безубыток после движения цены в пользу на столько %; пусто — выключено (только бэктест) */
   breakevenMove: string;
+  /** единицы стопа и тейков: % от цены входа или число ATR (в ATR поля stop и take* — множители) */
+  stopUnit: 'pct' | 'atr';
+  takeUnit: 'pct' | 'atr';
+  /** таймфрейм и период ATR (работают, когда хотя бы одна единица — ATR) */
+  atrTf: string;
+  atrPeriod: string;
   shares: Record<'1' | '2' | '3', string[]>;
 }
 export interface TradfiTrendSide { direction: 'above' | 'below'; periods: number[]; frames: string[] }
@@ -73,7 +79,14 @@ export interface Params {
   be_after_tp1: boolean;
   /** перенос стопа в цену входа, когда цена ушла в пользу позиции на столько % (не дожидаясь тейка); null — выключено. Только бэктест */
   be_after_move_pct: number | null;
+  /** стоп-лосс: % от цены входа или (sl_unit = 'atr') число ATR */
   sl_pct: number;
+  /** в чём задан стоп и тейки: pct — % от цены входа, atr — число ATR (sl_pct и «расстояние» тейков читаются как множители ATR на момент входа) */
+  sl_unit: 'pct' | 'atr';
+  tp_unit: 'pct' | 'atr';
+  /** таймфрейм и период ATR (по Уайлдеру): работают, когда стоп или тейки заданы в ATR */
+  atr_tf: string;
+  atr_period: number;
   /** устарело (размер в BTC); сейчас размер задают депозит, доля и плечо */
   size: number;
   /** начальный депозит, $ */
@@ -267,6 +280,8 @@ export interface Fill {
 
 export interface Trade {
   n: number;
+  /** ATR (в цене) на момент входа, если стоп или тейки заданы в ATR */
+  atr?: number;
   /** вход лимитным ордером: уровень, цена сигнала, сторона и сколько часов ждали исполнения */
   limit?: { level: number; ref: number; dir: 'pullback' | 'breakout'; wait_h: number };
   /** сделка велась со стоп-лоссом по маркету: SL — это закрытие по рынку на отчёте, а не по цене стопа */
@@ -798,7 +813,7 @@ export interface MonitorEntry {
   report?: { ts: number; dg: number | null; dl: number; ds: number } | null;
   ready_now?: PendingSignal[];
   recent?: { side: 'long' | 'short'; entry_ts: number; exit_ts: number; reason: Reason; pnl_usd: number; pnl_pct: number; hold_h: number }[];
-  settings?: { sl_pct: number; tps: TpLevel[]; be_after_tp1: boolean; leverage: number; pyramid_leverage: number | null; trade_pct: number; pyramid_enabled: boolean; pyramid_pct?: number | null; deposit: number; liquidation_sim: boolean; weekdays_only: boolean; side: Side;
+  settings?: { sl_pct: number; sl_unit?: 'pct' | 'atr'; tp_unit?: 'pct' | 'atr'; atr_tf?: string; atr_period?: number; tps: TpLevel[]; be_after_tp1: boolean; leverage: number; pyramid_leverage: number | null; trade_pct: number; pyramid_enabled: boolean; pyramid_pct?: number | null; deposit: number; liquidation_sim: boolean; weekdays_only: boolean; side: Side;
     entry_limit_pct?: number; entry_limit_dir?: 'pullback' | 'breakout'; entry_limit_ttl_h?: number; entry_limit_adds?: boolean };
   position: MonitorPositionSummary | null;
   stats?: Record<string, number | null>;

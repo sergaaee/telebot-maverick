@@ -40,6 +40,20 @@ def side_line(side):
     return "🟢 <b>ЛОНГ</b>" if side == "long" else "🔴 <b>ШОРТ</b>"
 
 
+def dist_unit(unit):
+    """Подпись расстояния стопа / тейка: «%» или « ATR» (число ATR)."""
+    return " ATR" if unit == "atr" else "%"
+
+
+def atr_line(plan):
+    """Строка про ATR, из которого посчитаны уровни плана (если стоп или тейки заданы в ATR)."""
+    a = (plan or {}).get("atr")
+    if not a:
+        return None
+    parts = ([f"стоп {a['sl']:g} ATR"] if a.get("sl") is not None else []) + ([f"тейки {' / '.join(f'{x:g}' for x in a['tps'])} ATR"] if a.get("tps") else [])
+    return f"📐 ATR {a['tf']}·{a['period']} = <code>{price(a['value'])}</code> (последняя закрытая свеча): {', '.join(parts)}"
+
+
 def tps_line(plan, base_price=None):
     rows = []
     for i, l in enumerate(plan["levels"], 1):
@@ -178,6 +192,13 @@ def signal_message(cfg, result, sig, report, plan, entry_price, top, source_labe
         trade += tps_line(plan)
         trade.append(f"  SL  {pct(-plan['sl_pct'] if sig['side'] == 'long' else plan['sl_pct'], 1)}  →  <code>{price(plan['sl'])}</code>"
                      + ("  ·  после TP1 стоп в безубыток" if p.get("be_after_tp1") and len(p["tps"]) > 1 else ""))
+        if atr_line(plan):
+            trade.append(atr_line(plan))
+    elif p.get("sl_unit") == "atr" or p.get("tp_unit") == "atr":
+        tp_u, sl_u = dist_unit(p.get("tp_unit")), dist_unit(p.get("sl_unit"))
+        tp = " · ".join(f"TP{i} {l['pct']:g}{tp_u} ({l['share']:g}%)" for i, l in enumerate(p["tps"], 1))
+        trade.append(f"{tp} · SL {p['sl_pct']:g}{sl_u} · ATR {p.get('atr_tf')}·{p.get('atr_period')}" + ("  ·  БУ после TP1" if p.get("be_after_tp1") and len(p["tps"]) > 1 else ""))
+        trade.append("<i>Цена биржи или ATR недоступны — стоп и тейки в ATR не рассчитаны; вход по такому сигналу не выполняется.</i>")
     else:
         tp = " · ".join(f"TP{i} {pct(l['pct'] if sig['side'] == 'long' else -l['pct'], 1)} ({l['share']:g}%)" for i, l in enumerate(p["tps"], 1))
         trade.append(f"{tp} · SL {pct(-p['sl_pct'] if sig['side'] == 'long' else p['sl_pct'], 1)}"
