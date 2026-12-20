@@ -16,6 +16,11 @@ TTL = 20.0                                              # секунд: скол
 MAX_AGE = 600.0                                         # секунд: сколько он годен, пока файлы отчётов и свечей не менялись (время тоже входит в расчёт топ-коинов, поэтому не бесконечно)
 
 
+def backtest_only_entry(params):
+    """Вход при пересечении порога (long_cross / short_cross не «level») считается только в бэктесте: мониторинг, портфель и бот работают по уровню."""
+    return any((params.get(f"{s}_cross") or "level") != "level" for s in ("long", "short"))
+
+
 def _view(res, price, latest, candle_ts, name, config_id, auto, paused, detail=False):
     p = res["params"]
     legs = sorted([t for t in res["trades"] if t["reason"] == "OPEN"], key=lambda t: (t["entry_ts"], t.get("leg", 1)))
@@ -112,6 +117,8 @@ def cached_result(store, defaults, params, available_fn=None):
     Одинаковый расчёт, запрошенный сразу двумя запросами, выполняется один раз: второй ждёт первого."""
     if params.get("entry_mode") == "tradfi":
         raise ParamError("Режим «TradFi» работает только в бэктесте и в собственных сигналах панели TradFi: в мониторинге его нет; сигналы в Telegram и автоторговля по нему — в разделе «Сигналы в Telegram»")
+    if backtest_only_entry(params):
+        raise ParamError("«Вход при пересечении порога (вверх / вниз)» пока работает только в бэктесте: в мониторинге, портфеле и у бота его нет — поставьте «по уровню» для лонга и шорта")
     key = json.dumps(params, sort_keys=True, default=str)
     stamp = _stamp(store)
     now = time.monotonic()

@@ -1,5 +1,5 @@
 import { ATR_MAX_PERIOD, ATR_TFS } from './tps';
-import type { Params, TradfiBookSource, TradfiExit, TradfiInstrument, TradfiParams, TradfiSignal, TradfiTrendSide } from './types';
+import type { Params, TradfiBookSource, TradfiCondition, TradfiExit, TradfiInstrument, TradfiParams, TradfiSignal, TradfiTrendSide } from './types';
 
 /** Режим «TradFi»: умолчания, разбор наборов tradfi_smart (presets/*.json) и обратно. Ключи настроек те же, что в наборах, чтобы они загружались 1:1. */
 export const TRADFI_PREFIX = 'tradfi:';
@@ -83,8 +83,18 @@ function normSignals(raw: unknown): TradfiSignal[] {
       depth: str(c.depth, '3'),
       op: (['>', '>=', '<', '<='] as const).find((x) => x === c.op) ?? '>',
       value: str(c.value, ''),
+      ...(c.cross === 'up' || c.cross === 'down' ? { cross: c.cross } : {}),
     })),
   }));
+}
+
+/** Условие с пересечением «входит в зону порога» (значение стало «>» порога — вверх, «<» порога — вниз) или «выходит из неё»; null — условие по уровню. */
+const crossKind = (c: TradfiCondition): 'enter' | 'leave' | null => (c.cross ? ((c.cross === 'up') === (c.op === '>' || c.op === '>=') ? 'enter' : 'leave') : null);
+
+/** В одном правиле условия с пересечением должны быть одного вида (все входят в зону порога или все выходят из неё), иначе правило не работает. */
+export function ruleCrossProblem(s: TradfiSignal): string | null {
+  const kinds = new Set(s.conditions.map(crossKind).filter(Boolean));
+  return kinds.size > 1 ? 'условия с пересечением в одном правиле должны быть одного вида: либо все входят в зону порога, либо все выходят из неё' : null;
 }
 
 /** Приводит настройки TradFi из любого источника к полному виду: недостающее — умолчания, лишнее отбрасывается. */

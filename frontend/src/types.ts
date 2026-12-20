@@ -12,7 +12,9 @@ export type EntryMode = 'deep' | 'coin_index' | 'deep_coin' | 'dual_source' | 't
 // ---------- режим «TradFi»: настройки в виде наборов tradfi_smart (числа — строками, как в файлах наборов) ----------
 export type TradfiBookSource = 'snapshot' | 'average' | 'l4';
 export type TradfiOp = '>' | '>=' | '<' | '<=';
-export interface TradfiCondition { depth: string; op: TradfiOp; value: string }
+/** когда условие срабатывает: по уровню (пока выполнено) или при пересечении порога вверх / вниз (только бэктест); поле не задано — по уровню */
+export type TradfiCross = 'up' | 'down';
+export interface TradfiCondition { depth: string; op: TradfiOp; value: string; cross?: TradfiCross }
 export interface TradfiSignal { color: 'up' | 'down'; on: boolean; conditions: TradfiCondition[] }
 export interface TradfiExit {
   takeCount: string;
@@ -54,6 +56,9 @@ export interface TradfiParams {
   trend: { long: TradfiTrendSide; short: TradfiTrendSide };
 }
 
+export type Cross = 'level' | 'up' | 'down';
+export type CrossMetric = 'scalp' | 'local' | 'global';
+
 /** Параметры, как их отдаёт и принимает бэкенд (fee/slip — доли, не проценты). */
 export interface Params {
   /** актив (символ ccxt), по которому берутся свечи; в режиме TradFi — «tradfi:<инструмент>» */
@@ -73,6 +78,11 @@ export interface Params {
   global_min: number | null;
   short_global_max: number | null;
   confirm: number;
+  /** момент входа (только бэктест): level — на каждом подтверждённом отчёте; up / down — один раз при пересечении порога выбранной метрики вверх / вниз */
+  long_cross: Cross;
+  long_cross_metric: CrossMetric;
+  short_cross: Cross;
+  short_cross_metric: CrossMetric;
   /** тейки частями: от 1 до 3, доли в сумме 100% */
   tps: TpLevel[];
   /** после первого тейка переносить стоп в цену входа (безубыток) */

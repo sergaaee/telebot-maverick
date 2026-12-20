@@ -1,6 +1,6 @@
 from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class TpLevel(BaseModel):
@@ -15,6 +15,15 @@ class TradfiCondition(BaseModel):
     depth: str = Field(max_length=8, description="глубина стакана, % от цены (например «1.5»)")
     op: Literal[">", ">=", "<", "<="]
     value: Num = Field("", description="порог отношения заявок на покупку к заявкам на продажу")
+    cross: Optional[Literal["level", "up", "down"]] = Field(None, description="когда условие срабатывает: level (или не задано) — пока выполнено, как раньше; up — когда значение пересекло порог вверх (стало выше), down — вниз (стало ниже); остальные условия правила при этом выполняются. Только бэктест")
+
+    @model_serializer(mode="wrap")
+    def _without_default(self, handler):
+        """Обычное условие (по уровню) в настройках выглядит как раньше — без поля cross: сохранённые наборы и ответы не меняются."""
+        out = handler(self)
+        if out.get("cross") in (None, "level"):
+            out.pop("cross", None)
+        return out
 
 
 class TradfiSignal(BaseModel):
@@ -88,6 +97,10 @@ class BacktestParams(BaseModel):
     global_min: Optional[float] = Field(None, ge=-10, le=10, description="порог Deep Global для лонга (null — не учитывается)")
     short_global_max: Optional[float] = Field(None, ge=-10, le=10, description="порог Deep Global для шорта (null — не учитывается)")
     confirm: Optional[int] = Field(None, ge=1, le=100)
+    long_cross: Optional[Literal["level", "up", "down"]] = Field(None, description="момент входа в ЛОНГ: level — на каждом отчёте, где условие выполнено и подтверждено (как раньше); up — один раз, когда long_cross_metric пересекла свой порог вверх (значение стало не ниже порога); down — когда пересекла вниз (серия отчётов выше порога, и значение упало под него). Остальные пороги на этом отчёте выполняются. Только бэктест")
+    long_cross_metric: Optional[Literal["scalp", "local", "global"]] = Field(None, description="метрика, пересечение порога которой даёт вход в лонг (при long_cross up/down); у неё должен быть порог входа")
+    short_cross: Optional[Literal["level", "up", "down"]] = Field(None, description="момент входа в ШОРТ: то же, что long_cross; направление — по самому значению метрики (вверх — значение стало выше порога, вниз — ниже). Только бэктест")
+    short_cross_metric: Optional[Literal["scalp", "local", "global"]] = Field(None, description="метрика, пересечение порога которой даёт вход в шорт (при short_cross up/down)")
     tps: Optional[list[TpLevel]] = Field(None, min_length=1, max_length=3, description="тейки частями (1–3), доли в сумме 100%")
     be_after_tp1: Optional[bool] = None
     be_after_move_pct: Optional[float] = Field(None, ge=0, le=100, description="стоп переносится в цену входа, когда цена ушла в пользу позиции на столько % (не дожидаясь тейка); пусто или 0 — выключено. Только бэктест")

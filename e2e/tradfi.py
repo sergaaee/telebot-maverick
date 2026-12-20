@@ -333,6 +333,35 @@ def scenario(pg, base, db_path, errors):
     check("плечо выше максимума инструмента блокирует запуск", pg.get_by_role("button", name="Исправьте настройки").is_disabled())
     field(pg, "Плечо").locator("input").fill("5")
 
+    # --- условие «по уровню / при пересечении вверх / вниз» (только бэктест)
+    sel = lambda i, j: pg.locator(f"[data-testid=tf-cross-{i}-{j}]")
+    check("у каждого условия правила есть выбор момента срабатывания, по умолчанию «по уровню»", sel(0, 0).count() == 1 and sel(0, 1).count() == 1 and sel(0, 0).input_value() == "level" and sel(0, 1).input_value() == "level"
+          and pg.locator("[data-testid^=tf-cross-issue-]").count() == 0)
+    check("у выбора момента есть подсказка «?»", pg.locator("[data-testid=tf-rule-0] .tf-cond .help").count() >= 2)
+    api = lambda b: pg.evaluate("""(b) => fetch('/api/backtest', {method:'POST', headers:{'content-type':'application/json','x-maverick':'1'}, body: JSON.stringify(b)}).then(r => r.json())""", b)
+    pg.get_by_role("button", name="Запустить").click(); pg.wait_for_timeout(3500)
+    sel(0, 0).select_option("up")
+    with pg.expect_request(lambda r: r.url.endswith("/api/backtest") and r.method == "POST") as req:
+        pg.get_by_role("button", name="Запустить").click()
+    body = req.value.post_data_json
+    conds = body["tradfi"]["signals"][0]["conditions"]
+    check("в запрос уходит «cross» только у условия с пересечением", conds[0].get("cross") == "up" and "cross" not in conds[1], str(conds))
+    pg.wait_for_timeout(3500)
+    lvl_body = {**body, "tradfi": {**body["tradfi"], "signals": [{**s, "conditions": [{k: v for k, v in c.items() if k != "cross"} for c in s["conditions"]]} for s in body["tradfi"]["signals"]]}}
+    n_lvl, n_up = len(api(lvl_body)["trades"]), len(api(body)["trades"])
+    check("API: при пересечении вверх входов не больше, чем «по уровню»", 0 <= n_up <= n_lvl and n_lvl > 0, f"{n_up} из {n_lvl}")
+    rules_txt = pg.locator("[data-testid=tf-rule-0]").inner_text()
+    check("после расчёта правило работает (не помечено «не работает»)", "не работает" not in rules_txt, rules_txt[-120:])
+    sel(0, 1).select_option("down")
+    check("условия на вход в зону и на выход из неё в одном правиле — предупреждение", pg.locator("[data-testid=tf-cross-issue-0]").count() == 1 and "одного вида" in pg.locator("[data-testid=tf-cross-issue-0]").inner_text())
+    sel(0, 1).select_option("level")
+    check("предупреждение исчезло", pg.locator("[data-testid=tf-cross-issue-0]").count() == 0)
+    pg.reload(); pg.wait_for_selector("table.trades tbody tr", timeout=30000); pg.wait_for_timeout(1500)
+    check("после перезагрузки выбор пересечения сохранился", sel(0, 0).input_value() == "up" and sel(0, 1).input_value() == "level")
+    sel(0, 0).select_option("level")
+    pg.get_by_role("button", name="Запустить").click(); pg.wait_for_timeout(3500)
+    check("обратно «по уровню»: результат прежний", len(api(lvl_body)["trades"]) == n_lvl and pg.locator("table.trades tbody tr").count() > 0)
+
     # --- вход лимиткой: настройка в конфиге, результаты пересчитываются, 0 возвращает вход по рынку
     pg.get_by_role("button", name="Запустить").click()                      # настройки выше менялись без запуска: сначала расчёт «по рынку» с текущими настройками
     pg.wait_for_timeout(3500)

@@ -63,6 +63,8 @@ OPERATORS = {
     "<": ("<", lambda v, t: v < t),
     "<=": ("≤", lambda v, t: v <= t),
 }
+CROSS_MODES = ("level", "up", "down")      # момент срабатывания условия: по уровню (как раньше), при пересечении порога вверх / вниз (расширение Maverick, только бэктест)
+CROSS_TEXT = {"level": "", "up": " (пересекает вверх)", "down": " (пересекает вниз)"}
 EMPTY_TRADE = {"fee": 0.0, "maxLong": INF, "maxShort": INF}     # что значит пустое поле
 LIMIT_DIRS = ("pullback", "breakout")
 LIMIT_MAX_PCT = 20.0
@@ -167,31 +169,81 @@ def normalize_strategy(saved, default_source):
 
 # ---------- стрелки ----------
 class Rule:
-    """Сигнал: условия по глубинам стакана. state — почему он не работает (None, если работает)."""
-    __slots__ = ("number", "color", "conditions", "state", "matches")
+    """Сигнал: условия по глубинам стакана. state — почему он не работает (None, если работает).
+    modes — момент срабатывания каждого условия (level / up / down); kind — у правила с пересечениями: enter (все условия «входят в зону порога») или leave (все «выходят из неё»);
+    cs — состояние такого правила между снимками (см. _cross_step)."""
+    __slots__ = ("number", "color", "conditions", "state", "matches", "modes", "kind", "cs")
 
-    def __init__(self, number, color, conditions, state):
+    def __init__(self, number, color, conditions, state, modes=None, kind=None):
         self.number, self.color, self.conditions, self.state, self.matches = number, color, conditions, state, 0
+        self.modes, self.kind = modes or ["level"] * len(conditions), kind
+        self.cs = {"streak": 0, "cross": False, "fired": False, "prev": None}
 
 
 def _compile(signal, number, depths):
-    conditions = []
+    conditions, modes = [], []
+    bad_mode = False
     for c in signal.get("conditions") or []:
         depth = str(c.get("depth"))
         target = parse_value(c.get("value"))
         op = c.get("op")
         if target is not None and depth in depths and op in OPERATORS:
             conditions.append((depths.index(depth), op, target, depth))
+            mode = c.get("cross") or "level"
+            bad_mode = bad_mode or mode not in CROSS_MODES
+            modes.append(mode)
+    # «входит в зону порога»: значение стало «>» (≥) порога — «вверх»; стало «<» (≤) порога — «вниз». «Выходит из зоны» — наоборот
+    kinds = {("enter" if (mode == "up") == (cond[1] in (">", ">=")) else "leave") for cond, mode in zip(conditions, modes) if mode in ("up", "down")}
     # с ошибкой в одном из условий сигнал не работает: без этого условия он стал бы шире задуманного
     if not signal.get("on"):
         state = "выключен"
     elif any(math.isnan(c[2]) for c in conditions):
         state = "ошибка в значении"
+    elif bad_mode:
+        state = "ошибка в моменте срабатывания условия"
     elif not conditions:
         state = "нет значений"
+    elif len(kinds) > 1:
+        state = "условия с пересечением в одном правиле должны быть одного вида: либо все входят в зону порога, либо все выходят из неё"
     else:
         state = None
-    return Rule(number, signal.get("color"), conditions, state)
+    return Rule(number, signal.get("color"), conditions, state, modes, next(iter(kinds)) if len(kinds) == 1 else None)
+
+
+def _cross_step(rule, snapshot, incomplete, contiguous, need):
+    """Шаг правила с условиями «при пересечении» на одном снимке, состояние rule.cs не меняется: (сработало, нельзя решить, новое состояние, длина серии).
+
+    Условия правила: обычные (level) должны выполняться на снимке, условия с пересечением — пересекать порог. Серия — подряд идущие снимки, где выполнены ВСЕ условия правила (в обычном смысле).
+    enter (условия входят в зону порога): правило срабатывает один раз за серию на снимке, где серия набрала need стрелок подряд (need — «отчётов подряд» цвета);
+      серия должна начаться с пересечения: на прошлом снимке все условия с пересечением были за порогом.
+    leave (условия выходят из зоны): правило срабатывает на снимке, где все условия с пересечением вышли за порог при выполненных остальных,
+      а до этого серия из не менее чем need снимков подряд была в зоне.
+    Прошлый снимок должен быть соседним (без пропусков) и известным — иначе пересечения нет."""
+    cs = rule.cs if contiguous else {"streak": 0, "cross": False, "fired": False, "prev": None}
+    zs = []
+    for index, op, target, _ in rule.conditions:
+        value = snapshot.ratios[index]
+        zs.append(None if value is None or (not snapshot.ok[index] and not incomplete) else OPERATORS[op][1](value, target))
+    crossing = [i for i, mode in enumerate(rule.modes) if mode != "level"]
+    others = [i for i in range(len(zs)) if i not in crossing]
+    cur = [zs[i] for i in crossing]
+    full = all(z is True for z in zs)
+    fire = False
+    if rule.kind == "enter":
+        unknown = any(z is None for z in zs) and not any(z is False for z in zs)
+        if full:
+            streak = cs["streak"] + 1
+            cross = cs["cross"] if cs["streak"] else (cs["prev"] is not None and all(p is False for p in cs["prev"]))
+            fire = need is not None and streak >= need and cross and not cs["fired"]
+            new = {"streak": streak, "cross": cross, "fired": cs["fired"] or fire, "prev": cur}
+        else:
+            new = {"streak": 0, "cross": False, "fired": False, "prev": cur}
+        return fire, unknown, new, new["streak"]
+    unknown = any(z is None for z in zs) and not any(zs[i] is False for i in others)
+    fire = (need is not None and cs["streak"] >= need and cs["prev"] is not None and all(p is True for p in cs["prev"])
+            and all(zs[i] is True for i in others) and all(z is False for z in cur))
+    new = {"streak": cs["streak"] + 1 if full else 0, "cross": False, "fired": False, "prev": cur}
+    return fire, unknown, new, cs["streak"]
 
 
 def _check(rule, snapshot, incomplete):
@@ -207,7 +259,7 @@ def _check(rule, snapshot, incomplete):
 
 
 def describe_rule(rule):
-    return " и ".join(f"{depth} % {OPERATORS[op][0]} {fmt(target)}" for _, op, target, depth in rule.conditions)
+    return " и ".join(f"{depth} % {OPERATORS[op][0]} {fmt(target)}{CROSS_TEXT.get(mode, '')}" for (_, op, target, depth), mode in zip(rule.conditions, rule.modes))
 
 
 def _trend_combos(own, meta):
@@ -241,6 +293,7 @@ class Scanner:
         self.settings = settings
         self.signals = [_compile(signal, i + 1, depths) for i, signal in enumerate(settings["signals"])]
         self.active = [rule for rule in self.signals if not rule.state]
+        self.cross = any(rule.kind for rule in self.active)        # есть правила с условиями «при пересечении» (расширение Maverick)
         self.once = settings["trade"].get("streakMode") == "once"
         self.required = {}      # сколько стрелок подряд нужно для входа; None — поле заполнено неверно
         for color, name in (("up", "streakUp"), ("down", "streakDown")):
@@ -259,40 +312,85 @@ class Scanner:
         entry = (not blocked) and need is not None and (length == need if self.once else length >= need)
         return {"trend": blocked, "length": length, "need": need, "entry": entry}
 
+    def _fired(self, snapshot, color, length):
+        """Стрелка от правила с пересечением: оно уже само набрало серию, поэтому вход — сразу (режим each / once к нему не относится: правило срабатывает один раз за пересечение)."""
+        combos = self.combos[color]
+        blocked = _trend_block(snapshot, self.settings["trend"][COLOR_SIDE[color]]["direction"], combos) if combos else None
+        need = self.required[color]
+        return {"trend": blocked, "length": length, "need": need, "entry": (not blocked) and need is not None}
+
+    def _step_cross(self, snapshot, contiguous, commit):
+        """Правила с пересечениями на снимке: ([(правило, длина серии)] сработавшие, есть неизвестные). commit — сохранить их состояние (next), иначе серию не двигаем (peek)."""
+        fired, unknown = [], False
+        for rule in self.active:
+            if not rule.kind:
+                continue
+            fire, unk, new, length = _cross_step(rule, snapshot, self.settings["incomplete"], contiguous, self.required[rule.color])
+            if commit:
+                rule.cs = new
+            if fire:
+                fired.append((rule, length))
+            elif unk:
+                unknown = True
+        return fired, unknown
+
     def next(self, snapshot):
         """Следующий снимок: {hits, unknown, arrows: {up?, down?: {trend, length, need, entry}}}."""
         hits = []
         unknown = False
         incomplete = self.settings["incomplete"]
+        contiguous = self.previous_time is not None and snapshot.time - self.previous_time <= BOOK_STEP
         for rule in self.active:
+            if rule.kind:
+                continue
             result = _check(rule, snapshot, incomplete)
             if result:
                 hits.append(rule)
                 rule.matches += 1
             elif result is None:
                 unknown = True
+        fired, unk = self._step_cross(snapshot, contiguous, True) if self.cross else ([], False)
+        unknown = unknown or unk
+        if fired:
+            for rule, _ in fired:
+                rule.matches += 1
+            hits = [rule for rule in self.active if rule in hits or any(rule is f for f, _ in fired)]      # правила в порядке настроек
         # пропущенный снимок прерывает серию так же, как снимок без стрелки
-        if self.previous_time is None or snapshot.time - self.previous_time > BOOK_STEP:
+        if not contiguous:
             self.run["up"] = self.run["down"] = 0
         self.previous_time = snapshot.time
         arrows = {}
         for color in ("up", "down"):
-            if not any(rule.color == color for rule in hits):
+            own = [n for rule, n in fired if rule.color == color]
+            if any(rule.color == color and not rule.kind for rule in hits):
+                arrows[color] = self._arrow(snapshot, color, self.run[color])
+                self.run[color] = arrows[color]["length"]
+                if own:
+                    arrows[color]["entry"] = arrows[color]["entry"] or self._fired(snapshot, color, max(own))["entry"]
+            else:
                 self.run[color] = 0
-                continue
-            arrows[color] = self._arrow(snapshot, color, self.run[color])
-            self.run[color] = arrows[color]["length"]
+                if own:
+                    arrows[color] = self._fired(snapshot, color, max(own))
         return {"hits": hits, "unknown": unknown, "arrows": arrows}
 
     def peek(self, snapshot):
         """Чем стали бы стрелки незаконченной получасовки: [{color, rules, trend, length, need, entry}]; серию не двигает."""
         found = []
+        contiguous = self.previous_time is not None and snapshot.time - self.previous_time <= BOOK_STEP
+        fired = self._step_cross(snapshot, contiguous, False)[0] if self.cross else []
         for color in ("up", "down"):
-            hits = [rule for rule in self.active if rule.color == color and _check(rule, snapshot, self.settings["incomplete"])]
-            if not hits:
+            level = [rule for rule in self.active if rule.color == color and not rule.kind and _check(rule, snapshot, self.settings["incomplete"])]
+            own = [(rule, n) for rule, n in fired if rule.color == color]
+            if not level and not own:
                 continue
-            before = self.run[color] if self.previous_time is not None and snapshot.time - self.previous_time <= BOOK_STEP else 0
-            found.append({"color": color, "rules": hits, **self._arrow(snapshot, color, before)})
+            hits = [rule for rule in self.active if rule in level or any(rule is f for f, _ in own)]
+            if level:
+                arrow = self._arrow(snapshot, color, self.run[color] if contiguous else 0)
+                if own:
+                    arrow["entry"] = arrow["entry"] or self._fired(snapshot, color, max(n for _, n in own))["entry"]
+            else:
+                arrow = self._fired(snapshot, color, max(n for _, n in own))
+            found.append({"color": color, "rules": hits, **arrow})
         return found
 
 
