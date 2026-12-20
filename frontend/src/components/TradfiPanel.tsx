@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 import { fmtTs } from '../format';
 import { HELP } from '../helpTexts';
-import { BOOK_SOURCE_NAMES, FRAME_NAMES, LIMIT_MAX_PCT, LIMIT_MAX_TTL_H, OPS, TRADFI_FRAMES, TRADFI_PERIODS, defaultTradfi, exitProblem, limitProblem, liquidationMove, parseTf, usesAtr } from '../tradfi';
+import { BOOK_SOURCE_NAMES, FRAME_NAMES, LIMIT_MAX_PCT, LIMIT_MAX_TTL_H, OPS, TRADFI_FRAMES, TRADFI_PERIODS, defaultTradfi, exitProblem, limitProblem, liquidationMove, parseTf, ruleCrossProblem, usesAtr } from '../tradfi';
 import { ATR_TFS } from '../tps';
-import type { BacktestResult, Params, TradfiBookSource, TradfiCondition, TradfiExit, TradfiInstrument, TradfiParams, TradfiSignal, TradfiStatus, TradfiTrendSide } from '../types';
+import type { BacktestResult, Params, TradfiBookSource, TradfiCondition, TradfiCross, TradfiExit, TradfiInstrument, TradfiParams, TradfiSignal, TradfiStatus, TradfiTrendSide } from '../types';
 import Help from './Help';
 import { Label, Num, Section, Txt, UnitSwitch } from './fields';
 import TradfiPresets from './TradfiPresets';
@@ -67,8 +67,16 @@ function SignalsEditor({ t, setT, depths, result }: { t: TradfiParams; setT: (pa
                 <input type="text" inputMode="decimal" className={`tf-in${c.value.trim() !== '' && Number.isNaN(parseTf(c.value)) ? ' bad' : ''}`} value={c.value} placeholder="порог"
                   onChange={(e) => updCond(i, j, { value: e.target.value })} aria-label={`Правило ${i + 1}, условие ${j + 1}: порог`} />
                 <button type="button" className="link tf-del" onClick={() => upd(i, { conditions: s.conditions.filter((_, k) => k !== j) })} title="Убрать условие">✕</button>
+                <select className="tf-cross" value={c.cross ?? 'level'} onChange={(e) => updCond(i, j, { cross: e.target.value === 'level' ? undefined : (e.target.value as TradfiCross) })}
+                  aria-label={`Правило ${i + 1}, условие ${j + 1}: когда срабатывает`} data-testid={`tf-cross-${i}-${j}`}>
+                  <option value="level">по уровню</option>
+                  <option value="up">при пересечении вверх</option>
+                  <option value="down">при пересечении вниз</option>
+                </select>
+                <Help text={HELP.tradfi_cond_cross} />
               </div>
             ))}
+            {ruleCrossProblem(s) && <div className="src-info warn-text" data-testid={`tf-cross-issue-${i}`}>{ruleCrossProblem(s)}</div>}
             <div className="tf-rule-foot">
               <button type="button" className="link" onClick={() => addCond(i)}>＋ условие</button>
               {rule && <span className={rule.state ? 'warn-text' : 'muted'}>{rule.state ? `не работает: ${rule.state}` : `сработало ${rule.matches}`}</span>}

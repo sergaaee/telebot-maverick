@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { fmtDate } from '../format';
 import { HELP } from '../helpTexts';
 import { ATR_TFS, MAX_TPS, fillRemainder, resizeTps, sumShares, validateTps } from '../tps';
-import type { AssetInfo, BacktestResult, EntryMode, Job, Only, Params, Side, SourceInfo, TfMode, TpLevel, TradfiConfig, TradfiStatus } from '../types';
+import type { AssetInfo, BacktestResult, Cross, CrossMetric, EntryMode, Job, Only, Params, Side, SourceInfo, TfMode, TpLevel, TradfiConfig, TradfiStatus } from '../types';
 import { importBotConfigs } from '../api';
 import { configFileName, exportConfig } from '../configIO';
 import { paramsToPreset, presetFileName, tradfiProblem } from '../tradfi';
@@ -99,6 +99,42 @@ function TpEditor({ tps, be, onChange, unit = 'pct', onUnit }: { tps: TpLevel[];
       </label>
     </div>
   );
+}
+
+const CROSS_MODES: [Cross, string][] = [['level', 'по уровню'], ['up', 'при пересечении вверх'], ['down', 'при пересечении вниз']];
+const CROSS_METRICS: [CrossMetric, string][] = [['scalp', 'Scalp'], ['local', 'Local'], ['global', 'Global']];
+
+/** Момент входа стороны: по уровню или при пересечении порога выбранной метрики вверх / вниз (только бэктест). issue — почему выбор не сработает (метрика без порога). */
+function CrossPicker({ side, mode, metric, issue, onChange }: { side: 'long' | 'short'; mode: Cross; metric: CrossMetric; issue: string | null; onChange: (mode: Cross, metric: CrossMetric) => void }) {
+  return (
+    <>
+      <label className="field">
+        <Label text="Момент входа" help={`${side}_cross`} />
+        <select value={mode} onChange={(e) => onChange(e.target.value as Cross, metric)} data-testid={`${side}-cross`}>
+          {CROSS_MODES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+        </select>
+      </label>
+      {mode !== 'level' && (
+        <label className="field">
+          <Label text="Пересечение метрики" help={`${side}_cross_metric`} />
+          <select value={metric} onChange={(e) => onChange(mode, e.target.value as CrossMetric)} data-testid={`${side}-cross-metric`}>
+            {CROSS_METRICS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+          </select>
+        </label>
+      )}
+      {mode !== 'level' && issue && <div className="src-info warn-text" data-testid={`${side}-cross-issue`}>{issue}</div>}
+    </>
+  );
+}
+
+/** Пересекать нечего: у выбранной метрики нет порога входа на этой стороне (Global не задан или метрика выключена режимом «только …»). */
+function crossIssue(p: Params, side: 'long' | 'short'): string | null {
+  if (p.entry_mode === 'coin_index') return 'В режиме Coin Index вход идёт по монете — пересечение порогов недоступно.';
+  const metric = side === 'long' ? p.long_cross_metric : p.short_cross_metric;
+  const names = { scalp: 'Scalp', local: 'Local', global: 'Global' } as const;
+  if (p.only && p.only !== metric) return `Режим «только ${names[p.only]}»: ${names[metric]} не участвует в условии входа — выберите ${names[p.only]}.`;
+  if (metric === 'global' && (side === 'long' ? p.global_min : p.short_global_max) == null) return 'У Global не задан порог — заполните поле «Global» этой секции.';
+  return null;
 }
 
 export default function ParamsPanel({ params: p, sources, assets, activeJobs, onAddAsset, onRemoveAsset, loading, elapsed = 0, onChange, onRun, onSwitch, onReset, onImportConfig, onWatchPreset, tfMode, tradfi, tradfiStatus = null, result = null, onMode }: Props) {
@@ -389,6 +425,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
         {!coin && <Num label="Scalp ≥" help="scalp_min" value={p.scalp_min} onChange={num('scalp_min')} />}
         {!coin && <Num label="Scalp ≤ (верхняя граница)" help="long_scalp_max" value={p.long_scalp_max} placeholder="без границы" onChange={(v) => set('long_scalp_max', v)} />}
         {!coin && <Num label="Global ≥" help="global_min" value={p.global_min} placeholder="выкл" onChange={num('global_min')} />}
+        {!coin && <CrossPicker side="long" mode={p.long_cross} metric={p.long_cross_metric} issue={crossIssue(p, 'long')} onChange={(m, k) => onChange({ ...p, long_cross: m, long_cross_metric: k })} />}
         <Num label="Закрыть лонг при Scalp ≤" help="exit_long_ds" value={p.exit_long_ds} placeholder="выкл" onChange={(v) => set('exit_long_ds', v)} />
         <Num label="Закрыть лонг при Scalp ≥" help="exit_long_ds_max" value={p.exit_long_ds_max} placeholder="выкл" onChange={(v) => set('exit_long_ds_max', v)} />
       </Section>
@@ -398,6 +435,7 @@ export default function ParamsPanel({ params: p, sources, assets, activeJobs, on
         <Num label="Scalp ≤" help="short_scalp_max" value={p.short_scalp_max} onChange={num('short_scalp_max')} />
         <Num label="Scalp ≥ (нижняя граница)" help="short_scalp_min" value={p.short_scalp_min} placeholder="без границы" onChange={(v) => set('short_scalp_min', v)} />
         <Num label="Global ≤" help="short_global_max" value={p.short_global_max} placeholder="выкл" onChange={num('short_global_max')} />
+        <CrossPicker side="short" mode={p.short_cross} metric={p.short_cross_metric} issue={crossIssue(p, 'short')} onChange={(m, k) => onChange({ ...p, short_cross: m, short_cross_metric: k })} />
         <Num label="Закрыть шорт при Scalp ≥" help="exit_short_ds" value={p.exit_short_ds} placeholder="выкл" onChange={(v) => set('exit_short_ds', v)} />
         <Num label="Закрыть шорт при Scalp ≤" help="exit_short_ds_min" value={p.exit_short_ds_min} placeholder="выкл" onChange={(v) => set('exit_short_ds_min', v)} />
       </Section>}

@@ -381,6 +381,34 @@ def scenario(pg, base, state_url):
     num(pg, "Стоп-лосс").fill("2")
     check("обратно в %: настройки ATR скрыты", pg.locator("[data-testid=atr-tf]").count() == 0 and on("sl-unit-pct"))
 
+    # --- момент входа: по уровню / при пересечении порога вверх или вниз
+    check("по умолчанию вход «по уровню»: выбора метрики нет", pg.locator("[data-testid=long-cross]").input_value() == "level" and pg.locator("[data-testid=short-cross]").input_value() == "level"
+          and pg.locator("[data-testid=long-cross-metric]").count() == 0 and pg.locator("[data-testid=short-cross-metric]").count() == 0)
+    check("у «Момент входа» есть подсказки «?» в секциях лонга и шорта", pg.locator("aside.params label.field", has_text="Момент входа").locator(".help").count() == 2)
+    lvl = pg.evaluate("""() => fetch('/api/backtest', {method:'POST', headers:{'content-type':'application/json','x-maverick':'1'}, body: JSON.stringify({confirm: 1})}).then(r => r.json())""")
+    pg.locator("[data-testid=long-cross]").select_option("up")
+    check("после выбора пересечения появился выбор метрики (по умолчанию Scalp)", pg.locator("[data-testid=long-cross-metric]").input_value() == "scalp" and pg.locator("[data-testid=short-cross-metric]").count() == 0)
+    pg.locator("[data-testid=long-cross-metric]").select_option("global")
+    check("у метрики без порога (Global не задан) видно предупреждение", pg.locator("[data-testid=long-cross-issue]").count() == 1 and "Global" in pg.locator("[data-testid=long-cross-issue]").inner_text())
+    pg.locator("[data-testid=long-cross-metric]").select_option("scalp"); pg.locator("[data-testid=long-cross]").select_option("down")
+    pg.locator("[data-testid=short-cross]").select_option("up"); pg.locator("[data-testid=short-cross-metric]").select_option("local")
+    check("предупреждения нет, когда у метрики есть порог", pg.locator("[data-testid=long-cross-issue]").count() == 0 and pg.locator("[data-testid=short-cross-issue]").count() == 0)
+    with pg.expect_request(lambda r: r.url.endswith("/api/backtest") and r.method == "POST") as req:
+        run_btn.click()
+    body = req.value.post_data_json
+    check("в запрос уходят момент входа и метрика для лонга и шорта", body.get("long_cross") == "down" and body.get("long_cross_metric") == "scalp" and body.get("short_cross") == "up" and body.get("short_cross_metric") == "local",
+          str({k: body.get(k) for k in ("long_cross", "long_cross_metric", "short_cross", "short_cross_metric")}))
+    pg.wait_for_selector("table.trades tbody tr, .empty, .banner", timeout=30000); pg.wait_for_timeout(1500)
+    api = lambda b: pg.evaluate("""(b) => fetch('/api/backtest', {method:'POST', headers:{'content-type':'application/json','x-maverick':'1'}, body: JSON.stringify(b)}).then(r => r.json())""", b)
+    up = api({"confirm": 1, "long_cross": "up", "long_cross_metric": "scalp"})
+    n_long = lambda r: sum(1 for s in r["signals"] if s["side"] == "long")
+    check("API: при пересечении вверх лонг-сигналов не больше, чем «по уровню», и они есть", 0 < n_long(up) <= n_long(lvl), f"{n_long(up)} из {n_long(lvl)}")
+    pg.reload(); pg.wait_for_selector("table.trades tbody tr", timeout=30000); pg.wait_for_timeout(1500)
+    check("после перезагрузки сохранились момент входа и метрика", pg.locator("[data-testid=long-cross]").input_value() == "down" and pg.locator("[data-testid=short-cross]").input_value() == "up"
+          and pg.locator("[data-testid=short-cross-metric]").input_value() == "local")
+    pg.locator("[data-testid=long-cross]").select_option("level"); pg.locator("[data-testid=short-cross]").select_option("level")
+    check("обратно «по уровню»: выбор метрики скрыт", pg.locator("[data-testid=long-cross-metric]").count() == 0 and pg.locator("[data-testid=short-cross-metric]").count() == 0)
+
     # --- топ-коины
     check("пока торговля топ-коинами выключена, вкладок нет", pg.locator(".tabs-row").count() == 0)
     pg.get_by_role("button", name="Топ-коины", exact=False).first.click() if "▸" in pg.locator("aside.params .group-head", has_text="Топ-коины").inner_text() else None

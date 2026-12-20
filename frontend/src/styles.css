@@ -260,6 +260,7 @@ a.ghost { text-decoration: none; display: inline-flex; align-items: center; }
 .tf-rule-head .tf-del { margin-left: auto; }
 .tf-cond { display: grid; grid-template-columns: 64px 46px minmax(0, 1fr) 18px; gap: 4px; align-items: center; }
 .tf-cond select { width: 100%; min-width: 0; padding: 3px 2px; }
+.tf-cond .tf-cross { grid-column: 1 / 4; font-size: 11px; }
 .tf-del { color: var(--muted); } .tf-del:hover { color: var(--neg); }
 .tf-rule-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11px; }
 .tf-trend { display: flex; flex-direction: column; gap: 6px; }

@@ -159,6 +159,8 @@ class TradfiNotifier:
         saved = saved_settings(eff, source)
         if any(E.parse_value((e or {}).get("breakevenMove")) not in (None, 0) for e in (saved["trade"].get("exits") or {}).values()):
             raise ParamError("«В безубыток после движения» пока работает только в бэктесте: сигналы в Telegram и автоторговля стоп по движению цены не переносят (только после 1-го тейка) — уберите это поле в выходах лонга и шорта")
+        if any((c or {}).get("cross") not in (None, "level") for s in saved["signals"] for c in ((s or {}).get("conditions") or [])):
+            raise ParamError("«При пересечении порога (вверх / вниз)» в условиях сигнала пока работает только в бэктесте: сигналы в Telegram и автоторговля входят по уровню, и вход шёл бы не там, где в расчёте — поставьте у всех условий «по уровню»")
         return instrument, source, saved, fee_percent(eff["fee"])
 
     def process(self, sub, chat):

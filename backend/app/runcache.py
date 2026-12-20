@@ -42,6 +42,10 @@ def make_key(eff, source_id, liq_id, symbol):
     if p.get("sl_unit", "pct") != "atr" and p.get("tp_unit", "pct") != "atr":
         for k in ("sl_unit", "tp_unit", "atr_tf", "atr_period"):    # всё в % — ATR ни на что не влияет: ключ (и снимки расчётов) остаются прежними
             p.pop(k, None)
+    for side in ("long", "short"):                                  # вход «по уровню» — как раньше: ключ без полей момента входа; метрика важна только при пересечении
+        if p.get(f"{side}_cross", "level") == "level":
+            p.pop(f"{side}_cross", None)
+            p.pop(f"{side}_cross_metric", None)
     mode = eff.get("entry_mode") or "deep"
     p.pop("tradfi", None)                                           # режим TradFi кеш расчётов не использует; поле не меняет ключи остальных режимов
     if mode == "deep":                                              # обычный режим: поля других режимов входа в ключ не входят (старые снимки остаются годными)

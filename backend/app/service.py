@@ -179,6 +179,27 @@ def _src2_gates(eff, sec):
     return (make(("src2_local_min", "src2_scalp_min", "src2_global_min"), True), make(("src2_short_local_max", "src2_short_scalp_max", "src2_short_global_max"), False))
 
 
+_METRIC_NAMES = {"scalp": "Scalp", "local": "Local", "global": "Global"}
+
+
+def _cross_of(eff, lm, sm, gm, sh, sgm, long_pred):
+    """Момент входа по сторонам для генератора входов: {1: (метрика, 'up'|'down'), -1: (...)} или None, если везде «по уровню».
+    У выбранной метрики должен быть порог входа (после режима «только …»): пересекать нечего — ParamError. Выключенная сторона игнорируется."""
+    out = {}
+    for d, name, label in ((1, "long", "лонга"), (-1, "short", "шорта")):
+        mode = eff.get(f"{name}_cross") or "level"
+        if mode == "level" or eff["side"] == ("short" if d == 1 else "long"):
+            continue
+        metric = eff.get(f"{name}_cross_metric") or "scalp"
+        if d == 1 and long_pred:
+            raise ParamError("Режим «Coin Index монеты»: вход по пересечению порога недоступен — вход идёт по монете, а не по порогам Deep")
+        thr = ({"local": lm, "scalp": sm, "global": gm} if d == 1 else {"local": sh[0], "scalp": sh[1], "global": sgm})[metric]
+        if thr is None or not math.isfinite(thr):
+            raise ParamError(f"Вход {label} по пересечению {_METRIC_NAMES[metric]}: у этой метрики нет порога входа" + (" (задайте порог Global)" if metric == "global" else " (она не участвует в условии входа выбранного режима)"))
+        out[d] = (metric, mode)
+    return out or None
+
+
 def _ds_range(eff, warnings):
     """Диапазон DS (Scalp) для входа и «экстремум» для выхода -> (верхняя граница лонга, нижняя граница шорта) для генератора входов. Границы, не имеющие смысла при выбранной стороне и метрике, не применяются.
     Пустой диапазон и противоречивые пороги выхода — ParamError; сочетания, при которых позиция закрывалась бы на следующем же отчёте, — предупреждение."""
@@ -713,6 +734,7 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
     if not long_pred and sx is not None and eff["side"] != "long" and eff.get("short_scalp_max") is not None and sx <= eff["short_scalp_max"] and eff["only"] != "local":
         warnings.append(f"Выход шорта по DS ≥ {sx:g} не выше порога входа DS ≤ {eff['short_scalp_max']:g}: шорт, открытый при DS от {sx:g} до {eff['short_scalp_max']:g}, закроется уже на следующем отчёте")
     lm, sm, gm, sh, sgm = backtest.resolve_entry(long_min, scalp_min, glob_min, short, short_glob, eff["only"])
+    cross = _cross_of(eff, lm, sm, gm, sh, sgm, long_pred)
     pend = []
     if gate is not None and dual_info is not None:
         dual_info["primary_ok"], dual_info["both_ok"] = _gate_counts(sigs, lm, sm, gm, sh, sgm, ds_range, gate)
@@ -722,7 +744,7 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         coin_info["deep_reports"], coin_info["deep_with_coin"] = _gate_counts(sigs, lm, sm, gm, sh, sgm, ds_range, gate)
         if coin_info["deep_reports"] and not coin_info["deep_with_coin"] and coin_info["passing"]:
             warnings.append(f"Режим «Deep + Coin Index»: пороги Deep выполняются в {coin_info['deep_reports']} отчётах, но ни в одном из них монета {coin_info['coin']} не проходит Coin Index ≥ {coin_info['min']:g} — входов не будет")
-    confirmed = entries(sigs, lm, sm, eff["confirm"], sh, liq, cool, gm, sgm, pending=pend, state=est, ds_range=ds_range, long_pred=long_pred, gate=gate)     # все подтверждённые сигналы (с пропущенными)
+    confirmed = entries(sigs, lm, sm, eff["confirm"], sh, liq, cool, gm, sgm, pending=pend, state=est, ds_range=ds_range, long_pred=long_pred, gate=gate, cross=cross)     # все подтверждённые сигналы (с пропущенными)
     events = [e for e in confirmed if allow(*e)] if allow else confirmed
     levels = backtest.normalize_tps(tps)
     sl_market = bool(eff.get("sl_market"))

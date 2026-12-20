@@ -158,7 +158,10 @@ def load_settings() -> Settings:
         local_min=_num("LOCAL_MIN", 1.85), scalp_min=_num("SCALP_MIN", 1.25),
         short_local_max=_num("SHORT_LOCAL_MAX", 0.7), short_scalp_max=_num("SHORT_SCALP_MAX", 1.2),
         global_min=_num("GLOBAL_MIN", None), short_global_max=_num("SHORT_GLOBAL_MAX", None),
-        confirm=_num("CONFIRM", 4, int), tps=_tps(), be_after_tp1=_bool("BE_AFTER_TP1"), be_after_move_pct=None, sl_pct=_num("SL_PCT", 2.0),
+        confirm=_num("CONFIRM", 4, int),
+        # момент входа: level — на каждом подтверждённом отчёте; up/down — при пересечении порога выбранной метрики вверх/вниз (только бэктест, из .env не задаётся)
+        long_cross="level", long_cross_metric="scalp", short_cross="level", short_cross_metric="scalp",
+        tps=_tps(), be_after_tp1=_bool("BE_AFTER_TP1"), be_after_move_pct=None, sl_pct=_num("SL_PCT", 2.0),
         # единицы стопа и тейков: pct — % от цены входа, atr — число ATR (sl_pct и % уровней TP_LEVELS читаются как множители), таймфрейм и период ATR
         sl_unit=(_opt("SL_UNIT") or "pct").lower(), tp_unit=(_opt("TP_UNIT") or "pct").lower(), atr_tf=(_opt("ATR_TF") or "15m").lower(), atr_period=_num("ATR_PERIOD", 14, int),
         size=_num("ORDER_SIZE", 0.1),

@@ -69,6 +69,11 @@ CASES = [
     {"side": "both", "tp_unit": "atr", "tps": [{"pct": 2, "share": 100}], "atr_tf": "1h", "atr_period": 7, "pyramid_enabled": True, "pyramid_max": 3, "pyramid_pct": 10, "trade_pct": 20, "pyramid_avg": True},
     {"side": "both", "sl_unit": "atr", "tp_unit": "atr", "sl_pct": 2.0, "tps": [{"pct": 1, "share": 100}], "atr_tf": "30m", "entry_limit_pct": 0.1, "entry_limit_dir": "pullback", "entry_limit_ttl_h": 2},
     {"side": "both", "be_after_move_pct": 0.2, "pyramid_enabled": True, "pyramid_max": 3, "pyramid_pct": 10, "trade_pct": 20, "pyramid_avg": True},
+    {"side": "both", "long_cross": "up", "long_cross_metric": "scalp"},
+    {"side": "both", "confirm": 2, "long_cross": "down", "long_cross_metric": "scalp", "short_cross": "up", "short_cross_metric": "scalp"},
+    {"side": "both", "long_cross": "up", "long_cross_metric": "local", "short_cross": "down", "short_cross_metric": "local", "cool_drop": 0.1, "cool_metric": "scalp"},
+    {"side": "both", "confirm": 2, "global_min": 1.1, "long_cross": "down", "long_cross_metric": "global", "liq_hours": 3, "liq_frac": 0.5, "liq_pct": 0},
+    {"side": "both", "long_cross": "up", "short_cross": "down", "trend_enabled": True, "trend_tf": "1h", "trend_emas": [20], "pyramid_enabled": True, "pyramid_max": 3, "pyramid_pct": 10, "trade_pct": 20},
     {"side": "both", "weekdays_only": True, "liquidation_sim": True, "leverage": 10, "tps": [{"pct": 1, "share": 50}, {"pct": 2, "share": 50}], "be_after_tp1": True},
 ]
 
