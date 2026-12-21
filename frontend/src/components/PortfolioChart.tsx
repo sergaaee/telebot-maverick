@@ -1,14 +1,15 @@
-import { ColorType, createChart, CrosshairMode, LineType, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
+import { ColorType, createChart, CrosshairMode, LineStyle, LineType, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useEffect, useRef, useState } from 'react';
 import { fmtTs } from '../format';
 
-export interface CurveLine { name: string; color: string; points: [number, number][]; bold?: boolean }
+/** dashed — пунктир; smooth — без ступенек (точки соединены прямыми: кривая «по рынку», а не по моментам закрытия сделок). */
+export interface CurveLine { name: string; color: string; points: [number, number][]; bold?: boolean; dashed?: boolean; smooth?: boolean }
 interface Tip { x: number; time: number; items: { name: string; color: string; y: number; text: string; neg: boolean; bold: boolean }[] }
 
 export const PALETTE = ['#4f8cff', '#e0a030', '#2fbf71', '#c26cff', '#ff6b6b', '#40c4d8', '#b0b84a', '#ff8fb1'];
 const money = (v: number) => `${v >= 0 ? '+' : '−'}${Math.round(Math.abs(v)).toLocaleString('ru-RU')} $`;
 
-/** Значение ступенчатой кривой на момент t (секунды): последняя точка не позже t; до первой точки — нет значения. */
+/** Значение кривой на момент t (секунды): последняя точка не позже t; до первой точки — нет значения. */
 function valueAt(points: [number, number][], t: number): number | null {
   let lo = 0;
   let hi = points.length - 1;
@@ -40,7 +41,7 @@ export default function PortfolioChart({ lines }: { lines: CurveLine[] }) {
     });
     const series: { line: CurveLine; s: ISeriesApi<'Line'> }[] = lines.filter((l) => l.points.length).map((line) => {
       const s = ch.addLineSeries({
-        color: line.color, lineWidth: line.bold ? 3 : 2, lineType: LineType.WithSteps, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+        color: line.color, lineWidth: line.bold ? 3 : 2, lineStyle: line.dashed ? LineStyle.Dashed : LineStyle.Solid, lineType: line.smooth ? LineType.Simple : LineType.WithSteps, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
         priceFormat: { type: 'custom', formatter: (v: number) => `${Math.round(v).toLocaleString('ru-RU')} $` },
       });
       let last = -Infinity;

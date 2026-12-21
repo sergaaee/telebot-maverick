@@ -930,7 +930,7 @@ export interface PortfolioGuardsResult {
 
 export interface Portfolio {
   items: PfItem[];
-  portfolio: { strategies: number; deposit: number; balance: number; joint: boolean; total_usd: number; return_pct: number | null; max_dd_usd: number; max_dd_pct: number; max_dd_real_usd: number | null; max_dd_real_pct: number | null; min_equity_usd: number | null; max_dd_real_ts: number | null; curve: [number, number][]; trades: number; best: string | null; worst: string | null;
+  portfolio: { strategies: number; deposit: number; balance: number; joint: boolean; total_usd: number; return_pct: number | null; max_dd_usd: number; max_dd_pct: number; max_dd_real_usd: number | null; max_dd_real_pct: number | null; min_equity_usd: number | null; max_dd_real_ts: number | null; curve: [number, number][]; curve_mtm?: [number, number][]; open_pnl_usd?: number | null; trades: number; best: string | null; worst: string | null;
     peak_margin: number; peak_margin_pct: number | null; peak_margin_ts: number | null; peak_util_pct: number; peak_util_ts: number | null; peak_util_margin: number; peak_util_balance: number;
     period: { date_from: string | null; date_to: string | null; from_ts: number | null; to_ts: number | null; open_at_end: number } | null; guards: PortfolioGuardsResult | null };
   correlation: { ids: number[]; names: string[]; matrix: (number | null)[][]; days: number | null; note: string | null };
