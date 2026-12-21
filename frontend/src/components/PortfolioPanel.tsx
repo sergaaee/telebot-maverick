@@ -8,6 +8,9 @@ import PortfolioChart, { PALETTE, type CurveLine } from './PortfolioChart';
 
 const corrColor = (v: number | null) => (v == null ? 'transparent' : v >= 0 ? `rgba(255,107,107,${Math.min(0.75, Math.abs(v) * 0.75)})` : `rgba(47,191,113,${Math.min(0.75, Math.abs(v) * 0.75)})`);
 
+const OPEN_PNL_KEY = 'pf_show_open_pnl';
+const OPEN_PNL_COLOR = '#ffe14d';
+
 type SizePatch = { trade_pct?: number | null; leverage?: number | null };
 
 /** Поле размера входа в таблице портфеля: подсвечивается, если отличается от конфига; пустое значение — вернуть из конфига. */
@@ -37,6 +40,7 @@ const TRADFI_ROW_BASE = 1_000_000;
 
 export default function PortfolioPanel() {
   const [pf, setPf] = useState<Portfolio | null>(null);
+  const [showOpen, setShowOpen] = useState<boolean>(() => { try { return localStorage.getItem(OPEN_PNL_KEY) === '1'; } catch { return false; } });     // «с учётом открытых позиций» — личная настройка просмотра, помним в браузере
   const [err, setErr] = useState<string | null>(null);
   const [digest, setDigestState] = useState<{ mode: string; telegram: boolean; hour_utc: number } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -134,11 +138,21 @@ export default function PortfolioPanel() {
 
   const ok = pf?.items.filter((i) => i.included && !i.error && i.curve && i.curve.length) ?? [];
   const colorOf = (id: number) => PALETTE[(pf?.items.findIndex((x) => x.id === id) ?? 0) % PALETTE.length];
+  const mtmCurve = pf?.portfolio.curve_mtm ?? [];
   const lines: CurveLine[] = useMemo(
-    () => (pf ? [...ok.map((i) => ({ name: i.name, color: colorOf(i.id), points: i.curve! })), ...(pf.portfolio.curve.length ? [{ name: 'Портфель (всего)', color: '#ffffff', points: pf.portfolio.curve, bold: true }] : [])] : []),
+    () => (pf ? [
+      ...ok.map((i) => ({ name: i.name, color: colorOf(i.id), points: i.curve! })),
+      ...(pf.portfolio.curve.length ? [{ name: 'Портфель (всего)', color: '#ffffff', points: pf.portfolio.curve, bold: true }] : []),
+      ...(showOpen && mtmCurve.length ? [{ name: 'Портфель с открытыми позициями', color: OPEN_PNL_COLOR, points: mtmCurve, dashed: true, smooth: true }] : []),
+    ] : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pf],
+    [pf, showOpen],
   );
+  const chooseOpen = (v: boolean) => {
+    setShowOpen(v);
+    try { localStorage.setItem(OPEN_PNL_KEY, v ? '1' : '0'); } catch { /* хранилище недоступно — выбор просто не запомнится */ }
+  };
+  const openPnl = pf?.portfolio.open_pnl_usd ?? null;
   return (
     <div className="monitor" data-testid="portfolio-page">
       <div className="mon-top">
@@ -227,6 +241,18 @@ export default function PortfolioPanel() {
                     <div className="muted small">{`${pf.portfolio.guards.side_pause.losses} убытков за ${pf.portfolio.guards.side_pause.window_h} ч → пауза ${pf.portfolio.guards.side_pause.pause_h} ч`}</div></div>
                 )}
               </>
+            )}
+          </div>
+          <div className="pf-open-row" data-testid="pf-open-row">
+            <label title="Добавить на график линию результата с учётом открытых позиций по рыночной цене в каждый момент времени">
+              <input type="checkbox" checked={showOpen} disabled={!mtmCurve.length} onChange={(e) => chooseOpen(e.target.checked)} data-testid="pf-open-toggle" />
+              Показывать результат с учётом открытых позиций <Help text={HELP.pf_open_pnl} />
+            </label>
+            {!mtmCurve.length && <span className="muted small" data-testid="pf-open-note">нет свечей или сделок для расчёта по рынку</span>}
+            {showOpen && mtmCurve.length > 0 && openPnl != null && (
+              <span className="muted small" data-testid="pf-open-note">
+                открытые позиции {pf.portfolio.period ? 'на конец периода' : 'сейчас'}: <b className={signClass(openPnl)}>{fmtUsd(openPnl)}</b> · итог с ними <b className={signClass(pf.portfolio.total_usd + openPnl)}>{fmtUsd(pf.portfolio.total_usd + openPnl)}</b> (по закрытым {fmtUsd(pf.portfolio.total_usd)})
+              </span>
             )}
           </div>
           {lines.length ? <PortfolioChart lines={lines} /> : <div className="empty small">Нет закрытых сделок у выбранных стратегий</div>}

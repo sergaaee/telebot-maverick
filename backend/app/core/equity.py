@@ -70,6 +70,27 @@ def mtm_drawdown(trades, candles, deposit, max_blocks=15000):
     return {"max_dd_real_usd": dd_usd, "max_dd_real_pct": min(dd_pct, 100.0), "min_equity_usd": low_eq}
 
 
+def _price_grid(candles, t0, t1, step, nb, strict_end=False):
+    """Свечи актива на общей сетке времени из nb блоков по step мс, начиная с t0: (low[], high[], close[]) по блокам. Блоки без свечей (пропуски в данных) держат последнюю цену;
+    до первой свечи значений нет (None). Свечи у краёв (на шаг шире [t0; t1]) попадают в крайние блоки; strict_end — не брать свечи, открытые позже t1 (цена не «заглядывает» за конец периода)."""
+    lo, hi, cl = [None] * nb, [None] * nb, [None] * nb
+    for ts, _o, h, l, c in candles:
+        if ts < t0 - step or ts > (t1 if strict_end else t1 + step):
+            continue
+        b = min(max((ts - t0) // step, 0), nb - 1)
+        lo[b] = l if lo[b] is None else min(lo[b], l)
+        hi[b] = h if hi[b] is None else max(hi[b], h)
+        cl[b] = c
+    last = None
+    for b in range(nb):
+        if cl[b] is None:
+            if last is not None:
+                lo[b] = hi[b] = cl[b] = last
+        else:
+            last = cl[b]
+    return lo, hi, cl
+
+
 def mtm_drawdown_multi(groups, deposit, max_blocks=15000):
     """Просадка по рыночной цене для НЕСКОЛЬКИХ стратегий на одном счёте (портфель). groups — [(сделки с notional / pnl_usd, свечи их актива)].
     Все свечи приводятся к общей сетке времени (не больше max_blocks блоков), как в mtm_drawdown: внутри блока каждая нога берётся по худшей цене своего актива,
@@ -89,22 +110,7 @@ def mtm_drawdown_multi(groups, deposit, max_blocks=15000):
     def grid(candles):
         key = id(candles)
         if key not in series:
-            lo, hi, cl = [None] * nb, [None] * nb, [None] * nb
-            for ts, _o, h, l, c in candles:
-                if ts < t0 - step or ts > t1 + step:
-                    continue
-                b = min(max((ts - t0) // step, 0), nb - 1)
-                lo[b] = l if lo[b] is None else min(lo[b], l)
-                hi[b] = h if hi[b] is None else max(hi[b], h)
-                cl[b] = c
-            last = None
-            for b in range(nb):                               # блоки без свечей (пропуски в данных) держат последнюю цену
-                if cl[b] is None:
-                    if last is not None:
-                        lo[b] = hi[b] = cl[b] = last
-                else:
-                    last = cl[b]
-            series[key] = (lo, hi, cl)
+            series[key] = _price_grid(candles, t0, t1, step, nb)
         return series[key]
 
     worst, close, closings = {}, {}, []
@@ -150,3 +156,51 @@ def mtm_drawdown_multi(groups, deposit, max_blocks=15000):
                 dd_pct, dd_b = (peak - eq_low) / peak * 100, b
         peak = max(peak, deposit + closed + close[b])
     return {"max_dd_real_usd": dd_usd, "max_dd_real_pct": min(dd_pct, 100.0), "min_equity_usd": low_eq, "max_dd_real_ts": t0 + dd_b * step if dd_b is not None else None}
+
+
+def mtm_curve_multi(groups, max_blocks=4000, min_step=1_800_000):
+    """Кривая результата портфеля С УЧЁТОМ ОТКРЫТЫХ позиций: [[ts_мс, накопленный результат $]]. groups — [(сделки с notional / pnl_usd, свечи их актива)], как в mtm_drawdown_multi.
+    Время делится на блоки (не больше max_blocks, не короче min_step — по умолчанию 30 минут: для линии на графике точнее не нужно); значение — на КОНЕЦ блока: закрытые ноги дают свой итог (pnl_usd, с комиссиями), каждая ещё открытая нога —
+    уже исполненные части (тейки) плюс нереализованный результат остатка по цене закрытия блока. Позиция, не закрытая к концу данных (или периода), остаётся открытой: её остаток оценён
+    по последней цене, комиссия за выход и фандинг ещё не вычтены (они войдут при закрытии). Совпадает с кривой «по закрытым» везде, где открытых позиций нет.
+    Нет свечей или нет сделок — пустой список."""
+    legs = [(t, c) for tr, c in groups if c for t in tr if t.get("notional")]
+    if not legs:
+        return []
+    t0 = min(t["entry_ts"] for t, _ in legs)
+    t1 = max(t["exit_ts"] for t, _ in legs)
+    span = max(t1 - t0, 1)
+    step = max(span // max_blocks + 1, min_step)
+    nb = span // step + 1
+    series = {}
+    live = [0.0] * nb                                         # результат ещё не закрытых к концу блока ног
+    done = [0.0] * nb                                         # итоги ног, закрытых в этом блоке
+    blk = lambda ts: min(max((ts - t0) // step, 0), nb - 1)
+    for t, candles in legs:
+        if id(candles) not in series:
+            series[id(candles)] = _price_grid(candles, t0, t1, step, nb, strict_end=True)[2]
+        cl = series[id(candles)]
+        d = 1 if t["side"] == "long" else -1
+        entry, notional = t["entry"], t["notional"]
+        b0, b1 = blk(t["entry_ts"]), blk(t["exit_ts"])
+        still_open = t["reason"] == "OPEN"
+        fills = sorted(((blk(f["ts"]), f["share"], d * (f["price"] / entry - 1) * notional * f["share"]) for f in t["fills"]), key=lambda x: x[0])
+        rem, realized, fi, unreal = 1.0, 0.0, 0, 0.0
+        for b in range(b0, (b1 if still_open else b1 - 1) + 1):
+            while fi < len(fills) and fills[fi][0] <= b:
+                rem -= fills[fi][1]
+                realized += fills[fi][2]
+                fi += 1
+            if cl[b] is not None:                             # нет цены (данных актива ещё нет) — остаток держит прошлую оценку
+                unreal = d * (cl[b] / entry - 1) * notional
+            live[b] += realized + unreal * max(rem, 0.0)
+        if not still_open:
+            done[b1] += t["pnl_usd"]
+    pts, cum = [[t0, 0.0]], 0.0
+    for b in range(nb):
+        cum += done[b]
+        ts = min(t0 + (b + 1) * step, t1)
+        if pts[-1][0] == ts:
+            pts.pop()
+        pts.append([ts, cum + live[b]])
+    return pts

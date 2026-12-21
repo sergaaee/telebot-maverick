@@ -1288,6 +1288,23 @@ def scenario(pg, base, state_url):
         check("портфель: при наведении на график над кривыми подписано состояние в $", pg.get_by_test_id("pf-tip").count() >= 1 and "$" in pg.get_by_test_id("pf-tip").first.inner_text(), pg.get_by_test_id("pf-tip").first.inner_text() if pg.get_by_test_id("pf-tip").count() else "нет подписей")
         pg.mouse.move(box["x"] + box["width"] * 0.8, box["y"] + 5); pg.mouse.wheel(0, -300); pg.wait_for_timeout(300)
         check("портфель: график масштабируется колесом (страница не упала)", pg.get_by_test_id("pf-chart").count() == 1)
+    tog = pg.get_by_test_id("pf-open-toggle")
+    legend = lambda: pg.locator(".pf-legend").inner_text() if pg.locator(".pf-legend").count() else ""
+    check("портфель: переключатель «с учётом открытых позиций» есть, с «?», по умолчанию выключен и линии нет", tog.count() == 1 and not tog.is_checked() and pg.get_by_test_id("pf-open-row").locator(".help").count() == 1 and "с открытыми позициями" not in legend())
+    if tog.is_enabled():
+        tog.check(); pg.wait_for_timeout(600)
+        note = pg.get_by_test_id("pf-open-note").inner_text() if pg.get_by_test_id("pf-open-note").count() else ""
+        check("портфель: «с учётом открытых позиций» добавляет линию на график (белая — по закрытым — остаётся) и показывает открытый результат", "Портфель с открытыми позициями" in legend() and "Портфель (всего)" in legend() and "итог с ними" in note and "$" in note, f"legend={legend()!r} note={note!r}")
+        check("портфель: выбор переключателя запоминается в браузере", pg.evaluate("localStorage.getItem('pf_show_open_pnl')") == "1")
+        if has_chart:
+            box = pg.get_by_test_id("pf-chart").bounding_box()
+            pg.mouse.move(box["x"] + box["width"] * 0.6, box["y"] + box["height"] / 2); pg.wait_for_timeout(500)
+            tips = pg.get_by_test_id("pf-tip").all_inner_texts()
+            check("портфель: при наведении есть и подпись линии с открытыми позициями", any("Портфель с открытыми позициями" in t_ and "$" in t_ for t_ in tips), str(tips))
+        tog.uncheck(); pg.wait_for_timeout(400)
+        check("портфель: выключили — линия убрана, значение в браузере сброшено", "с открытыми позициями" not in legend() and pg.evaluate("localStorage.getItem('pf_show_open_pnl')") == "0")
+    else:
+        check("портфель: без свечей/сделок переключатель отключён с пояснением", pg.get_by_test_id("pf-open-note").count() == 1, pg.get_by_test_id("pf-open-row").inner_text())
     n_before = int(pg.get_by_test_id("portfolio-page").locator(".card-value").first.inner_text())
     first = pg.get_by_test_id("pf-include").first
     if first.is_enabled():

@@ -290,9 +290,13 @@ def build_portfolio(rows, real=None, min_corr_days=10, exclude=(), total_deposit
     total = sum(t["pnl_usd"] for t in all_tr if t["reason"] != "OPEN")
     pk, pk_ts = peak_margin(all_tr)
     mprof = margin_profile(all_tr, deposit)
-    mtm = equity_mod.mtm_drawdown_multi([(sized[r["id"]], r["candles"]) for r in active if r.get("candles")], deposit) if active and all(r.get("candles") for r in active) else {}
+    mtm_groups = [(sized[r["id"]], r["candles"]) for r in active if r.get("candles")]
+    have_candles = bool(active) and len(mtm_groups) == len(active)
+    mtm = equity_mod.mtm_drawdown_multi(mtm_groups, deposit) if have_candles else {}
+    mcurve = equity_mod.mtm_curve_multi(mtm_groups) if have_candles else []
     portfolio = {"strategies": len(active), "deposit": deposit, "joint": joint, "total_usd": total, "return_pct": 100 * total / deposit if deposit else None,
                  "max_dd_usd": pdd, "max_dd_pct": pdd_pct, "curve": _thin(pcurve), "balance": deposit + total,
+                 "curve_mtm": mcurve, "open_pnl_usd": mcurve[-1][1] - total if mcurve else None,       # кривая с учётом открытых позиций и нереализованный результат открытых сейчас ног
                  "max_dd_real_usd": mtm.get("max_dd_real_usd"), "max_dd_real_pct": mtm.get("max_dd_real_pct"), "min_equity_usd": mtm.get("min_equity_usd"), "max_dd_real_ts": mtm.get("max_dd_real_ts"),
                  "trades": sum(1 for t in all_tr if t["reason"] != "OPEN"),
                  "peak_margin": pk, "peak_margin_pct": 100 * pk / deposit if deposit else None, "peak_margin_ts": pk_ts,
