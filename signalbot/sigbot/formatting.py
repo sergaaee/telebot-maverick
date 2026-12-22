@@ -381,6 +381,28 @@ def tradfi_positions(sub):
     return "\n".join(lines)
 
 
+REPORT_LABEL = {1: "24 часа", 7: "7 дней", 30: "30 дней"}
+
+
+def period_report(days, rep, errors, since, until):
+    """Отчёт /report: тейк-профиты, сделки и ROI за период — всего и по инструментам (см. app.report)."""
+    t = rep["total"]
+    when = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%d.%m %H:%M")
+    lines = [f"📈 <b>Отчёт за {REPORT_LABEL[days]}</b> · {when(since)} — {when(until)} UTC", ""]
+    if not rep["items"]:
+        lines.append("Закрытых сделок и тейк-профитов за период не было.")
+    else:
+        lines += [f"🎯 Тейк-профитов: <b>{t['takes']}</b>", f"Сделок закрыто: {t['trades']} ({t['wins']} в плюс, {t['losses']} в минус)", f"💰 ROI: <b>{pct(t['roi'], 1)}</b>", "", "<b>По инструментам</b>"]
+        lines += [f"{'🟢' if e['roi'] > 0 else '🔴' if e['roi'] < 0 else '⚪'} <b>{esc(e['asset'])}</b>: тейков {e['takes']} · сделок {e['trades']} ({e['wins']}+ / {e['losses']}−) · ROI <b>{pct(e['roi'], 1)}</b>"
+                  for e in rep["items"]]
+    if rep["open_n"]:
+        lines += ["", f"Ещё открыто сделок: {rep['open_n']}, их ROI сейчас {pct(rep['open_roi'], 1)} (в итог не входит)"]
+    if errors:
+        lines += ["", "⚠️ Не посчитаны:"] + [f"• {esc(name[:40])}: {esc(text[:80])}" for name, text in errors[:5]] + ([f"… и ещё {len(errors) - 5}"] if len(errors) > 5 else [])
+    lines += ["", "<i>ROI — сумма по закрытым за период сделкам: результат сделки к её марже, то есть с плечом конфига. Расчёт стратегий по свечам, не данные биржи.</i>"]
+    return "\n".join(lines)
+
+
 WELCOME = """🤖 <b>Бот сигналов Maverick</b>
 
 Чтобы пользоваться ботом, привяжите Telegram к своему аккаунту на сайте:
@@ -419,5 +441,6 @@ HELP = """🤖 <b>Бот сигналов Maverick</b>
 /check — проверить новые сигналы сейчас
 /cancel — остановить долгий подсчёт (не посчитанные конфиги встанут на паузу)
 /positions [№|имя|tradfi] — открытые позиции по конфигам и их текущий результат
+/report [1d|7d|30d] — тейк-профиты и ROI по инструментам за период
 /status — состояние данных и подгрузки
 /unlink — отвязать Telegram от аккаунта"""

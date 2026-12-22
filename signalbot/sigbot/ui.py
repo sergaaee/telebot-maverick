@@ -159,10 +159,15 @@ class MonitorUI:
         fn = {"m": self._s_list, "c": self._s_card, "v": self._s_tab, "x": self._s_exchange_hl, "xb": self._s_exchange_bybit, "xu": self._s_exchange_upscale, "xf": self._s_exchange_blofin, "t": self._s_test, "ca": self._s_confirm_auto, "cd": self._s_confirm_del,
               "cty": self._s_confirm_test, "ctc": self._s_confirm_close, "coff": self._s_confirm_off, "cpn": self._s_confirm_panic, "sz": self._s_sizing, "chl": self._s_confirm_hl, "cdx": self._s_confirm_disconnect,
               "cx": self._s_exsettings, "cl": self._s_close_list, "clc": self._s_close_confirm, "cby": self._s_confirm_bybit_live, "cdb": self._s_confirm_disconnect_bybit, "cdu": self._s_confirm_disconnect_upscale, "cbf": self._s_confirm_blofin_live, "cbc": self._s_confirm_blofin_copy, "cdf": self._s_confirm_disconnect_blofin, "cup": self._s_confirm_upscale_account,
-              "xr": self._s_exchange_risex, "crm": self._s_confirm_risex_live, "cdr": self._s_confirm_disconnect_risex, "crc": self._s_confirm_close_risex}.get(kind)
+              "rp": self._s_report, "xr": self._s_exchange_risex, "crm": self._s_confirm_risex_live, "cdr": self._s_confirm_disconnect_risex, "crc": self._s_confirm_close_risex}.get(kind)
         if fn is None:
             return self._s_list(user, live)
         return fn(user, *a, live=live)
+
+    def _s_report(self, user, days="1", live=False):
+        """Отчёт за период (команда /report): кнопки переключают 1 / 7 / 30 дней."""
+        d = int(days) if days in ("1", "7", "30") else 1
+        return self.svc.report_text(user, d), [[(("• " if x == d else "") + f"{x}d", f"rp:{x}") for x in (1, 7, 30)]]
 
     def _live_btn(self, screen, live):
         return ("⏹ Остановить live" if live else "🔴 Live", f"lv:{screen}")
