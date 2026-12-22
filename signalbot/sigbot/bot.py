@@ -16,7 +16,7 @@ from app.db import EXCHANGES, HL_SLOTS, DbError, hl_slot, is_hl
 from . import formatting as fm
 from .configs import ConfigError, import_configs
 from app.core import backtest
-from app import digest as digest_mod, exporter, manage
+from app import digest as digest_mod, exporter, manage, report as report_mod
 from app.monitor import cached_result
 from app.service import ParamError
 from app.secrets_store import SecretError, encrypt
@@ -286,6 +286,20 @@ class SignalService:
             return
         self.send(chat, f"⏩ <b>#{c['id']} {esc(c['name'])}</b>: догнать свежий сигнал — {'ВКЛ' if cu['on'] else 'выкл'} (не старше {cu['age_min']:g} мин, цена не дальше {cu['move_pct']:g}% в прибыль)."
                   + (" Автомод «открывать» включён — проверяю сигнал при ближайшей проверке." if cu["armed"] else (" Сработает при включении автомода «открывать»." if cu["on"] else "")))
+
+    def cmd_report(self, chat, user, arg):
+        """/report [1d|7d|30d] — тейк-профиты и ROI по инструментам за период; период переключается кнопками под отчётом."""
+        a = arg.strip().lower().removesuffix("d") or "1"
+        if a not in [str(d) for d in report_mod.PERIODS]:
+            self.send(chat, "Период: /report 1d, /report 7d или /report 30d.")
+            return
+        self.ui.open(chat, user, f"rp:{a}")
+
+    def report_text(self, user, days):
+        until = self.clock() * 1000
+        since = until - days * report_mod.DAY
+        rows, errors = report_mod.collect(self.engine.store, self.s.defaults, self.db.list_configs(user["id"]), self.db.tradfi_subs(user["id"]), self.engine.available)
+        return fm.period_report(days, report_mod.summarize(rows, since, until), errors, since, until)
 
     def cmd_digest(self, chat, user, arg):
         """Регулярная сводка: /digest daily — каждый день, /digest weekly — по понедельникам, /digest off — выключить, /digest now — прислать сейчас."""
