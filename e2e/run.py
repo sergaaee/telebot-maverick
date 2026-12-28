@@ -1500,6 +1500,94 @@ def scenario(pg, base, state_url):
     check("сессия переживает перезагрузку страницы (без повторного ввода пароля)", num(pg, "Стоп-лосс").first.input_value() == "5")
 
 
+def write_platform(path):
+    """Файл индикаторов режима PLATFORM в формате настоящего: 30-минутные Delta Index и Deep Scalp по BTC на 150 дней (время — закрытие свечи)."""
+    random.seed(7)
+    t0 = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp())
+    di, ds = 0.0, 1.2
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["exchange", "symbol", "open_price", "low_price", "high_price", "close_price", "timeframe", "indicator", "datetime", "value"])
+        for k in range(1, 150 * 48):
+            di = 0.9 * di + random.gauss(0, 30)
+            ds = 0.8 * ds + 0.24 + random.gauss(0, 0.25)
+            when = datetime.fromtimestamp(t0 + k * 1800, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            for name, v in (("deep scalp", ds), ("delta index", di)):
+                w.writerow(["binance", "btc", 1, 1, 1, 1, "30m", name, when, round(v, 4)])
+
+
+def platform_scenario(pg, tmp):
+    """Режим входа PLATFORM: файл кладут на сервер, страница его подхватывает; только бэктест."""
+    mode = pg.get_by_test_id("entry-mode")
+    rows = pg.locator("table.trades tbody tr")
+    head = lambda: pg.locator("table.trades thead th").all_inner_texts()
+    run = lambda: (pg.get_by_role("button", name="Запустить").click(), pg.wait_for_timeout(3500))
+    liq_section = pg.get_by_role("button", name="Фильтр: ликвидации закончились")
+    if "▸" in liq_section.inner_text():
+        liq_section.click()
+    field(pg, "включить").locator("input").check()                       # фильтр по ликвидациям: в файле PLATFORM их нет
+    mode.select_option("platform")
+    pg.get_by_test_id("platform-empty").wait_for(timeout=15000)
+    check("включённый фильтр ликвидаций: их источник перенесён из прежнего режима в «Ликвидации из»", field(pg, "Ликвидации из").locator("select").input_value() == "binance")
+    check("PLATFORM без файла: сказано, куда его положить; источника метрик и порогов Local/Global нет",
+          "btc_indicators.csv" in pg.get_by_test_id("platform-empty").inner_text() and field(pg, "Источник метрик").count() == 0 and field(pg, "Local ≥").count() == 0 and field(pg, "Global ≥").count() == 0)
+    write_platform(tmp / "btc_indicators.csv")
+    pg.get_by_role("button", name="проверить снова").click()
+    pg.get_by_test_id("platform-tf").wait_for(timeout=15000)
+    pg.get_by_test_id("platform-tf").select_option("30m")
+    info = pg.get_by_test_id("platform-info").inner_text()
+    check("файл, положенный на сервер, подхватился без перезапуска: биржа, таймфрейм, сколько значений", pg.get_by_test_id("platform-exchange").input_value() == "binance" and "значений" in info and pg.get_by_test_id("platform-empty").count() == 0, info)
+    check("пороги — Delta Index и Scalp; топ-коинов и сводки DG/DL/DS нет", field(pg, "Delta Index ≥").count() == 1 and field(pg, "Delta Index ≤").count() == 1
+          and pg.get_by_role("button", name="Топ-коины").count() == 0 and pg.get_by_test_id("metrics-bar").count() == 0)
+    fields = pg.locator("aside.params label.field")
+    no_help = [fields.nth(i).inner_text().split("\n")[0] for i in range(fields.count()) if fields.nth(i).locator(".help").count() == 0]
+    check("у каждого поля режима PLATFORM есть «?»", not no_help, str(no_help))
+    metric = field(pg, "Метрика").first.locator("select")
+    check("метрика: обе или одна из двух", metric.locator("option").all_inner_texts() == ["Delta Index и Scalp", "только Delta Index", "только Scalp"])
+    num(pg, "Подтверждение").fill("1")
+    run()
+    both = rows.count()
+    check("расчёт по обеим метрикам: сделки есть, в таблице Delta Index и Scalp без Global", both > 0 and "Delta Index" in head() and "Global" not in head() and "Local" not in head(), f"{both} {head()}")
+    check("в шапке — чем посчитано", "PLATFORM binance 30m" in pg.get_by_test_id("platform-chip").inner_text())
+    with pg.expect_download() as dl:
+        pg.get_by_test_id("export-csv").click()
+    cols = Path(dl.value.path()).read_text("utf-8-sig").split("\n")[0].strip().split(",")
+    check("CSV: на месте Deep Local — колонка delta_index", "delta_index" in cols and "dl" not in cols and "ds" in cols, str(cols))
+    wf = pg.get_by_test_id("wf-panel")
+    params = wf.locator("select").first.locator("option").all_inner_texts()
+    wf.get_by_role("button", name="Проверить").click()
+    wf.locator("[data-testid=wf-verdict], .bad-text").first.wait_for(timeout=60000)
+    check("walk-forward подбирает пороги Delta Index и Scalp и отвечает вердиктом", "DI для лонга (≥)" in params and not any(x.startswith(("DL", "DG")) for x in params) and wf.get_by_test_id("wf-folds").count() == 1, f"{params} {wf.inner_text()[:200]}")
+    rows.nth(0).click()
+    pg.wait_for_timeout(2000)
+    check("в сведениях о сделке — DI и DS", "DI " in pg.locator(".sel-info").inner_text() and "DL " not in pg.locator(".sel-info").inner_text(), pg.locator(".sel-info").inner_text())
+    if os.environ.get("PLATFORM_SHOT"):
+        pg.screenshot(path=os.environ["PLATFORM_SHOT"])
+    signals = lambda: pg.evaluate("""() => fetch('/api/backtest', {method:'POST', headers:{'content-type':'application/json','x-maverick':'1'}, body: JSON.stringify({entry_mode:'platform', platform_tf:'30m', confirm:1})}).then(r => r.json()).then(j => j.signals.length)""")
+    n_both = signals()
+    res = {}
+    for value in ("local", "scalp"):
+        metric.select_option(value)
+        run()
+        res[value] = (rows.count(), pg.locator(".card-value").first.inner_text())
+    check("«только Delta Index» и «только Scalp» считаются и различаются", res["local"][0] > 0 and res["scalp"][0] > 0 and res["local"] != res["scalp"] and n_both > 0, f"{both} {res}")
+    metric.select_option("")
+    pg.wait_for_timeout(1500)
+    pg.reload()
+    pg.wait_for_selector("table.trades tbody tr", timeout=30000)
+    pg.wait_for_timeout(1500)
+    check("режим, таймфрейм и пороги запомнились", mode.input_value() == "platform" and pg.get_by_test_id("platform-tf").input_value() == "30m" and num(pg, "Delta Index ≥").input_value() == "70")
+    asset = field(pg, "Актив").locator("select")
+    asset.select_option("ETH/USDT:USDT")
+    pg.wait_for_timeout(3500)
+    check("смена актива оставляет режим PLATFORM и считает на его свечах", mode.input_value() == "platform" and rows.count() > 0 and float(rows.nth(0).locator("td").nth(3).inner_text().replace("\xa0", "").replace(" ", "").replace(",", ".")) < 20000)
+    asset.select_option("BTC/USDT:USDT")
+    pg.wait_for_timeout(3000)
+    mode.select_option("deep")
+    run()
+    check("обратно в «Deep»: источник метрик, Local и Global на месте", field(pg, "Источник метрик").count() == 1 and field(pg, "Local ≥").count() == 1 and field(pg, "Global ≥").count() == 1 and "Local" in head() and pg.get_by_test_id("platform-chip").count() == 0)
+
+
 E2E_DB = None
 
 
@@ -1550,6 +1638,7 @@ def main():
             pg.on("console", lambda m: errors.append(f"после «{STEP[0]}»: {m.type}: {m.text}") if m.type in ("error", "warning") else None)
             pg.on("pageerror", lambda e: errors.append(f"после «{STEP[0]}»: pageerror: {e}\n{(getattr(e, 'stack', '') or '')[:700]}"))
             scenario(pg, f"http://127.0.0.1:{fp}", f"http://127.0.0.1:{fp}/api/ui-state")
+            platform_scenario(pg, tmp)
             expected = [e for e in errors if "status of 422" in e]      # браузер логирует отказ API: две намеренно неверные попытки добавить актив, запрос «только Global» без порогов и доля входа больше 100%
             other = [e for e in errors if e not in expected and "status of 401" not in e]      # 401 — проверки доступа без входа и неверный пароль (намеренно)
             check("в консоли браузера нет неожиданных ошибок", not other and len(expected) == 16, f"ожидаемых 422: {len(expected)}\n" + "\n".join(other)[:3000])

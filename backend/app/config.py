@@ -135,6 +135,8 @@ class Settings:
     tradfi_signals_max: int = 10              # сколько конфигов TradFi может отслеживать один пользователь
     signalbot_token: "str | None" = None      # токен бота: им уходят сигналы TradFi (тот же, что у бота сигналов и сторожа)
     telegram_api: str = "https://api.telegram.org"   # адрес Bot API (свой локальный сервер Telegram или заглушка в проверках)
+    platform_db: Path = Path("platform.db")   # режим PLATFORM: прочитанные индикаторы (platform_store.py)
+    platform_csv: "Path | None" = None        # режим PLATFORM: файл индикаторов, положенный на сервер
     defaults: dict = field(default_factory=dict)
 
 
@@ -184,6 +186,8 @@ def load_settings() -> Settings:
         top_tps=_tps("TOP_", 5.0), top_be_after_tp1=_bool("TOP_BE_AFTER_TP1"), top_sl_pct=_num("TOP_SL_PCT", 3.0),
         top_size=_num("TOP_SIZE_USD", 100.0), top_fee=_num("TOP_FEE", 0.0005), top_slip=_num("TOP_SLIPPAGE", 0.0),
         top_days=_num("TOP_DAYS", 3.0), top_min_value=_num("TOP_MIN_VALUE", 0.0),
+        # режим PLATFORM (только бэктест): какой набор загруженных индикаторов брать и пороги Delta Index (пороги Deep Scalp — общие scalp_min / short_scalp_max)
+        platform_exchange=(_opt("PLATFORM_EXCHANGE") or "binance").lower(), platform_tf=(_opt("PLATFORM_TF") or "5m").lower(), di_min=_num("DI_MIN", 70.0), short_di_max=_num("SHORT_DI_MAX", -30.0),
     )
     return Settings(
         sources=sources,
@@ -210,6 +214,8 @@ def load_settings() -> Settings:
         tradfi_l4=_bool("TRADFI_L4", True), tradfi_repair_days=_num("TRADFI_REPAIR_DAYS", 30.0),
         tradfi_signals=_bool("TRADFI_SIGNALS", True), tradfi_signals_max=max(1, _num("TRADFI_SIGNALS_MAX", 10, int)), signalbot_token=_opt("SIGNALBOT_TOKEN"),
         telegram_api=_opt("TELEGRAM_API_URL") or "https://api.telegram.org",
+        platform_db=_path("PLATFORM_DB", str(_path("DB_FILE", "../data/maverick.db").parent / "platform.db")),
+        platform_csv=_path("PLATFORM_CSV", str(_path("DB_FILE", "../data/maverick.db").parent / "btc_indicators.csv")),
         cors_origins=[o.strip() for o in (_opt("CORS_ORIGINS") or "").split(",") if o.strip()],
         defaults=defaults,
     )

@@ -126,7 +126,7 @@ class BacktestParams(BaseModel):
     funding_mode: Optional[Literal["signed", "cost"]] = Field(None, description="signed — по знаку ставки; cost — платят обе стороны")
     cooldown_h: Optional[float] = Field(None, ge=0, le=24 * 365)
     cool_metric: Optional[Literal["scalp", "local", "global"]] = None
-    cool_drop: Optional[float] = Field(None, gt=0, le=10)
+    cool_drop: Optional[float] = Field(None, gt=0, le=1e7)
     cool_declines: Optional[int] = Field(None, ge=1, le=50)
     liq_hours: Optional[float] = Field(None, gt=0, le=24 * 365)
     liq_frac: Optional[float] = Field(None, gt=0, le=1)
@@ -150,7 +150,11 @@ class BacktestParams(BaseModel):
     friday_close_before_min: Optional[float] = Field(None, ge=0, le=720, description="закрыть позицию в пятницу за столько минут до закрытия Нью-Йорка (и не открывать позиции за столько минут до него)")
     exit_long_ds: Optional[float] = Field(None, ge=-10, le=10, description="закрыть ЛОНГ, когда в новом отчёте DS (Scalp) не выше этого значения; пусто — не закрывать по DS. Не зависит от порога входа")
     exit_short_ds: Optional[float] = Field(None, ge=-10, le=10, description="закрыть ШОРТ, когда в новом отчёте DS (Scalp) не ниже этого значения; пусто — не закрывать по DS. Не зависит от порога входа")
-    entry_mode: Optional[Literal["deep", "coin_index", "deep_coin", "dual_source", "tradfi"]] = Field(None, description="режим входа: deep — по порогам Deep Local/Scalp/Global (как обычно); coin_index — только ЛОНГ по выбранной монете в отчётах, где она есть в блоке Top Coin со значением Coin Index не ниже coin_index_min (пороги Deep не проверяются); deep_coin — обычные пороги Deep (обе стороны, как в режиме deep) И Coin Index выбранной монеты не ниже coin_index_min. dual_source — пороги Deep основного источника И пороги Deep второго источника (source2) одновременно. Только для бэктеста. tradfi — вход по перекосу стакана на инструментах TradFi (настройки в поле tradfi, символ — tradfi:<инструмент>); только для бэктеста")
+    entry_mode: Optional[Literal["deep", "coin_index", "deep_coin", "dual_source", "tradfi", "platform"]] = Field(None, description="режим входа: deep — по порогам Deep Local/Scalp/Global (как обычно); coin_index — только ЛОНГ по выбранной монете в отчётах, где она есть в блоке Top Coin со значением Coin Index не ниже coin_index_min (пороги Deep не проверяются); deep_coin — обычные пороги Deep (обе стороны, как в режиме deep) И Coin Index выбранной монеты не ниже coin_index_min. dual_source — пороги Deep основного источника И пороги Deep второго источника (source2) одновременно. Только для бэктеста. tradfi — вход по перекосу стакана на инструментах TradFi (настройки в поле tradfi, символ — tradfi:<инструмент>); только для бэктеста. platform — вход по загруженным индикаторам Deep Scalp и Delta Index (platform_exchange, platform_tf; пороги scalp_min / short_scalp_max и di_min / short_di_max; only: null — оба, scalp — только Deep Scalp, local — только Delta Index); только для бэктеста")
+    platform_exchange: Optional[str] = Field(None, max_length=30, description="режим platform: биржа загруженных индикаторов")
+    platform_tf: Optional[str] = Field(None, max_length=4, description="режим platform: таймфрейм загруженных индикаторов (5m, 15m, 30m …)")
+    di_min: Optional[float] = Field(None, ge=-1e7, le=1e7, description="режим platform, ЛОНГ: Delta Index не ниже")
+    short_di_max: Optional[float] = Field(None, ge=-1e7, le=1e7, description="режим platform, ШОРТ: Delta Index не выше")
     coin_index_min: Optional[float] = Field(None, ge=-1000, le=1000, description="режимы coin_index и deep_coin: вход, когда выбранная монета есть в блоке Top Coin отчёта и её Coin Index не ниже этого значения")
     source2: Optional[str] = Field(None, max_length=40, description="режим dual_source: второй источник отчётов (id), метрики которого проверяются одновременно с основным (source)")
     src2_local_min: Optional[float] = Field(None, ge=-10, le=10, description="dual_source, ЛОНГ: Deep Local второго источника не ниже (null — не проверять)")
@@ -192,11 +196,11 @@ class MonteCarloRequest(BacktestParams):
     seed: Optional[int] = Field(None, description="зерно генератора (для воспроизводимости)")
 
 
-WF_PARAMS = ("local_min", "scalp_min", "global_min", "short_local_max", "short_scalp_max", "short_global_max", "sl_pct", "confirm")
+WF_PARAMS = ("local_min", "scalp_min", "global_min", "short_local_max", "short_scalp_max", "short_global_max", "di_min", "short_di_max", "sl_pct", "confirm")
 
 
 class GridAxis(BaseModel):
-    param: Literal["local_min", "scalp_min", "global_min", "short_local_max", "short_scalp_max", "short_global_max", "sl_pct", "confirm"]
+    param: Literal["local_min", "scalp_min", "global_min", "short_local_max", "short_scalp_max", "short_global_max", "di_min", "short_di_max", "sl_pct", "confirm"]
     values: list[float] = Field(min_length=2, max_length=30)
 
 

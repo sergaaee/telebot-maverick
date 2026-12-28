@@ -28,6 +28,7 @@ SAMPLES = 64
 IGNORED = {"deposit", "compound", "funding_apr", "funding_period_h", "funding_mode"}
 # параметры, появившиеся позже: пока они не заданы (None), в ключ не входят — снимки конфигов, где их нет, остаются годными, а не считаются заново
 OFF_WHEN_NONE = {"long_scalp_max", "short_scalp_min", "exit_long_ds_max", "exit_short_ds_min", "be_after_move_pct"}
+PLATFORM_KEYS = ("platform_exchange", "platform_tf", "di_min", "short_di_max")      # режим PLATFORM
 DUAL_KEYS = ("source2", "src2_local_min", "src2_scalp_min", "src2_global_min", "src2_short_local_max", "src2_short_scalp_max", "src2_short_global_max", "src2_pair_min")      # режим «Два источника»
 
 
@@ -35,7 +36,8 @@ def enabled():
     return os.getenv("RESULT_CACHE", "").strip().lower() not in ("off", "0", "false", "no")
 
 
-def make_key(eff, source_id, liq_id, symbol):
+def make_key(eff, source_id, liq_id, symbol, data=None):
+    """data — отметка версии данных, которые могут меняться не только дописыванием (загруженные индикаторы PLATFORM): другая версия — другой ключ."""
     p = {k: v for k, v in eff.items() if k not in IGNORED and not k.startswith("top_") and not (k in OFF_WHEN_NONE and v is None)}
     if not p.get("be_after_move_pct"):
         p.pop("be_after_move_pct", None)                           # 0 — то же, что «выключено»: ключ не меняется
@@ -55,6 +57,11 @@ def make_key(eff, source_id, liq_id, symbol):
     if mode != "dual_source":
         for k in DUAL_KEYS:
             p.pop(k, None)
+    if mode != "platform":
+        for k in PLATFORM_KEYS:
+            p.pop(k, None)
+    if data is not None:
+        p["_data"] = data
     p.update(_src=source_id, _liq=liq_id, _sym=symbol)
     return hashlib.sha1(json.dumps(p, sort_keys=True, default=str).encode()).hexdigest()
 

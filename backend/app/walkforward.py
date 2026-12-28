@@ -54,6 +54,10 @@ def run_walkforward(store, defaults, req: WalkForwardRequest, available_fn=None)
         raise ParamError("Walk-forward подбирает пороги Deep (Local / Scalp / Global), а в режиме TradFi вход идёт по стакану — для него подбор пока не поддерживается")
     if (base_kw.get("entry_mode") or defaults.get("entry_mode")) == "coin_index":
         raise ParamError("Walk-forward подбирает пороги Deep (Local / Scalp / Global), а в режиме входа Coin Index они не используются — переключите режим на «Deep»")
+    platform = (base_kw.get("entry_mode") or defaults.get("entry_mode")) == "platform"
+    wrong = {"local_min", "short_local_max", "global_min", "short_global_max"} if platform else {"di_min", "short_di_max"}
+    if any(ax.param in wrong for ax in req.grid):
+        raise ParamError("В режиме PLATFORM подбираются пороги Delta Index и Scalp, а не Local / Global" if platform else "Пороги Delta Index есть только в режиме PLATFORM")
     probe = run_backtest(store, defaults, BacktestParams(**base_kw), available_fn=available_fn, use_cache=False)
     first, last = probe["range"]["first_ts"] // DAY, probe["range"]["last_ts"] // DAY
     train, test = req.train_days, req.test_days

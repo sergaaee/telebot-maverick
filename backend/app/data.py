@@ -55,6 +55,7 @@ class DataStore:
         self._stamp = None              # (когда, отметка данных) — см. stamp()
         self._extra = self._load_extra()  # активы, добавленные из интерфейса
         self._tradfi = None             # база режима TradFi (marketdata.db), создаётся при первом обращении
+        self._platform = None           # индикаторы режима PLATFORM (platform.db), так же
 
     @property
     def tradfi(self):
@@ -64,6 +65,15 @@ class DataStore:
             if self._tradfi is None:
                 self._tradfi = TradfiStore(self.s.tradfi_db)
             return self._tradfi
+
+    @property
+    def platform(self):
+        """Загруженные индикаторы режима PLATFORM (platform_store.py). Ничего не загружали — datasets() пуст."""
+        from .platform_store import PlatformStore
+        with self._lock:
+            if self._platform is None:
+                self._platform = PlatformStore(self.s.platform_db, self.s.platform_csv)
+            return self._platform
 
     # ---------- отчёты ----------
     def source(self, source_id):
@@ -176,8 +186,11 @@ class DataStore:
         return out
 
     def first_signal_ts(self):
-        """Самый ранний отчёт среди всех доступных источников — с него качаем свечи."""
+        """Самый ранний отчёт среди всех доступных источников и загруженных индикаторов PLATFORM — с него качаем свечи."""
         firsts = []
+        first = self.platform.first_ts()
+        if first is not None:
+            firsts.append(first)
         for sid in self.s.sources:
             try:
                 firsts.append(self._raw_signals(sid)[0][0])

@@ -12,7 +12,7 @@ from .core import backtest, montecarlo, topcoins, trend
 from .core import equity as equity_mod
 from .core import funding as funding_mod
 from .core import tradingweek
-from .core.entries import entries
+from .core.entries import attach_liq, entries
 from .core.signal_parser import should_long, should_short
 
 from . import runcache
@@ -182,6 +182,41 @@ def _src2_gates(eff, sec):
 _METRIC_NAMES = {"scalp": "Scalp", "local": "Local", "global": "Global"}
 
 
+def _platform_rows(store, eff, liq_id):
+    """Режим PLATFORM: отчёты — загруженные индикаторы выбранной биржи и таймфрейма (Delta Index на месте Local, Deep Scalp — Scalp); ликвидации — из «Ликвидации из», если выбраны.
+    -> (строки, сводка для интерфейса)."""
+    sets = store.platform.datasets()
+    if not sets:
+        why = store.platform.error
+        raise ParamError(f"Режим PLATFORM: файл не прочитан — {why}" if why else f"Режим PLATFORM: данных ещё нет — положите CSV с индикаторами на сервер: {store.platform.csv_path}")
+    exchange, tf = eff.get("platform_exchange"), eff.get("platform_tf")
+    if not any(d["exchange"] == exchange and d["tf"] == tf for d in sets):
+        raise ParamError(f"Режим PLATFORM: индикаторов {exchange} {tf} не загружено (есть: {', '.join(d['exchange'] + ' ' + d['tf'] for d in sets)})")
+    rows = store.platform.rows(exchange, tf)
+    if liq_id:
+        try:
+            rows, _hit = attach_liq(rows, store.signals(liq_id)[0], store.s.liq_max_age_h)
+        except FileNotFoundError as e:
+            raise ParamError(str(e))
+    return rows, {"exchange": exchange, "tf": tf, "points": len(rows)}
+
+
+def _platform_eff(eff):
+    """Пороги режима PLATFORM в полях движка: Delta Index — на месте Local; Global и топ-коинов в загруженных данных нет. Пороги участвующих метрик должны быть заданы."""
+    only, side = eff.get("only"), eff["side"]
+    if only == "global" or (eff.get("cool_metric") == "global" and (eff.get("cool_drop") or eff.get("cool_declines"))):
+        raise ParamError("Режим PLATFORM: метрики Global нет — выберите Delta Index или Deep Scalp")
+    need = []
+    if only != "scalp":
+        need += [("di_min", "Delta Index ≥", "long"), ("short_di_max", "Delta Index ≤", "short")]
+    if only != "local":
+        need += [("scalp_min", "Scalp ≥", "long"), ("short_scalp_max", "Scalp ≤", "short")]
+    for key, label, of in need:
+        if side in ("both", of) and eff.get(key) is None:
+            raise ParamError(f"Режим PLATFORM: задайте порог «{label}» для {'лонга' if of == 'long' else 'шорта'}")
+    return {**eff, "local_min": eff.get("di_min"), "short_local_max": eff.get("short_di_max"), "global_min": None, "short_global_max": None, "top_enabled": False}
+
+
 def _cross_of(eff, lm, sm, gm, sh, sgm, long_pred):
     """Момент входа по сторонам для генератора входов: {1: (метрика, 'up'|'down'), -1: (...)} или None, если везде «по уровню».
     У выбранной метрики должен быть порог входа (после режима «только …»): пересекать нечего — ParamError. Выключенная сторона игнорируется."""
@@ -195,7 +230,8 @@ def _cross_of(eff, lm, sm, gm, sh, sgm, long_pred):
             raise ParamError("Режим «Coin Index монеты»: вход по пересечению порога недоступен — вход идёт по монете, а не по порогам Deep")
         thr = ({"local": lm, "scalp": sm, "global": gm} if d == 1 else {"local": sh[0], "scalp": sh[1], "global": sgm})[metric]
         if thr is None or not math.isfinite(thr):
-            raise ParamError(f"Вход {label} по пересечению {_METRIC_NAMES[metric]}: у этой метрики нет порога входа" + (" (задайте порог Global)" if metric == "global" else " (она не участвует в условии входа выбранного режима)"))
+            shown = "Delta Index" if metric == "local" and eff.get("entry_mode") == "platform" else _METRIC_NAMES[metric]
+            raise ParamError(f"Вход {label} по пересечению {shown}: у этой метрики нет порога входа" + (" (задайте порог Global)" if metric == "global" else " (она не участвует в условии входа выбранного режима)"))
         out[d] = (metric, mode)
     return out or None
 
@@ -352,16 +388,17 @@ def _metrics_at(report_ts, reports, hold=None):
 
 
 METRIC_NAMES = {"scalp": "DS", "local": "DL", "global": "DG"}
+PLATFORM_NAMES = {**METRIC_NAMES, "local": "DI"}          # режим PLATFORM: на месте Local стоит Delta Index
 WAIT_ORDER = ("cool", "liq", "trend")
 
 
-def waiting_lines(d, w):
+def waiting_lines(d, w, names=METRIC_NAMES):
     """Что именно ждёт вход, человеческим языком (одни и те же строки идут в интерфейс и в бота): w = {"cool": …, "liq": …, "trend": …} с цифрами."""
     side = "лонга" if d == 1 else "шорта"
     out = []
     c = w.get("cool")
     if c:
-        name = METRIC_NAMES.get(c["metric"], c["metric"])
+        name = names.get(c["metric"], c["metric"])
         if c["kind"] == "drop":
             ref = "максимума" if d == 1 else "минимума"
             out.append(f"откат {name}: нужен ≥ {c['need']:g} от {ref} серии ({c['ext']:.2f}), сейчас {c['have']:.3f} (значение {c['now']:.2f})")
@@ -609,11 +646,15 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         return run_tradfi(store, eff, now_ms)
     source_id = eff.get("source") or store.s.default_source
     liq_id = eff.get("liq_source")
+    platform = None
     try:
-        store.source(source_id)
         if liq_id:
             store.source(liq_id)
-        sigs_all, _hit = store.signals(source_id, liq_id)
+        if eff.get("entry_mode") == "platform":                        # вместо отчётов Telegram-ботов — загруженные индикаторы; «источник метрик» здесь не участвует
+            sigs_all, platform = _platform_rows(store, eff, liq_id)
+        else:
+            store.source(source_id)
+            sigs_all, _hit = store.signals(source_id, liq_id)
     except KeyError as e:
         raise ParamError(str(e.args[0]))
     symbol = eff.get("symbol") or store.s.symbol
@@ -646,6 +687,8 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         raise ParamError("В выбранном диапазоне дат нет свечей")
 
     eff_in = eff                                                      # что прислал пользователь — в ответе параметры показываются как есть
+    if platform:
+        eff = _platform_eff(eff)
     long_pred, gate, coin_info = None, None, None
     if eff.get("entry_mode") in ("coin_index", "deep_coin"):
         coin_pred, coin_info = _coin_index_entry(store, eff, source_id, symbol, sigs, warnings)
@@ -687,7 +730,7 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
 
     # снимок прошлого расчёта этой стратегии: если данные только дописались, считаем только новые отчёты и свечи (см. runcache.py)
     rc = runcache.for_dir(store.s.cache_dir) if (use_cache and runcache.enabled()) else None
-    ckey = runcache.make_key(eff, source_id, liq_id, symbol) if rc else None
+    ckey = runcache.make_key(eff, source_id, liq_id, symbol, store.platform.version() if platform else None) if rc else None
     snap = rc.get(ckey) if rc else None
     if snap and not (snap["n_sigs"] <= len(sigs) and runcache.matches(snap["sig_probe"], sigs, snap["n_sigs"])
                      and snap["n_candles"] <= len(candles_all) and runcache.matches(snap["c_probe"], candles_all, snap["n_candles"])):
@@ -801,7 +844,7 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         if ts_ in blocked_ts:
             pend_items.setdefault((ts_, d_), {})["trend"] = trend_info
     prev_ts = {sigs[i][0]: sigs[i - 1][0] for i in range(1, len(sigs))}
-    pending_out = [{"ts": ts_, "side": "long" if d_ == 1 else "short", "waiting": [k for k in WAIT_ORDER if k in w_], "lines": waiting_lines(d_, w_),
+    pending_out = [{"ts": ts_, "side": "long" if d_ == 1 else "short", "waiting": [k for k in WAIT_ORDER if k in w_], "lines": waiting_lines(d_, w_, PLATFORM_NAMES if platform else METRIC_NAMES),
                     "run_start": (prev_ts.get(ts_), d_) not in pend_items}                       # первый отчёт непрерывного ожидания: на графике отмечается он, а не каждый
                    for (ts_, d_), w_ in sorted(pend_items.items())]
     last_report_ts = sigs[-1][0]
@@ -860,11 +903,15 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         d["wins"] += t["pnl_usd"] > 0
 
     top = _top_section(store, eff, confirmed, rep, available_fn, now_ms, warnings, at)
-    src = store.source(source_id)
+    if platform:
+        source_out = {"id": "platform", "label": f"PLATFORM {platform['exchange']} {platform['tf']}", "liq_source": liq_id}
+    else:
+        src = store.source(source_id)
+        source_out = {"id": src.id, "label": src.label, "liq_source": liq_id if liq_id and liq_id != source_id else None}
     return _clean({
         "params": eff_in,
         "symbol": symbol,
-        "source": {"id": src.id, "label": src.label, "liq_source": liq_id if liq_id and liq_id != source_id else None},
+        "source": source_out,
         "warnings": warnings,
         "range": {"first_ts": sigs[0][0], "last_ts": sigs[-1][0], "split_ts": split_ts, "candles_last_ts": candles[-1][0]},
         "stats": {
@@ -892,6 +939,7 @@ def run_backtest(store: DataStore, defaults: dict, params: BacktestParams, avail
         "trend": {"enabled": bool(allow), "blocked": trend_blocked, "confirmed": len(confirmed)},
         "coin_index": coin_info,
         "dual": dual_info,
+        "platform": platform,
     })
 
 
