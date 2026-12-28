@@ -22,6 +22,7 @@ import { HELP } from './helpTexts';
 import { askNotificationPermission, isActive, notifyBrowser, useJobs } from './jobs';
 import { visibleInterval } from './visibleInterval';
 import { BOOK_SOURCE_NAMES, TRADFI_PREFIX, defaultTradfi, isTradfiSymbol, normalizeTradfi } from './tradfi';
+import { toPlatform } from './platform';
 import type { AppConfig, BacktestResult, EntryMode, Job, LatestSource, Params, PendingSignal, SavedRun, Signal, SyncStatus, TfMode, Trade, TradfiStatus, UiState } from './types';
 
 const profileKey = (source: string, symbol: string) => `${source}|${symbol}`;
@@ -342,8 +343,13 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   const switchTo = (t: { source?: string; symbol?: string; mode?: EntryMode }) => {
     if (!params || !config) return;
     saveNow(params, tfMode); // текущие настройки остаются за прежней связкой
-    const { params: np, tf } = loadProfile(config, t.source ?? params.source, t.symbol ?? params.symbol, uiState.current);
+    const loaded = loadProfile(config, t.source ?? params.source, t.symbol ?? params.symbol, uiState.current);
+    const tf = loaded.tf;
+    let np = loaded.params;
     if (t.mode && np.entry_mode !== 'tradfi') np.entry_mode = t.mode;
+    // PLATFORM не привязан к активу: смена актива оставляет режим и выбранные индикаторы (пороги — из профиля нового актива)
+    const stay = params.entry_mode === 'platform' && !t.mode && np.entry_mode !== 'tradfi';
+    if (stay || np.entry_mode === 'platform') np = toPlatform(stay ? { ...np, platform_exchange: params.platform_exchange, platform_tf: params.platform_tf } : np, config.platform);
     tradfiVersion.current = null;
     setTradfiStatus(null);
     setTradfiStale(false);
@@ -372,6 +378,14 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
     const source = config.data.sources.some((x) => x.id === last?.source) ? last!.source : undefined;
     switchTo({ symbol, source, mode });
   };
+
+  // режим PLATFORM: файл могли положить на сервер, пока страница открыта — при входе в режим спрашиваем заново
+  const reloadPlatform = useCallback(() => {
+    getConfig().then(setConfig).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    if (params?.entry_mode === 'platform') reloadPlatform();
+  }, [params?.entry_mode, reloadPlatform]);
 
   configRef.current = config;
   autoRef.current = tradfiAuto;
@@ -619,6 +633,8 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
   const symbol = params?.symbol ?? config?.symbol ?? '';
   const asset = config?.data.assets.find((a) => a.symbol === symbol);
   const tradfiOn = params?.entry_mode === 'tradfi';
+  const platformOn = params?.entry_mode === 'platform';
+  const platformSet = platformOn ? config?.platform?.datasets.find((d) => d.exchange === params.platform_exchange && d.tf === params.platform_tf) : undefined;
   const tfInst = tradfiOn ? config?.tradfi?.instruments.find((i) => i.symbol === symbol) : undefined;
   const tfLast = tradfiStatus?.candles_until ?? tfInst?.last_ts ?? null;
   const dataRange = useMemo(
@@ -673,7 +689,8 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
         {config && !tradfiOn && (
           <div className="chips">
             <span className="chip">{config.exchange} · {symbol} · {config.tf}</span>
-            {curSrc && curSrc.count > 0 && <span className="chip">{curSrc.label} · отчётов {curSrc.count.toLocaleString('ru-RU')} · {fmtDate(curSrc.first_ts!)} … {fmtDate(curSrc.last_ts!)}</span>}
+            {!platformOn && curSrc && curSrc.count > 0 && <span className="chip">{curSrc.label} · отчётов {curSrc.count.toLocaleString('ru-RU')} · {fmtDate(curSrc.first_ts!)} … {fmtDate(curSrc.last_ts!)}</span>}
+            {platformSet && <span className="chip" data-testid="platform-chip">PLATFORM {platformSet.exchange} {platformSet.tf} · значений {platformSet.count.toLocaleString('ru-RU')} · {fmtDate(platformSet.first_ts)} … {fmtDate(platformSet.last_ts)}</span>}
             {asset && asset.count > 0 && <span className="chip">свечей {asset.count.toLocaleString('ru-RU')} · до {fmtDate(asset.last_ts!)}</span>}
             {activeJobs.map((j) => (
               <span className="chip chip-job" key={j.id} title="Фоновая загрузка свечей — по завершении придёт уведомление">
@@ -691,10 +708,10 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
       </header>
 
       {tradfiOn && result?.tradfi?.now && result.symbol === symbol && <TradfiNowBar now={result.tradfi.now} depths={result.tradfi.depths} stale={tradfiStale} />}
-      {params && latest.length > 0 && !tradfiOn && <MetricsBar latest={latest} sync={sync} params={params} onSync={() => void onSyncNow()} />}
+      {params && latest.length > 0 && !tradfiOn && !platformOn && <MetricsBar latest={latest} sync={sync} params={params} onSync={() => void onSyncNow()} />}
       {error && <div className="banner error">{error}</div>}
       {(result?.warnings ?? []).map((w) => <div className="banner warn" key={w}>{w}</div>)}
-      {config && !tradfiOn && !config.data.sources.some((s) => s.exists) && <div className="banner error">Нет ни одного файла истории — выгрузите историю (python cli.py export …) и проверьте SOURCE_*_FILE в backend/.env</div>}
+      {config && !tradfiOn && !platformOn && !config.data.sources.some((s) => s.exists) && <div className="banner error">Нет ни одного файла истории — выгрузите историю (python cli.py export …) и проверьте SOURCE_*_FILE в backend/.env</div>}
       {(chartError || asset?.error) && (
         <div className="banner warn">
           {downloadingSym(symbol)
@@ -731,6 +748,8 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
             tradfiStatus={tradfiStatus}
             result={result}
             onMode={switchMode}
+            platform={config.platform}
+            onPlatformReload={reloadPlatform}
           />
         ) : (
           <aside className="params"><div className="empty">{error ? '' : 'Загрузка…'}</div></aside>
@@ -802,9 +821,9 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
                 <span className="muted"> · <b>сигнал</b> {selTrade.tradfi.rules.join('; ') || '–'}{selTrade.tradfi.values.length ? ` (${selTrade.tradfi.values.map((v) => `${v.depth} % → ${v.value == null ? '–' : v.value.toFixed(2)}`).join(', ')})` : ''}{selTrade.tradfi.streak.length != null ? ` · серия ${selTrade.tradfi.streak.length} из ${selTrade.tradfi.streak.need ?? '–'}` : ''}</span>
               )}
               {selTrade.ambiguous && <span className="warn-text" title="В одной минуте были и стоп, и тейк (или безубыток): порядок цен неизвестен, засчитан худший исход"> · порядок цен в минуте неизвестен</span>}
-              {selTrade.local != null && <span className="muted"> · <b>вход</b> {metricsStr({ dg: selTrade.global ?? null, dl: selTrade.local, ds: selTrade.scalp ?? 0 })}</span>}
+              {selTrade.local != null && <span className="muted"> · <b>вход</b> {metricsStr({ dg: selTrade.global ?? null, dl: selTrade.local, ds: selTrade.scalp ?? 0 }, !!result?.platform)}</span>}
               {selTrade.fills.map((f, i) => (
-                <span className="fills" key={i}> · <b>{f.label}</b> {Math.round(f.share * 100)}% @ {fmtPrice(f.price)}{f.metrics ? ` — ${metricsStr(f.metrics)}` : ''}{f.label === 'SL' && f.metrics?.strong != null ? (f.metrics.strong ? ' (метрики в зоне входа — стоп должен быть снят)' : ' (метрики вне зоны входа — стоп действовал)') : ''}</span>
+                <span className="fills" key={i}> · <b>{f.label}</b> {Math.round(f.share * 100)}% @ {fmtPrice(f.price)}{f.metrics ? ` — ${metricsStr(f.metrics, !!result?.platform)}` : ''}{f.label === 'SL' && f.metrics?.strong != null ? (f.metrics.strong ? ' (метрики в зоне входа — стоп должен быть снят)' : ' (метрики вне зоны входа — стоп действовал)') : ''}</span>
               ))}
               {selTrade.notional != null && <span className="muted"> · объём {fmtUsd(selTrade.notional).replace(/^\+/, '')}</span>}
               {' · '}<b className={signClass(selTrade.pnl_usd)}>{fmtUsd(selTrade.pnl_usd)}</b>
@@ -843,8 +862,8 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
               <div className="empty">нет данных</div>
             )}
           </div>
-          <TradesTable trades={trades} selected={sel} onSelect={selectTrade} top={view === 'top'}
-            onExport={params && trades.length ? () => downloadText(tradesCsvName(params, view === 'top'), tradesCsv(trades, view === 'top')) : undefined} />
+          <TradesTable trades={trades} selected={sel} onSelect={selectTrade} top={view === 'top'} platform={!!result?.platform && view === 'main'}
+            onExport={params && trades.length ? () => downloadText(tradesCsvName(params, view === 'top'), tradesCsv(trades, view === 'top', !!result?.platform && view === 'main')) : undefined} />
         </section>
 
         <section className="right">
@@ -856,7 +875,7 @@ export default function App({ me, authEnabled, botUsername, onProfileChanged, on
               {params && (
                 <>
                   <MonteCarloPanel params={params} result={result} />
-                  {!tradfiOn && <WalkForwardPanel params={result.params ?? params} />}
+                  {!tradfiOn && <WalkForwardPanel key={(result.params ?? params).entry_mode === 'platform' ? 'platform' : 'deep'} params={result.params ?? params} />}
                   <RunsPanel params={params} tf={tfMode} result={result} onLoad={onLoadRun} />
                 </>
               )}

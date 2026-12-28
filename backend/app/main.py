@@ -194,7 +194,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
                 tfs[sym] = []
         return {"defaults": s.defaults, "timeframes": tfs, "exchange": s.exchange, "symbols": store.symbols(),
                 "user_symbols": store.user_symbols(), "symbol": s.symbol, "tf": s.candle_tf, "max_bars": s.max_bars,
-                "data": store.info(), "tradfi": tradfi_info()}
+                "data": store.info(), "tradfi": tradfi_info(), "platform": store.platform.info()}
 
     def tradfi_info():
         """Режим «TradFi»: включён, только если база marketdata.db (TRADFI_DB) открывается и в ней есть инструменты со свечами и стаканом; иначе — причина (reason)."""
@@ -579,7 +579,7 @@ def create_app(settings: "Settings | None" = None, markets: "MarketsCache | None
                     "ex": c["ex"], "pending_entries": {r["exchange"]: r for r in db.pending_of(c["id"])}} for c in db.list_configs(uid)]
         if body.get("runs"):                                      # сохранённые прогоны пользователя — тоже в мониторинг (без автомода)
             entries += [evaluate_entry(store, s.defaults, f"Прогон: {r['name']}", None, r["params"], None, False, available_fn) for r in db.list_runs(uid)
-                        if r["params"].get("entry_mode") != "tradfi" and not r["params"].get("be_after_move_pct") and not backtest_only_entry(r["params"])]       # режим TradFi, перенос стопа по движению цены и вход по пересечению — только в бэктесте
+                        if r["params"].get("entry_mode") not in ("tradfi", "platform") and not r["params"].get("be_after_move_pct") and not backtest_only_entry(r["params"])]       # режим TradFi, перенос стопа по движению цены и вход по пересечению — только в бэктесте
         ads = _adapters(request, db)
         subs = db.tradfi_subs(uid)                                    # конфиги TradFi (раздел «Сигналы в Telegram»): расчёт по их настройкам и статусы позиций на биржах
         with timings.measure("monitor.accounts"):                      # капитал на биржах: все биржи опрашиваются одновременно

@@ -6,8 +6,8 @@ export interface TpLevel {
   share: number;
 }
 export type Only = 'local' | 'scalp' | 'global' | null;
-/** режим входа: deep — по порогам Deep; coin_index — только лонг по монете из блока Top Coin отчёта; deep_coin — пороги Deep И монета из блока Top Coin; dual_source — пороги Deep двух источников отчётов одновременно; tradfi — перекос стакана на инструментах TradFi (четыре последних — только бэктест) */
-export type EntryMode = 'deep' | 'coin_index' | 'deep_coin' | 'dual_source' | 'tradfi';
+/** режим входа: deep — по порогам Deep; coin_index — только лонг по монете из блока Top Coin отчёта; deep_coin — пороги Deep И монета из блока Top Coin; dual_source — пороги Deep двух источников отчётов одновременно; tradfi — перекос стакана на инструментах TradFi; platform — загруженные индикаторы Deep Scalp и Delta Index (всё, кроме deep, — только бэктест) */
+export type EntryMode = 'deep' | 'coin_index' | 'deep_coin' | 'dual_source' | 'tradfi' | 'platform';
 
 // ---------- режим «TradFi»: настройки в виде наборов tradfi_smart (числа — строками, как в файлах наборов) ----------
 export type TradfiBookSource = 'snapshot' | 'average' | 'l4';
@@ -151,6 +151,11 @@ export interface Params {
   exit_short_ds: number | null;
   /** режим входа; в старых сохранённых настройках поля нет — считается «deep» */
   entry_mode: EntryMode;
+  /** режим platform: какие индикаторы из загруженного файла брать и пороги Delta Index (пороги Deep Scalp — scalp_min / short_scalp_max) */
+  platform_exchange: string;
+  platform_tf: string;
+  di_min: number | null;
+  short_di_max: number | null;
   /** режим coin_index: порог Coin Index (число справа от монеты в блоке Top Coin) */
   coin_index_min: number | null;
   /** режим dual_source: второй источник отчётов и его пороги (лонг — не ниже, шорт — не выше; null — не проверять); окно склейки отчётов двух источников, мин */
@@ -263,8 +268,19 @@ export interface TradfiStatus {
   sync?: { enabled: boolean; reason: string | null; running: boolean; last_tick: number | null; credits: string | null; last_error: string | null; catching_up?: boolean; repairing?: boolean; gaps_left?: number | null; l4: boolean } | null;
 }
 
+/** Индикаторы режима PLATFORM, прочитанные сервером из файла path; error — почему лежащий там файл не прочитан. */
+export interface PlatformInfo {
+  datasets: { exchange: string; tf: string; count: number; first_ts: number; last_ts: number }[];
+  loaded_at: number | null;
+  filename: string | null;
+  skipped: number;
+  path: string | null;
+  error: string | null;
+}
+
 export interface AppConfig {
   defaults: Params;
+  platform?: PlatformInfo;
   tradfi?: TradfiConfig;
   exchange: string;
   symbols: string[];
@@ -476,6 +492,8 @@ export interface BacktestResult {
   trend: { enabled: boolean; blocked: number; confirmed: number };
   /** сводка режима Coin Index (null в обычном режиме): монета, порог, сколько отчётов с монетой и сколько проходят порог */
   /** сводка режима «Два источника» (null в остальных): источники, сколько пар отчётов найдено и как фильтр второго источника режет входы основного */
+  /** режим platform: по каким индикаторам посчитано */
+  platform?: { exchange: string; tf: string; points: number } | null;
   dual: { source: string; source2: string; pair_min: number; primary_reports: number; second_reports: number; pairs: number; unmatched: number; primary_ok: number | null; both_ok: number | null } | null;
   /** режим TradFi: сводка расчёта (правила, стрелки, данные) и «Всего» в цифрах дашборда tradfi_smart */
   tradfi?: TradfiResult | null;

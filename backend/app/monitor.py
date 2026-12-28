@@ -117,6 +117,8 @@ def cached_result(store, defaults, params, available_fn=None):
     Одинаковый расчёт, запрошенный сразу двумя запросами, выполняется один раз: второй ждёт первого."""
     if params.get("entry_mode") == "tradfi":
         raise ParamError("Режим «TradFi» работает только в бэктесте и в собственных сигналах панели TradFi: в мониторинге его нет; сигналы в Telegram и автоторговля по нему — в разделе «Сигналы в Telegram»")
+    if params.get("entry_mode") == "platform":
+        raise ParamError("Режим «PLATFORM» пока работает только в бэктесте: в мониторинге, портфеле и у бота его нет")
     if backtest_only_entry(params):
         raise ParamError("«Вход при пересечении порога (вверх / вниз)» пока работает только в бэктесте: в мониторинге, портфеле и у бота его нет — поставьте «по уровню» для лонга и шорта")
     key = json.dumps(params, sort_keys=True, default=str)

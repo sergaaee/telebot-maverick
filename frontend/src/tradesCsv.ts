@@ -9,9 +9,10 @@ const esc = (v: unknown): string => {
 const round = (v: number | null | undefined, d: number): string => (v == null ? '' : String(Number(v.toFixed(d))));
 
 /** Сделки в CSV (запятая, точка в числах, время UTC, BOM для Excel). top — сделки по топ-коинам: добавляются монета и значение из отчёта. */
-export function tradesCsv(trades: Trade[], top: boolean): string {
+export function tradesCsv(trades: Trade[], top: boolean, platform = false): string {
   const head = ['n', 'side', 'leg', 'group', 'signal_utc', 'entry_utc', 'exit_utc', 'entry_price', 'exit_price', 'reason', 'tp_hits', 'pnl_pct', 'pnl_usd', 'funding_usd', 'margin_usd', 'notional_usd', 'hold_h', 'dg', 'dl', 'ds', 'fills'];
   if (top) head.push('symbol', 'coin', 'top_value');
+  if (platform) head[head.indexOf('dl')] = 'delta_index';          // режим PLATFORM: на месте Deep Local — Delta Index
   const tradfi = !top && trades.some((t) => t.tradfi);
   if (tradfi) head.push('rules', 'streak', 'streak_need', 'ambiguous');
   const rows = trades.map((t) => {

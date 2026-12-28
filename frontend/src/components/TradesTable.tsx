@@ -4,7 +4,7 @@ import { HELP } from '../helpTexts';
 import type { Trade } from '../types';
 import Help from './Help';
 
-export default function TradesTable({ trades, selected, onSelect, top = false, onExport }: { trades: Trade[]; selected: number | null; onSelect: (n: number) => void; top?: boolean; onExport?: () => void }) {
+export default function TradesTable({ trades, selected, onSelect, top = false, onExport, platform = false }: { trades: Trade[]; selected: number | null; onSelect: (n: number) => void; top?: boolean; onExport?: () => void; platform?: boolean }) {
   const row = useRef<HTMLTableRowElement>(null);
   useEffect(() => {
     row.current?.scrollIntoView({ block: 'nearest' });
@@ -26,7 +26,7 @@ export default function TradesTable({ trades, selected, onSelect, top = false, o
         <thead>
           <tr>
             <th>#</th><th>сторона</th><th>вход (UTC)</th><th>цена</th><th>выход</th><th>цена</th><th>причина</th>
-            <th>тейки</th><th>PnL</th><th>PnL $</th>{trades.some((t) => t.funding_usd != null) && <th title="Фандинг сделки в $: уплачено (−) / получено (+); уже учтён в PnL">фандинг $</th>}<th>держал</th>{top ? <><th>монета</th><th>в отчёте</th></> : tradfi ? <><th title="Сработавшие правила сигнала и значения отношения покупок к продажам на их глубинах">сигнал</th><th title="Сколько отчётов со стрелкой подряд было к входу / сколько нужно">серия</th></> : <><th>Local</th><th>Scalp</th><th>Global</th>{dual2 && <><th title="Метрики второго источника на момент сигнала">Local 2</th><th title="Метрики второго источника на момент сигнала">Scalp 2</th><th title="Метрики второго источника на момент сигнала">Global 2</th></>}</>}
+            <th>тейки</th><th>PnL</th><th>PnL $</th>{trades.some((t) => t.funding_usd != null) && <th title="Фандинг сделки в $: уплачено (−) / получено (+); уже учтён в PnL">фандинг $</th>}<th>держал</th>{top ? <><th>монета</th><th>в отчёте</th></> : tradfi ? <><th title="Сработавшие правила сигнала и значения отношения покупок к продажам на их глубинах">сигнал</th><th title="Сколько отчётов со стрелкой подряд было к входу / сколько нужно">серия</th></> : platform ? <><th>Delta Index</th><th>Scalp</th></> : <><th>Local</th><th>Scalp</th><th>Global</th>{dual2 && <><th title="Метрики второго источника на момент сигнала">Local 2</th><th title="Метрики второго источника на момент сигнала">Scalp 2</th><th title="Метрики второго источника на момент сигнала">Global 2</th></>}</>}
           </tr>
         </thead>
         <tbody>
@@ -62,7 +62,7 @@ export default function TradesTable({ trades, selected, onSelect, top = false, o
                 <>
                   <td>{t.local?.toFixed(2) ?? '–'}</td>
                   <td>{t.scalp?.toFixed(2) ?? '–'}</td>
-                  <td>{t.global?.toFixed(2) ?? '–'}</td>
+                  {!platform && <td>{t.global?.toFixed(2) ?? '–'}</td>}
                   {dual2 && <><td>{t.local2?.toFixed(2) ?? '–'}</td><td>{t.scalp2?.toFixed(2) ?? '–'}</td><td>{t.global2?.toFixed(2) ?? '–'}</td></>}
                 </>
               )}

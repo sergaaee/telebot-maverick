@@ -75,6 +75,8 @@ def validate(params, defaults):
     eff = effective_params(defaults, p)
     if eff.get("entry_mode") == "tradfi":
         raise ConfigError("Режим «TradFi» работает только в бэктесте и в собственных сигналах панели TradFi: в мониторинг и в общего бота его добавить нельзя; сигналы в Telegram и автоторговля по нему включаются в разделе «Сигналы в Telegram» (поставьте другой режим входа)")
+    if eff.get("entry_mode") == "platform":
+        raise ConfigError("Режим «PLATFORM» пока работает только в бэктесте: в мониторинг и автоторговлю такой конфиг добавить нельзя (поставьте режим «Deep»)")
     if eff.get("entry_mode") in ("coin_index", "deep_coin", "dual_source"):
         raise ConfigError("Режимы входа «Coin Index монеты», «Deep + Coin Index» и «Два источника» пока работают только в бэктесте: в мониторинг и автоторговлю такой конфиг добавить нельзя (поставьте режим «Deep»)")
     if eff.get("be_after_move_pct"):

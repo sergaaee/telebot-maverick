@@ -11,12 +11,18 @@ const PARAMS: [string, string][] = [
   ['short_local_max', 'DL для шорта (≤)'], ['short_scalp_max', 'DS для шорта (≤)'], ['short_global_max', 'DG для шорта (≤)'],
   ['sl_pct', 'Стоп-лосс (% или ATR)'], ['confirm', 'Подтверждение, отчётов'],
 ];
+const PLATFORM_PARAMS: [string, string][] = [
+  ['di_min', 'DI для лонга (≥)'], ['scalp_min', 'DS для лонга (≥)'], ['short_di_max', 'DI для шорта (≤)'], ['short_scalp_max', 'DS для шорта (≤)'],
+  ['sl_pct', 'Стоп-лосс (% или ATR)'], ['confirm', 'Подтверждение, отчётов'],
+];
 const usd = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(0)} $`;
 
 /** Walk-forward: подбор параметров на окне и проверка на следующем. */
 export default function WalkForwardPanel({ params }: { params: Params }) {
-  const [p1, setP1] = useState('local_min');
-  const [v1, setV1] = useState('1.6, 1.8, 2.0');
+  const platform = params.entry_mode === 'platform';
+  const list = platform ? PLATFORM_PARAMS : PARAMS;
+  const [p1, setP1] = useState(platform ? 'di_min' : 'local_min');
+  const [v1, setV1] = useState(platform ? '50, 100, 150' : '1.6, 1.8, 2.0');
   const [p2, setP2] = useState('');
   const [v2, setV2] = useState('');
   const [train, setTrain] = useState(90);
@@ -44,7 +50,7 @@ export default function WalkForwardPanel({ params }: { params: Params }) {
       setBusy(false);
     }
   };
-  const opts = (skip?: string) => PARAMS.filter(([k]) => k !== skip).map(([k, l]) => <option key={k} value={k}>{l}</option>);
+  const opts = (skip?: string) => list.filter(([k]) => k !== skip).map(([k, l]) => <option key={k} value={k}>{l}</option>);
   const s = res?.summary;
   return (
     <div className="side-block" data-testid="wf-panel">

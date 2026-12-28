@@ -73,6 +73,18 @@ docker compose exec -u root backend chown -R app:app /app/data
 deploy/cli.sh user import-legacy ЛОГИН                  # прежние настройки интерфейса и конфиги бота -> в аккаунт (только если пользователь был один)
 ```
 
+### Файл индикаторов режима PLATFORM в Docker
+
+Файл кладётся в том `data` один раз — сайт подхватит его сам, перезапуск не нужен:
+
+```bash
+docker compose cp btc_indicators.csv backend:/app/data/btc_indicators.csv
+docker compose exec -u root backend chown app:app /app/data/btc_indicators.csv
+```
+
+Проверка: в режиме «PLATFORM» в блоке «Данные» появятся биржа, таймфрейм и число значений; в `docker compose logs backend` — строка «PLATFORM: прочитан …» (или причина, по которой файл не прочитан).
+Прочитанное хранится в `/app/data/platform.db`, сам CSV после этого можно удалить. Новые данные — положите новый файл на то же место.
+
 ### База режима TradFi (`marketdata.db`) в Docker
 
 Контейнер видит только **том `data`** (внутри — `/app/data`). Папка `./data` рядом с `docker-compose.yml` на хосте — другое место: том именованный, поэтому файл, положенный туда, backend **не увидит**.
