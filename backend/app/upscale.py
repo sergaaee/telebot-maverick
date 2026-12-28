@@ -6,6 +6,7 @@
  * все числа — строки fp9 (значение × 10⁹); рынки адресуются по uuid, а в расчёте символ «BTC/USDT:USDT» превращается в базовый актив «BTC»;
  * позиции хранятся по направлениям (лонг и шорт одного рынка — две позиции); вход — ордер `market`/`limit`, где `amount` — КОТИРУЕМАЯ сумма (маржа с комиссией), плечо — `leverage`;
    закрытие — ордер `take` с `triggerPrice: 0` (по рынку) и `amount` в базовом активе; стоп — ордер `stop` с `positionId`;
+ * рыночный вход может исполниться не сразу (на RWA-рынках — через 2 с): позицию ждём до ~10 с, не дождались — ордер снимаем, чтобы он не открыл позицию без защиты;
  * лимиты ключа: 10 запросов в секунду и 60 в минуту отдельно на чтение и на запись; повтор записи с тем же `x-idempotency-key` безопасен.
 
 ВАЖНО: код проверен только на имитации API (тесты) и по документации — на живом Upscale он не запускался. Сначала прогоните его на ДЕМО-счёте. Платный счёт с правилами просадки бот может «провалить»
@@ -380,6 +381,52 @@ class UpscaleAdapter(ExchangeAdapter):
             self._log("order_status_unexpected", "warn", what=what, status=status)
         return order
 
+    # паузы (с) между проверками позиции после рыночного входа: он может исполниться не сразу (на RWA-рынках ордер доходит до движка через 2 с)
+    ENTRY_WAIT = (1.0, 1.0, 2.0, 2.0, 3.0)
+
+    def _wait_entry(self, symbol, side, order, size_before):
+        """Ждёт, пока рыночный вход появится в позиции. -> (позиция, на сколько вырос её размер).
+        Не дождались — ордер снимается, чтобы он не исполнился позже без стопа и тейков."""
+        read_error = None
+
+        def grown():
+            nonlocal read_error
+            try:
+                pos = self._find_position(symbol, side)
+            except ExchangeError as e:                      # чтение не прошло — это ещё не значит, что входа нет
+                read_error = e
+                return None
+            read_error = None
+            filled = from_fp9(pos.get("size")) - size_before if pos else 0.0
+            return (pos, filled) if filled > 0 else None
+
+        oid, waited = order.get("id"), sum(self.ENTRY_WAIT)
+        got = grown()
+        if not got:
+            self._log("entry_wait", "warn", symbol=symbol, order=oid, status=order.get("status"), error=str(read_error) if read_error else None)
+        for pause in self.ENTRY_WAIT:
+            if got:
+                break
+            time.sleep(pause)
+            got = grown()
+        if got:
+            return got
+        try:
+            self._call("DELETE", f"/orders/{oid}", what="снятие неисполненного входа")
+        except ExchangeError as e:
+            if getattr(e, "code", None) not in ("order_not_active", "order_not_found"):
+                raise ExchangeError(f"{self.label}: вход не исполнился за {waited:g} с, и снять ордер не удалось ({e}). "
+                                    "Он может исполниться позже БЕЗ стопа и тейков — проверьте счёт и снимите ордер.") from e
+        else:
+            raise ExchangeError(f"{self.label}: вход не исполнился за {waited:g} с — ордер снят, позиции нет.")
+        time.sleep(1.0)                                     # ордер уже не ждёт: либо только что исполнился, либо биржа его отклонила
+        got = grown()
+        if got:
+            return got
+        if read_error:
+            raise ExchangeError(f"{self.label}: вход отправлен, но позицию прочитать не удалось ({read_error}) — проверьте счёт: она могла открыться без стопа и тейков.")
+        raise ExchangeError("Ордер на вход принят, но позиция на Upscale не открылась и не выросла (ордер мог быть отклонён при исполнении) — проверьте счёт и журнал ордеров.")
+
     stackable = True
 
     def open_own(self, symbol, side, notional, leverage=1.0, stop=None, takes=None):
@@ -395,12 +442,7 @@ class UpscaleAdapter(ExchangeAdapter):
         self._log("order_request", kind="open", symbol=symbol, side=side, notional=notional, margin=notional / lev, price=price, leverage=lev, stop=stop, takes=takes)
         order, lev_used, margin = self._increase_order(m, side, "market", notional, lev, "вход")
         self._log("order_ok", kind="entry", symbol=symbol, order=order.get("id"), status=order.get("status"), leverage=lev_used)
-        pos = self._find_position(symbol, side)
-        if pos is None:
-            raise ExchangeError("Ордер на вход принят, но позиции на Upscale нет (ордер мог быть отклонён при исполнении) — проверьте счёт и журнал ордеров.")
-        filled = from_fp9(pos.get("size")) - size_before
-        if filled <= 0:
-            raise ExchangeError("Ордер на вход принят, но размер позиции не вырос — проверьте счёт.")
+        pos, filled = self._wait_entry(symbol, side, order, size_before)
         res = {"status": "sent", "entry_order": order.get("id"), "symbol": symbol, "side": side, "amount": filled, "price": price, "notional": filled * price, "leverage": lev_used, "margin": margin,
                "position": pos.get("idx"), "orders": []}
         if abs(lev_used - lev) > 1e-9:

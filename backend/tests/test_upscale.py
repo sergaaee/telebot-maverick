@@ -246,6 +246,88 @@ def test_open_market_errors_are_clear_and_nothing_stays_unprotected():
     assert a.fake.positions[0]["status"] == "closed"
 
 
+class LateUpscale(FakeUpscale):
+    """Рыночный вход принят, но ещё не исполнен (status=active) и исполняется после fill_after чтений позиций (None — сам не исполнится).
+    on_cancel: что отвечает биржа на снятие такого ордера — "ok" (снят), "raced" (успел исполниться), "rejected" (отклонён движком), "refused" (снять нельзя)."""
+    def __init__(self, fill_after=None, on_cancel="ok", broken_reads=0):
+        super().__init__()
+        self.fill_after, self.on_cancel, self.broken_reads = fill_after, on_cancel, broken_reads
+        self.late, self.sent, self.reads = None, False, 0
+
+    def fill_late(self):
+        body, order = self.late
+        self.late = None
+        super().create(body, None)
+        self.orders.remove(order)
+
+    def __call__(self, method, url, headers, params, body, timeout):
+        if method == "POST" and url.endswith("/orders") and body["type"] == "market":
+            self.calls.append({"method": method, "path": "/orders", "headers": headers, "params": params, "body": body})
+            order = self.order(body, "active")
+            self.orders.append(order)
+            self.late, self.sent = (body, order), True
+            return 200, order, {}
+        if self.sent and method == "GET" and url.endswith("/active") and "/positions/" in url:
+            self.reads += 1
+            if self.broken_reads:
+                self.broken_reads -= 1
+                return 403, {"statusCode": 403, "message": "x", "error": "account_access_denied"}, {}
+            if self.late and self.fill_after is not None and self.reads >= self.fill_after:
+                self.fill_late()
+        if self.late and method == "DELETE" and self.on_cancel != "ok":
+            self.calls.append({"method": method, "path": url.split("api.upscale.trade", 1)[1], "headers": headers, "params": params, "body": body})
+            if self.on_cancel == "refused":
+                return 403, {"statusCode": 403, "message": "x", "error": "market_paused"}, {}
+            if self.on_cancel == "raced":
+                self.fill_late()
+            else:
+                self.late[1]["status"] = "canceled_by_error"
+            return 403, {"statusCode": 403, "message": "x", "error": "order_not_active"}, {}
+        return super().__call__(method, url, headers, params, body, timeout)
+
+
+def late_entry(monkeypatch, **kw):
+    pauses = []
+    monkeypatch.setattr("app.upscale.time.sleep", pauses.append)
+    a = adapter(LateUpscale(**kw))
+    return a, pauses, lambda: a.open_market("BTC/USDT:USDT", "long", 1000.0, 5.0, stop=95000.0, takes=[(103000.0, 100)])
+
+
+@pytest.mark.parametrize("kw", [{"fill_after": 3}, {"fill_after": 4, "broken_reads": 2}, {"on_cancel": "raced"}])
+def test_market_entry_that_executes_later_is_waited_for_and_then_protected(monkeypatch, kw):
+    a, pauses, enter = late_entry(monkeypatch, **kw)
+    r = enter()
+    pos = a.fake.positions[0]
+    assert r["status"] == "sent" and r["position"] == pos["idx"] and r["amount"] == pytest.approx(from_fp9(pos["size"])) and [o["kind"] for o in r["orders"]] == ["stop", "take"]
+    assert pauses and {o["type"] for o in a.fake.orders if o["status"] == "active"} == {"stop", "take"}
+    assert [w["method"] for w in writes(a.fake)].count("DELETE") == (1 if kw.get("on_cancel") == "raced" else 0)          # дождались — ордер входа не снимаем
+
+
+@pytest.mark.parametrize("kw, message", [
+    ({}, "не исполнился за 9 с — ордер снят, позиции нет"),
+    ({"on_cancel": "rejected"}, "не открылась и не выросла"),
+    ({"on_cancel": "refused"}, "снять ордер не удалось.*БЕЗ стопа и тейков"),
+    ({"on_cancel": "raced", "broken_reads": 100}, "позицию прочитать не удалось.*без стопа"),
+])
+def test_market_entry_that_never_shows_up_is_cancelled_or_reported(monkeypatch, kw, message):
+    a, pauses, enter = late_entry(monkeypatch, **kw)
+    with pytest.raises(ExchangeError, match=message):
+        enter()
+    cancels = [w for w in writes(a.fake) if w["method"] == "DELETE"]
+    assert len(cancels) == 1 and sum(pauses[:len(a.ENTRY_WAIT)]) == sum(a.ENTRY_WAIT)
+    assert not [w for w in writes(a.fake) if w["method"] == "POST" and w["body"]["type"] in ("stop", "take")]
+    if not kw:
+        assert not a.fake.positions and not [o for o in a.fake.orders if o["status"] == "active"]                        # снятый ордер позже не откроет позицию
+
+
+def test_quick_market_entry_does_not_wait(monkeypatch):
+    pauses = []
+    monkeypatch.setattr("app.upscale.time.sleep", pauses.append)
+    a = adapter()
+    a.open_market("BTC/USDT:USDT", "long", 1000.0, 5.0, stop=95000.0)
+    assert not pauses and not [w for w in writes(a.fake) if w["method"] == "DELETE"]
+
+
 def test_stop_prices_set_stop_clear_stops_and_protect():
     a = adapter()
     a.open_market("BTC/USDT:USDT", "long", 1000.0, 5.0, stop=95000.0, takes=[(103000.0, 100)])
