@@ -89,6 +89,12 @@ class SignalService:
     def handle_update(self, upd):
         cb = upd.get("callback_query")
         if cb:
+            if not self._private((cb.get("message") or {}).get("chat")):             # кнопка под старым сообщением в группе: не выполняем
+                try:
+                    self.tg.answer_callback(cb["id"], "Только в личном чате с ботом", alert=True)
+                except TelegramError as e:
+                    log.warning("не удалось ответить на кнопку: %s", e)
+                return
             try:
                 self.ui.handle_callback(cb)
             except Exception:
@@ -98,12 +104,32 @@ class SignalService:
         if not msg:
             return
         chat = msg["chat"]["id"]
+        if not self._private(msg["chat"]):
+            self._refuse_group(chat, (msg.get("text") or msg.get("caption") or "").split())
+            return
         from_id = (msg.get("from") or {}).get("id", chat)
         try:
             self._handle_message(chat, from_id, (msg.get("from") or {}).get("username"), msg)
         except Exception as e:                               # одна плохая команда не должна ронять бота
             log.exception("ошибка обработки сообщения")
             self.send(chat, f"⚠️ Ошибка: {esc(str(e) or type(e).__name__)}")
+
+    @staticmethod
+    def _private(chat):
+        """Личный ли это чат. Бот работает только в личных: в группе его ответы (позиции, отчёты, настройки) увидели бы все участники."""
+        return not chat or chat.get("type", "private") == "private"
+
+    def _refuse_group(self, chat, words):
+        """Группа или канал: команды не выполняются. На команду — короткий отказ, обычные сообщения и файлы молча пропускаются.
+        Код привязки, отправленный в общий чат, гасим — иначе им мог бы воспользоваться любой участник."""
+        if not words or not words[0].startswith("/"):
+            return
+        if words[0].split("@")[0].lower() == "/link" and len(words) > 1:
+            for code in words[1:6]:
+                self.db.revoke_link_code(code)
+            self.send(chat, fm.GROUP_LINK_REVOKED)
+            return
+        self.send(chat, fm.GROUP_ONLY_PRIVATE)
 
     def _handle_message(self, chat, from_id, username, msg):
         text = (msg.get("text") or msg.get("caption") or "").strip()
