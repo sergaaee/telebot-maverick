@@ -666,6 +666,11 @@ class Database:
             c.execute("INSERT INTO link_codes(code, user_id, expires) VALUES (?,?,?)", (code, user_id, now + ttl))
         return code
 
+    def revoke_link_code(self, code):
+        """Гасит одноразовый код привязки: его увидели посторонние (отправили в групповой чат)."""
+        with self.conn() as c:
+            c.execute("DELETE FROM link_codes WHERE code=?", ((code or "").strip().upper(),))
+
     def consume_link_code(self, code, telegram_id, telegram_name=None):
         """Привязывает Telegram-аккаунт к пользователю по одноразовому коду. -> пользователь. Бросает DbError."""
         code = (code or "").strip().upper()

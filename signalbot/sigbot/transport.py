@@ -44,7 +44,7 @@ def split_text(text, limit=MAX_LEN):
 
 def to_incoming(m: Message) -> dict:
     """Сообщение aiogram -> простой словарь (формат Bot API), с которым работает ядро."""
-    d = {"message_id": m.message_id, "chat": {"id": m.chat.id}, "from": {"id": m.from_user.id if m.from_user else m.chat.id, "username": m.from_user.username if m.from_user else None}}
+    d = {"message_id": m.message_id, "chat": {"id": m.chat.id, "type": m.chat.type}, "from": {"id": m.from_user.id if m.from_user else m.chat.id, "username": m.from_user.username if m.from_user else None}}
     if m.text:
         d["text"] = m.text
     if m.caption:
@@ -58,7 +58,7 @@ def to_incoming_callback(c: CallbackQuery) -> dict:
     """Нажатие инлайн-кнопки -> словарь (формат Bot API) для ядра."""
     m = c.message
     return {"id": c.id, "from": {"id": c.from_user.id, "username": c.from_user.username}, "data": c.data or "",
-            "message": {"chat": {"id": m.chat.id}, "message_id": m.message_id} if m else None}
+            "message": {"chat": {"id": m.chat.id, "type": m.chat.type}, "message_id": m.message_id} if m else None}
 
 
 def markup(keyboard):
