@@ -15,6 +15,7 @@ from app.db import EXCHANGES, HL_SLOTS, DbError, hl_slot, is_hl
 
 from . import formatting as fm
 from .configs import ConfigError, import_configs
+from . import legs
 from app.core import backtest
 from app import digest as digest_mod, exporter, manage, report as report_mod
 from app.monitor import cached_result
@@ -1064,6 +1065,10 @@ class SignalService:
         with self._cycle_lock:
             self._beat("bot_cycle_start")
             try:
+                self._tick_legs()
+            except Exception:
+                log.exception("ордера ног пирамидинга")
+            try:
                 self._tick_pending()
             except Exception:
                 log.exception("ожидающие входы")
@@ -1158,6 +1163,10 @@ class SignalService:
                 sent += 1
             if sent:
                 upd["alerts"] = cfg["alerts"] + sent
+            try:
+                self._adopt_legs(cfg, res)                           # позиция с доборами, открытая до учёта по ногам
+            except Exception:
+                log.exception("восстановление ног %s", cfg["name"])
             self._send_fills(cfg, res, chat, label, upd)             # исполнения в счётчик «сигналов» (alerts) не входят
             self._retry_stopped(cfg, chat)                           # закрытие по стопу из расчёта, которое не удалось, — повторить
             self._sync_stops(cfg, res, chat)                         # «не ставить SL, пока метрики сильны»: стоп на бирже — как в расчёте сейчас
@@ -1259,6 +1268,222 @@ class SignalService:
             log.warning("не удалось пересчитать %s для проверки стопа", cfg["name"])
             return None
 
+    # ---------------- пирамидинг: у каждого входа («ноги») свои стоп и тейки на свой объём ----------------
+    def _by_leg(self, cfg, ex, ad, p, side, add):
+        """Записывать ли этот вход отдельной ногой. Добор — только если так ведётся уже открытая позиция: открытую раньше (или не ботом) на ходу не перестраиваем.
+        Свои стоп и тейки на объём входа (а не «на всю позицию») ставятся при пирамидинге в любом случае — см. legs.enabled."""
+        if not legs.enabled(p, ad):
+            return False
+        if not add:
+            return True
+        book = legs.load(self.db, cfg["id"], ex, p["symbol"])
+        return bool(book and any(x["side"] == side for x in book["legs"]))
+
+    def _record_leg(self, cfg, ex, ad, symbol, side, n, amount, orders, entry_order=None, signal_ts=0):
+        amount, n = float(amount or 0), int(n or 1)
+        chat = self.db.get_user(cfg["user_id"])["telegram_id"]
+        if amount <= 0:
+            self.send(chat, f"🚨 {self._name(cfg, ex)}: биржа не сообщила объём {legs.title(n)} — вести его стоп отдельно не получится. Проверьте стоп и тейки на бирже!")
+            return
+        book = legs.load(self.db, cfg["id"], ex, symbol) or {"user": cfg["user_id"], "symbol": symbol, "legs": [], "size": {}}
+        leg = legs.new_leg(n, side, self.clock(), amount, orders or [], entry_order)
+        book["symbol"] = symbol
+        if not any(x["side"] == side for x in book["legs"]):
+            book.setdefault("since", {})[side] = signal_ts          # исполнения расчёта раньше этого сигнала — от прошлой позиции
+        book["legs"].append(leg)
+        prev = book.setdefault("size", {}).get(side)
+        try:
+            size = self._position_size(ad, symbol, side)
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("позиция после входа %s (%s): %s", cfg["name"], ex, e)
+            size = 0.0
+        book["size"][side] = max(size, (prev or 0.0) + amount)      # биржа может показать новый объём позже
+        try:
+            legs.mark_seen(ad, leg, legs.live_ids(ad, symbol))
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("ордера после входа %s (%s): %s", cfg["name"], ex, e)
+        legs.save(self.db, cfg["id"], ex, symbol, book)
+
+    @staticmethod
+    def _position_size(ad, symbol, side):
+        base = symbol.split("/")[0]
+        return sum(float(x.get("size") or 0) for x in ad.positions() if (x.get("symbol") or "").split("/")[0] == base and x.get("side") == side)
+
+    def _journal_entries(self, cfg, ex, side):
+        """Входы открытой позиции по журналу бота: от последнего первого входа и его доборы (по порядку)."""
+        out = []
+        for row in self.db.list_auto_log(cfg["user_id"], 500, config_id=cfg["id"]):                # сначала новые
+            d = row["details"]
+            if row["kind"] not in ("open", "add", "protect") or row["status"] != "sent" or row["side"] != side or d.get("target") != ex \
+                    or str(row["symbol"]).split("/")[0] != cfg["params"]["symbol"].split("/")[0]:
+                continue
+            out.append(row)
+            if not (row["kind"] == "add" or d.get("add")):
+                return out[::-1]
+        return []
+
+    def _adopt_legs(self, cfg, res):
+        """Стоп ведёт сам бот («не ставить SL, пока метрики сильны», «стоп-лосс по маркету»), а позиция с доборами открыта до учёта по ногам: восстанавливаем её входы
+        по журналу — иначе стоп одной ноги закрыл бы всю позицию."""
+        p = res["params"]
+        calc = [t for t in res["trades"] if t["reason"] == "OPEN"]
+        if not calc or not (p.get("sl_hold_strong") or p.get("sl_market")):
+            return
+        side, sym = calc[0]["side"], p["symbol"]
+        numbers = {t["signal_ts"]: t.get("leg", 1) for t in res["trades"] if t.get("group") == calc[0].get("group")}
+        for ex in EXCHANGES:
+            if not cfg["ex"][ex]["manage"] or legs.load(self.db, cfg["id"], ex, sym):
+                continue
+            ad = self.adapter_for(cfg["user_id"], ex)
+            entries = self._journal_entries(cfg, ex, side) if legs.enabled(p, ad) else []
+            if not any(e["details"].get("signal_ts") in numbers for e in entries):            # журнал не о той позиции, что открыта по расчёту
+                continue
+            book = {"user": cfg["user_id"], "symbol": sym, "legs": [], "size": {}, "since": {side: entries[0]["details"].get("signal_ts") or 0}}
+            for e in entries:
+                d = e["details"]
+                amount = float(d.get("amount") or d.get("size") or 0)
+                if amount <= 0:
+                    continue
+                n = numbers.get(d.get("signal_ts")) or d.get("leg") or (2 if d.get("add") else 1)
+                takes = [o for o in d.get("orders") or [] if o.get("kind") == "take"]
+                book["legs"].append(legs.new_leg(int(n), side, 0.0, amount, takes, d.get("entry_order")))
+            try:
+                if not book["legs"] or not self._position_size(ad, sym, side):
+                    continue
+                ad.clear_stops(sym, side)                        # стоп «на всю позицию» (безубыток) закрыл бы все ноги; свои стопы ног поставит _sync_stops
+            except Exception as e:
+                log.warning("восстановление ног %s (%s): %s", cfg["name"], ex, e)
+                continue
+            legs.save(self.db, cfg["id"], ex, sym, book)
+            self.send(self.db.get_user(cfg["user_id"])["telegram_id"], f"🧩 {self._name(cfg, ex)}: восстановил по журналу входы открытой позиции — "
+                      + ", ".join(f"{legs.name(x['leg'])}: {x['amount']:g}" for x in book["legs"])
+                      + ". Теперь стоп каждого касается только его объёма. Проверьте позицию на бирже.")
+
+    def _forget_legs(self, cfg, ex, ad, symbol, side):
+        book = legs.load(self.db, cfg["id"], ex, symbol)
+        if book and any(x["side"] == side for x in book["legs"]):
+            legs.forget(ad, book, side)
+            legs.save(self.db, cfg["id"], ex, symbol, book)
+
+    def _tick_legs(self):
+        """Раз в цикл: что исполнилось на бирже у ног — сработавший стоп снимает тейки своей ноги, исполнившийся тейк уменьшает её стоп."""
+        for k, _ in self.db.meta_items(legs.PREFIX):
+            try:
+                _, cid, ex, coin = k.split(":", 3)
+                self._sync_legs(int(cid), ex, coin)
+            except Exception as e:
+                log.warning("сверка ордеров ног %s: %s", k, e)
+
+    def _sync_legs(self, cfg_id, ex, symbol):
+        """Сверка ног конфига на бирже и отложенные закрытия ног по расчёту. -> учёт после сверки (None — нечего вести)."""
+        book = legs.load(self.db, cfg_id, ex, symbol)
+        if not book:
+            return None
+        user = self.db.get_user(book["user"])
+        if not user:
+            legs.save(self.db, cfg_id, ex, symbol, None)
+            return None
+        ad = self.adapter_for(book["user"], ex)
+        if not ad.real:
+            return None
+        events = legs.sync(ad, book, self.clock())
+        legs.save(self.db, cfg_id, ex, symbol, book)
+        cfg = self.db.get_config(cfg_id)
+        chat = user["telegram_id"]
+        name = self._name(cfg, ex) if cfg else f"<b>#{cfg_id}</b> <i>[{EXCHANGE_LABELS.get(ex, ex)}]</i> (конфиг удалён)"
+        for kind, leg, info in events:
+            what = legs.title(leg["leg"])
+            if kind == "stopped":
+                self.db.add_auto_log(book["user"], cfg_id, "leg_stop", book["symbol"], leg["side"], "info", {"leg": leg["leg"], "stop": info, "exchange": ad.name, "target": ex})
+                self.send(chat, f"🛑 {name}: сработал стоп {what} ({fm.price(info)}) — закрылась только эта часть, её тейки снимаю. Остальные входы остаются со своими стопами.")
+            elif kind == "stop_lost":
+                self.send(chat, f"⚠️ {name}: стоп {what} ({fm.price(info)}) пропал с биржи, а позиция не уменьшилась — эта часть сейчас без стопа. Проверьте на бирже!")
+            elif kind == "restop_failed":
+                self._leg_alert((cfg_id, ex, kind, leg["leg"]), chat, f"⚠️ {name}: не удалось уменьшить стоп {what} после тейка: {esc(str(info)[:200])}. Повторю при следующей проверке.")
+            else:
+                self._leg_alert((cfg_id, ex, kind, leg["leg"]), chat, f"🚨 {name}: не удалось снять ордера закрытой части ({what}): {esc(str(info)[:200])}. Повторю; проверьте ордера на бирже — "
+                                                  "оставшись, они закрыли бы часть других входов!")
+        if cfg and cfg["ex"][ex]["manage"]:
+            self._run_leg_closes(cfg, ex, ad, book, chat)
+        return book
+
+    def _leg_alert(self, key, chat, text):
+        """Сбой по ногам — не чаще раза в час на одну причину (проверка идёт каждый цикл)."""
+        prev = self._sl_err.get(key)
+        if not prev or self.clock() - prev[1] > self.SL_SYNC_MSG_SEC:
+            self._sl_err[key] = (text, self.clock())
+            self.send(chat, text)
+
+    def _run_leg_closes(self, cfg, ex, ad, book, chat):
+        """Закрытия ног по расчёту (leg['close']): только остаток этой ноги. Стоп ноги пропал, а исполнение ещё не подтверждено, — ждём, иначе закрыли бы чужую часть."""
+        for leg in book["legs"]:
+            c = leg.get("close")
+            if not c or leg["done"] or (leg["stop"] or {}).get("miss"):
+                continue
+            amount = leg["left"]
+            st, r = self._do(cfg, c["kind"], book["symbol"], leg["side"], lambda: legs.close(ad, book["symbol"], leg),
+                             {"ts": c["ts"], "leg": leg["leg"], "amount": amount, "reason": c["why"]}, ad=ad, ex=ex)
+            if st == "error":
+                self._leg_alert((cfg["id"], ex, "close", leg["leg"]), chat, f"🚨 {self._name(cfg, ex)}: не удалось закрыть {legs.name(leg['leg'])} ({c['why']}): {esc(str(r.get('error'))[:250])}. "
+                                                     "Повторю при следующей проверке — проверьте позицию на бирже!")
+                continue
+            leg.pop("close", None)
+            if st == "sent":
+                self.send(chat, f"✂️ {self._name(cfg, ex)}: {c['why']} — закрыл по рынку только объём {legs.title(leg['leg'])} ({amount:g}).")
+        legs.save(self.db, cfg["id"], ex, book["symbol"], book)
+
+    def _close_leg(self, cfg, ex, symbol, side, n, kind, why, ts):
+        """Помечает ногу к закрытию и сразу сверяет и закрывает. -> False — нога не ведётся."""
+        book = legs.load(self.db, cfg["id"], ex, symbol)
+        leg = legs.find(book, side, n)
+        if not leg:
+            return False
+        if not leg["done"]:
+            leg["close"] = {"kind": kind, "why": why, "ts": ts}
+            legs.save(self.db, cfg["id"], ex, symbol, book)
+            try:
+                self._sync_legs(cfg["id"], ex, symbol)
+            except Exception as e:
+                log.warning("закрытие ноги %s (%s): %s", cfg["name"], ex, e)
+                self._leg_alert((cfg["id"], ex, "close", n), self.db.get_user(cfg["user_id"])["telegram_id"],
+                                f"⚠️ {self._name(cfg, ex)}: биржа не ответила — {why}; закрытие повторю при следующей проверке: {esc(str(e)[:200])}")
+        return True
+
+    def _leg_fill(self, cfg, res, ev, ex, ad):
+        """Исполнение из расчёта для позиции, которую ведём по ногам: действие касается только ноги события. -> False — позиция по ногам не ведётся (обычное управление)."""
+        side, n = ev["side"], ev.get("leg", 1)
+        book = legs.load(self.db, cfg["id"], ex, res["params"]["symbol"])
+        if not ad.real or not book or not any(x["side"] == side for x in book["legs"]):
+            return False
+        if ev["ts"] < (book.get("since") or {}).get(side, 0):        # случилось до сигнала этой позиции — это прошлая, её ног здесь нет
+            return True
+        p, sym = res["params"], res["params"]["symbol"]
+        closing = ev["label"] in ("WKND", "REV", "DS") or (ev["label"] == "SL" and bool(p.get("sl_hold_strong") or p.get("sl_market")))
+        if not (closing or ev.get("tp1_be")):
+            return True                                              # TP и SL исполняет сама биржа своими ордерами ноги
+        if legs.find(book, side, n) is None:                         # ногу этого события бот не открывал (добор не прошёл)
+            if closing and not self._other_legs(res, ev):           # по расчёту не остаётся ничего — закрываем всё
+                self._do(cfg, "close_reverse" if ev["label"] == "REV" else "close_all_legs", sym, side, lambda: ad.close_market(sym, side, 1.0), {"ts": ev["ts"], "share": 1.0}, ad=ad, ex=ex)
+                self._forget_legs(cfg, ex, ad, sym, side)
+            return True
+        if ev.get("tp1_be"):
+            try:
+                self._sync_legs(cfg["id"], ex, sym)                  # сколько от ноги осталось после тейка 1
+            except Exception as e:
+                log.warning("сверка перед безубытком %s (%s): %s", cfg["name"], ex, e)
+            book = legs.load(self.db, cfg["id"], ex, sym)
+            leg = legs.find(book, side, n)
+            if leg and not leg["done"]:
+                st, r = self._do(cfg, "move_stop", sym, side, lambda: legs.move_stop(ad, sym, leg, ev["entry"]), {"to": "безубыток", "price": ev["entry"], "ts": ev["ts"], "leg": n}, ad=ad, ex=ex)
+                legs.save(self.db, cfg["id"], ex, sym, book)
+                if st == "error":
+                    self.send(self.db.get_user(cfg["user_id"])["telegram_id"], f"⚠️ {self._name(cfg, ex)}: стоп {legs.title(n)} в безубыток не переставлен: {esc(str(r.get('error'))[:250])}. Прежний стоп остаётся.")
+        if closing:
+            kind = {"WKND": "close_weekend", "REV": "close_reverse", "DS": "close_ds", "SL": "close_sl"}[ev["label"]]
+            why = {"WKND": "закрытие к концу недели", "REV": "разворот", "DS": "выход по deep scalp", "SL": "по расчёту сработал стоп"}[ev["label"]]
+            self._close_leg(cfg, ex, sym, side, n, kind, why, ev["ts"])
+        return True
+
     SL_SYNC_MSG_SEC = 3600
 
     def _sync_stops(self, cfg, res, chat):
@@ -1270,13 +1495,13 @@ class SignalService:
         market = bool(p.get("sl_market"))
         if not (p.get("sl_hold_strong") or market) or not res.get("hold_now"):
             return
-        legs = [t for t in res["trades"] if t["reason"] == "OPEN"]
-        if not legs:
+        legs_open = [t for t in res["trades"] if t["reason"] == "OPEN"]
+        if not legs_open:
             return
-        side = legs[0]["side"]
+        side = legs_open[0]["side"]
         d = 1 if side == "long" else -1
         hold = True if market else bool(res["hold_now"]["long" if side == "long" else "short"])          # по маркету SL-ордера нет никогда: остаётся только стоп в безубытке
-        prices = [t["entry"] if (t["be"] and t["tp_hits"] >= 1) else t["sl"] for t in legs if (t["be"] and t["tp_hits"] >= 1) or not hold]        # действующие стопы: безубыток всегда, SL — когда метрики остыли
+        prices = [t["entry"] if (t["be"] and t["tp_hits"] >= 1) else t["sl"] for t in legs_open if (t["be"] and t["tp_hits"] >= 1) or not hold]        # действующие стопы: безубыток всегда, SL — когда метрики остыли
         want = None if not prices else (max(prices) if d == 1 else min(prices))          # одна позиция на бирже -> один стоп: самый близкий из действующих
         sym, base = p["symbol"], p["symbol"].split("/")[0]
         for ex in EXCHANGES:
@@ -1286,6 +1511,8 @@ class SignalService:
             if not ad.real:
                 continue
             try:
+                if self._sync_leg_stops(cfg, ex, ad, sym, side, legs_open, hold, market, chat):
+                    continue
                 if not any((x.get("symbol") or "").split("/")[0] == base and x["side"] == side for x in ad.positions()):
                     continue                                                                # на бирже позиции нет — защищать нечего
                 have = ad.stop_prices(sym, side)
@@ -1308,6 +1535,61 @@ class SignalService:
                 log.warning("стоп по метрикам %s (%s): %s", cfg["name"], ex, e)
                 self._sl_note(cfg, ex, "error", {"error": str(e)}, chat, "")
 
+    def _sync_leg_stops(self, cfg, ex, ad, sym, side, trades, hold, market, chat):
+        """То же, что _sync_stops, но у каждой ноги свой стоп на свой объём. -> False — позиция по ногам не ведётся."""
+        book = legs.load(self.db, cfg["id"], ex, sym)
+        if not book or not any(x["side"] == side for x in book["legs"]):
+            return False
+        book = self._sync_legs(cfg["id"], ex, sym)
+        if book is None:
+            return True
+        d = 1 if side == "long" else -1
+        name = self._name(cfg, ex)
+        for t in trades:
+            leg = legs.find(book, side, t.get("leg", 1))
+            if not leg or leg["done"] or leg.get("close"):
+                continue
+            be = t["be"] and t["tp_hits"] >= 1
+            want = t["entry"] if be else (None if hold else t["sl"])
+            have = leg["stop"]["price"] if leg["stop"] else None
+            what = legs.title(leg["leg"])
+            if want is None:
+                if have:
+                    st, r = self._do(cfg, "sl_sync", sym, side, lambda: legs.remove_stop(ad, sym, leg) or {"status": "sent"},
+                                     {"action": "снять стоп", "leg": leg["leg"], "reason": "стоп-лосс по маркету" if market else "метрики снова сильны"}, ad=ad, ex=ex)
+                    self._sl_note(cfg, ex, st, r, chat, f"🔓 {name}: стоп {what} снят — " + ("стоп-лосс работает по маркету." if market else "метрики снова сильны (как в расчёте)."))
+                continue
+            if have and abs(have / want - 1) < 5e-4:
+                continue
+            price = self.engine.price_fn(sym) if self.b.live_price else None
+            if price and d * (price / want - 1) <= 0:
+                self._close_leg(cfg, ex, sym, side, leg["leg"], "sl_sync", f"метрики остыли, а цена {fm.price(price)} уже за стопом {fm.price(want)}", t["entry_ts"])
+                book = legs.load(self.db, cfg["id"], ex, sym) or {"symbol": sym, "legs": []}
+                continue
+            st, r = self._do(cfg, "sl_sync", sym, side, lambda: legs.move_stop(ad, sym, leg, want),
+                             {"action": "поставить стоп" if not have else "переставить стоп", "leg": leg["leg"], "reason": "безубыток" if be else "метрики остыли", "stop": want}, ad=ad, ex=ex)
+            legs.save(self.db, cfg["id"], ex, sym, book)
+            self._sl_note(cfg, ex, st, r, chat, f"🛡 {name}: {'поставил' if not have else 'переставил'} стоп {what}: {fm.price(want)} (как в расчёте).")
+        legs.save(self.db, cfg["id"], ex, sym, book)
+        return True
+
+    def _market_stop_legs(self, cfg, ex, sym, side, trades, price, strong, rep_ts, chat):
+        """«Стоп-лосс по маркету» для позиции по ногам: закрывается только нога, за стоп которой ушла цена. -> False — позиция по ногам не ведётся."""
+        book = legs.load(self.db, cfg["id"], ex, sym)
+        if not book or not any(x["side"] == side for x in book["legs"]):
+            return False
+        d = 1 if side == "long" else -1
+        hit = [t for t in trades if d * (price / t["sl"] - 1) <= 0]
+        hit = [(t, legs.find(book, side, t.get("leg", 1))) for t in hit]
+        hit = [(t, leg) for t, leg in hit if leg and not leg["done"]]
+        if hit and strong:
+            self.send(chat, f"⏳ {self._name(cfg, ex)}: цена {fm.price(price)} за стопом {', '.join(legs.title(x['leg']) for _, x in hit)}, но метрики отчёта {fm.ts_str(rep_ts)[11:]} "
+                            "всё ещё выше порогов входа — не закрываю (стоп-лосс по маркету), жду следующего отчёта.")
+            return True
+        for t, leg in hit:
+            self._close_leg(cfg, ex, sym, side, leg["leg"], "sl_market", f"отчёт {fm.ts_str(rep_ts)[11:]} ниже порогов входа, а цена {fm.price(price)} за стопом {fm.price(t['sl'])}", rep_ts)
+        return True
+
     def _market_stop(self, cfg, res, chat):
         """«Стоп-лосс по маркету»: стоп-ордера на бирже нет, решает отчёт. Для каждого НОВОГО отчёта (его время хранится в базе по конфигу и бирже, поэтому после перезапуска он не обрабатывается дважды):
         цена за стопом и метрики ниже порогов входа — позиция закрывается по рынку; цена за стопом, но метрики сильны — ждём следующий отчёт; цена выше стопа — ничего.
@@ -1316,12 +1598,12 @@ class SignalService:
         hn = res.get("hold_now")
         if not p.get("sl_market") or not hn:
             return
-        legs = [t for t in res["trades"] if t["reason"] == "OPEN" and not (t["be"] and t["tp_hits"] >= 1)]
-        if not legs:
+        legs_open = [t for t in res["trades"] if t["reason"] == "OPEN" and not (t["be"] and t["tp_hits"] >= 1)]
+        if not legs_open:
             return
-        side = legs[0]["side"]
+        side = legs_open[0]["side"]
         d = 1 if side == "long" else -1
-        stop = max(t["sl"] for t in legs) if d == 1 else min(t["sl"] for t in legs)          # одна позиция на бирже — самый близкий из стопов ног
+        stop = max(t["sl"] for t in legs_open) if d == 1 else min(t["sl"] for t in legs_open)          # одна позиция на бирже — самый близкий из стопов ног
         strong, rep_ts = bool(hn["long" if side == "long" else "short"]), hn["report_ts"]
         sym, base = p["symbol"], p["symbol"].split("/")[0]
         age = (self.clock() * 1000 - rep_ts) / 60000
@@ -1345,6 +1627,9 @@ class SignalService:
                 if not price:
                     continue                                                                  # цены нет — повторим при следующей проверке
                 name = self._name(cfg, ex)
+                if self._market_stop_legs(cfg, ex, sym, side, legs_open, price, strong, rep_ts, chat):
+                    self.db.set_meta(key, rep_ts)
+                    continue
                 if d * (price / stop - 1) > 0:                                                # цена выше стопа (для лонга): ничего не делаем
                     self.db.set_meta(key, rep_ts)
                     continue
@@ -1420,6 +1705,7 @@ class SignalService:
             if st == "error":                               # встречная позиция не закрылась — открывать новую поверх неё нельзя
                 self._open_failed(cfg, sig, add, f"не удалось закрыть встречную позицию: {r.get('error')}", ex)
                 return
+            self._forget_legs(cfg, ex, ad, p["symbol"], pre["close_first"])
         why = self._guard_reason(cfg, sig, add, ad, ex, margin)                         # защита портфеля: лимит занятой маржи и пауза стороны (настройки — страница «Портфель»)
         if why:
             self._skip_open(cfg, p, sig, add, ad, why, retry=False, ex=ex)
@@ -1428,14 +1714,19 @@ class SignalService:
             self._place_entry_order(cfg, p, sig, ad, base, sz, notional, margin, ex, add=add)
             return
         held = self._hold_stop(cfg, ex, res, sig["side"])                           # «не ставить SL, пока метрики сильны»: вход только с тейками, стоп поставит синхронизация, когда метрики остынут
+        own, by_leg = legs.enabled(p, ad), self._by_leg(cfg, ex, ad, p, sig["side"], add)      # пирамидинг: стоп и тейки этого входа — только на его объём
+        if by_leg and not add:
+            self._forget_legs(cfg, ex, ad, p["symbol"], sig["side"])                # новый первый вход: ордера прошлой позиции той же стороны его не касаются
         st, r = self._do(cfg, "add" if add else "open", p["symbol"], sig["side"],
-                         lambda: ad.open_market(p["symbol"], sig["side"], notional, (notional / margin) if margin else p["leverage"],
-                                                None if held else (plan["sl"] if plan else None), [(l["price"], l["share"]) for l in plan["levels"]] if plan else None),
+                         lambda: (ad.open_own if own else ad.open_market)(p["symbol"], sig["side"], notional, (notional / margin) if margin else p["leverage"],
+                                                                             None if held else (plan["sl"] if plan else None), [(l["price"], l["share"]) for l in plan["levels"]] if plan else None),
                          {"signal_ts": sig["ts"], "notional": notional, "margin": margin, "leg": sig.get("leg", 1), "size_base": base, "size_note": sz["note"], "stop": ("не ставится: стоп-лосс по маркету" if p.get("sl_market") else "не ставится: метрики сильны") if held else "поставлен"}, ad=ad, ex=ex)
         if st == "error":
             self._open_failed(cfg, sig, add, r.get("error"), ex)
         else:
             self.db.clear_retry(cfg["id"], ex)
+            if by_leg and st != "dry_run":
+                self._record_leg(cfg, ex, ad, p["symbol"], sig["side"], sig.get("leg", 1), r.get("amount"), r.get("orders"), r.get("entry_order"), sig["ts"])
             self._lev_note(cfg, ex, r)
             if held and st != "dry_run":
                 self.send(self.db.get_user(cfg["user_id"])["telegram_id"], f"🔓 {self._name(cfg, ex)}: {'добор' if add else 'вход'} выполнен БЕЗ стоп-ордера — стоп-лосс по маркету (настройка конфига). Бот сам закроет позицию по рынку: "
@@ -1574,11 +1865,11 @@ class SignalService:
         limit_on = {x for x in opens if manage.effective_params(p, cfg["ex"][x]["over"]).get("entry_limit_pct")}      # на этих биржах первая нога — лимиткой, добор к ещё не открытой позиции не ставится
         self.send(chat, f"⏩ {name}: последний сигнал {side_ru} от {fm.ts_str(sig['ts'])} ({age:.0f} мин назад) — добор к позиции, которая по расчёту открыта. Догоняю позицию: сначала первую ногу"
                         + ("" if first is not None else " (первая нога по расчёту уже закрыта — вхожу текущей открытой частью)") + (", потом добор." if not limit_on else f", потом добор. Вход лимиткой{'' if len(opens) == 1 else ' (' + ', '.join(EXCHANGE_LABELS[x] for x in sorted(limit_on)) + ')'}: добор не ставлю — добирать можно только в открытую позицию."))
-        self._auto_open(cfg, res, {"ts": first_ts, "side": sig["side"], "pyramid": False, "leg": 1}, plan)
+        self._auto_open(cfg, res, {"ts": first_ts, "side": sig["side"], "pyramid": False, "leg": 1 if first is not None else min(t.get("leg", 1) for t in held)}, plan)
         market = set(opens) - limit_on
         if first is None or not market:
             return
-        self._auto_open(cfg, res, {"ts": sig["ts"], "side": sig["side"], "pyramid": True, "leg": 2}, plan, only=market)
+        self._auto_open(cfg, res, {"ts": sig["ts"], "side": sig["side"], "pyramid": True, "leg": (trade or {}).get("leg") or 2}, plan, only=market)
 
     def _signal_price(self, symbol, ts):
         """Цена сигнала по свечам: open первой свечи не раньше сигнала (или close последней, если свечи входа ещё нет)."""
@@ -1701,11 +1992,15 @@ class SignalService:
             self.send(chat, f"🚨 {name}: лимитка добора исполнена по {fm.price(entry)} (добавлено {filled:g}), но стоп и тейки в ATR НЕ поставлены — ATR недоступен. Проверьте позицию на бирже и поставьте уровни вручную!")
             return
         held = bool(p.get("sl_hold_strong") or p.get("sl_market")) and self._hold_stop(cfg, ex, self._eval_quiet(cfg), pend["side"])
-        stt, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], filled, None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id"))),
+        by_leg = self._by_leg(cfg, ex, ad, p, pend["side"], True)
+        own = {"own": True} if legs.enabled(p, ad) else {}
+        stt, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], filled, None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id")), **own),
                           {"signal_ts": pend["signal_ts"], "entry": entry, "size": filled, "partial": partial, "add": True, "leg": pend.get("leg"), "stop": "не ставится: метрики сильны" if held else "поставлен"}, ad=ad, ex=ex)
         if stt == "error":
             self.send(chat, f"🚨 {name}: лимитка добора исполнена по {fm.price(entry)}, но стоп/тейки добора НЕ встали: {esc(str(r.get('error'))[:300])}. Проверьте позицию на бирже!")
             return
+        if by_leg and stt == "sent":
+            self._record_leg(cfg, ex, ad, pend["symbol"], pend["side"], pend.get("leg") or 2, filled, r.get("orders"), pend.get("order_id"), pend["signal_ts"])
         self.send(chat, f"✅ {name}: {'лимитка добора исполнена частично' if partial else 'лимитка добора исполнена'} — к позиции ({side_ru}) добавлено {filled:g} по {fm.price(entry)}. "
                         + ("Стоп НЕ ставлю — метрики сильны (поставлю, когда остынут), " if held else "Стоп и тейки поставлены — ") + f"тейков: {len(plan['levels'])}, на добавленный объём.")
 
@@ -1726,11 +2021,17 @@ class SignalService:
             self.send(chat, f"🚨 {name}: лимитка исполнена по {fm.price(entry)}, но стоп и тейки в ATR НЕ поставлены — ATR недоступен. Проверьте позицию на бирже и поставьте уровни вручную!")
             return
         held = bool(p.get("sl_hold_strong") or p.get("sl_market")) and self._hold_stop(cfg, ex, self._eval_quiet(cfg), pend["side"])
-        st, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], pos["size"], None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id"))),
+        by_leg = self._by_leg(cfg, ex, ad, p, pend["side"], False)
+        own = {"own": True} if legs.enabled(p, ad) else {}
+        if by_leg:
+            self._forget_legs(cfg, ex, ad, pend["symbol"], pend["side"])
+        st, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], pos["size"], None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id")), **own),
                          {"signal_ts": pend["signal_ts"], "entry": entry, "size": pos["size"], "partial": partial, "stop": "не ставится: метрики сильны" if held else "поставлен"}, ad=ad, ex=ex)
         if st in ("error", "skipped"):
             self.send(chat, f"🚨 {name}: лимитка исполнена по {fm.price(entry)}, но стоп/тейки НЕ встали: {esc(str(r.get('error') or r.get('note'))[:300])}. Проверьте позицию на бирже!")
             return
+        if by_leg and st == "sent":
+            self._record_leg(cfg, ex, ad, pend["symbol"], pend["side"], 1, pos["size"], r.get("orders"), pend.get("order_id"), pend["signal_ts"])
         self.send(chat, f"✅ {name}: {'лимитка исполнена частично' if partial else 'лимитка исполнена'} — {'лонг' if pend['side'] == 'long' else 'шорт'} {pos['size']:g} по {fm.price(entry)}. "
                         + ((f"Стоп-ордер НЕ ставлю — стоп-лосс по маркету, тейков: {len(plan['levels'])}." if p.get("sl_market") else f"Стоп НЕ ставлю — метрики сильны (поставлю, когда остынут), тейков: {len(plan['levels'])}.") if held else f"Стоп {fm.price(plan['sl'])}, тейков: {len(plan['levels'])}."))
 
@@ -1879,12 +2180,17 @@ class SignalService:
                 self._skip_open(cfg, p, sig, add, ad, pre["skip"], retry=pre.get("retry", False), ex=ex)
                 return
             held = bool(p.get("sl_hold_strong") or p.get("sl_market")) and self._hold_stop(cfg, ex, self._eval_quiet(cfg), row["side"])
+            own, by_leg = legs.enabled(p, ad), self._by_leg(cfg, ex, ad, p, row["side"], add)
+            if by_leg and not add:
+                self._forget_legs(cfg, ex, ad, row["symbol"], row["side"])
             st, r = self._do(cfg, "add" if add else "open", row["symbol"], row["side"],
-                             lambda: ad.open_market(row["symbol"], row["side"], row["notional"], row["leverage"], None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]]),
+                             lambda: (ad.open_own if own else ad.open_market)(row["symbol"], row["side"], row["notional"], row["leverage"], None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]]),
                              {"signal_ts": row["signal_ts"], "notional": row["notional"], "margin": row["margin"], "level": row["level"], "mode": "breakout", "stop": "не ставится: метрики сильны" if held else "поставлен",
                               **({"leg": sig["leg"]} if add else {})}, ad=ad, ex=ex)
             if st == "error":
                 self._open_failed(cfg, sig, add, r.get("error"), ex)
+            elif by_leg and st != "dry_run":
+                self._record_leg(cfg, ex, ad, row["symbol"], row["side"], sig["leg"], r.get("amount"), r.get("orders"), r.get("entry_order"), sig["ts"])
             return
         if now >= row["expires"]:
             self._cancel_pending(row, cfg, ad, "цена не дошла до уровня за срок ожидания")
@@ -1939,6 +2245,8 @@ class SignalService:
                 continue
             sym, side = res["params"]["symbol"], ev["side"]
             ad = self.adapter_for(cfg["user_id"], ex)
+            if self._leg_fill(cfg, res, ev, ex, ad):
+                continue
             if ev.get("tp1_be"):
                 self._do(cfg, "move_stop", sym, side, lambda: ad.set_stop(sym, side, ev["entry"]), {"to": "безубыток", "price": ev["entry"], "ts": ev["ts"]}, ad=ad, ex=ex)
             if ev["label"] in ("WKND", "REV", "DS"):
@@ -1951,14 +2259,27 @@ class SignalService:
                 self._close_stopped(cfg, ex, ad, sym, side, self._close_share(res, ev), ev["ts"], self.db.get_user(cfg["user_id"])["telegram_id"])
 
     @staticmethod
+    def _other_legs(res, ev):
+        """Ноги той же стороны, которые по расчёту остаются открытыми после этого исполнения."""
+        return [t for t in res.get("trades", []) if t["side"] == ev["side"] and t["entry_ts"] <= ev["ts"] and not (t["entry_ts"] == ev["entry_ts"] and t.get("leg", 1) == ev.get("leg", 1))
+                and (t["reason"] == "OPEN" or t.get("exit_ts", 0) > ev["ts"])]
+
+    @staticmethod
     def _close_share(res, ev):
-        """Доля ТЕКУЩЕЙ позиции на бирже, которую закрывает исполнение из расчёта. Последнее исполнение ноги забирает всё, что от неё осталось: если других открытых ног нет — это вся позиция
-        (а не доля от первоначального размера: часть уже могла уйти тейками). Есть другие ноги (пирамидинг) или исполнение не последнее — доля, как в расчёте."""
+        """Доля ТЕКУЩЕЙ позиции на бирже, которую закрывает исполнение из расчёта (для позиций без учёта по ногам). Последнее исполнение ноги забирает всё, что от неё осталось: если других
+        открытых ног нет — это вся позиция (а не доля от первоначального размера: часть уже могла уйти тейками). Есть другие ноги (пирамидинг) — только часть этой ноги среди открытых,
+        по соотношению объёмов первого входа и добора; исполнение не последнее — доля, как в расчёте."""
         if not ev.get("closed") or "entry_ts" not in ev:
             return ev["share"]
-        others = [t for t in res.get("trades", []) if t["side"] == ev["side"] and t["entry_ts"] <= ev["ts"] and not (t["entry_ts"] == ev["entry_ts"] and t.get("leg", 1) == ev.get("leg", 1))
-                  and (t["reason"] == "OPEN" or t.get("exit_ts", 0) > ev["ts"])]
-        return ev["share"] if others else 1.0
+        others = SignalService._other_legs(res, ev)
+        if not others:
+            return 1.0
+        p = res.get("params") or {}
+        first = (p.get("trade_pct") or 1) * (p.get("leverage") or 1)
+        add = (p.get("pyramid_pct") or p.get("trade_pct") or 1) * (p.get("pyramid_leverage") or p.get("leverage") or 1) / first
+        weight = lambda leg: 1.0 if leg == 1 else add                # noqa: E731
+        mine = weight(ev.get("leg", 1)) * ev["share"]
+        return mine / (mine + sum(weight(t.get("leg", 1)) for t in others))
 
     def _close_stopped(self, cfg, ex, ad, sym, side, share, ts, chat):
         """Расчёт закрыл позицию по стопу, которого на бирже не было, — закрываем остаток по рынку. Не получилось — запоминаем и повторяем при каждой проверке, пока позиция не закроется

@@ -1067,3 +1067,12 @@ def test_leverage_held_by_a_neighbouring_positions_orders_is_kept_when_not_above
     with pytest.raises(BlofinError, match="плечо не изменить"):
         a.open_market(XAU_SYM, "long", 360.0, 3, stop=3450.0)                                # нужно 3×, а держится 5×: выше желаемого — вход не делаем
     assert fake.pos == {}
+
+
+def test_protect_of_one_of_several_entries_sizes_its_stop_to_that_entry_not_the_whole_position():
+    a, fake = make()
+    fake.set_pos("XAU-USDT", Decimal(1000), Decimal(3600))
+    a.protect(XAU_SYM, "long", 0.4, stop=3500.0, takes=[(3700.0, 100)], own=True)
+    a.protect(XAU_SYM, "long", 0.4, stop=3450.0)
+    sizes = [c["body"]["size"] for c in fake.writes("/api/v1/trade/order-tpsl")]
+    assert sizes == ["400", "400", "-1"]                                                        # свой стоп и тейк — на 0.4; без own стоп «на всю позицию»

@@ -76,8 +76,8 @@ class ExchangeAdapter:
     def cancel_order_id(self, order_id, symbol):
         raise NotImplementedError
 
-    def protect(self, symbol, side, amount, stop=None, takes=None):
-        """Стоп и тейки (reduce-only) на уже открытую позицию."""
+    def protect(self, symbol, side, amount, stop=None, takes=None, own=False):
+        """Стоп и тейки (reduce-only) на уже открытую позицию. own — вход один из нескольких по тикеру: стоп только на amount, а не на всю позицию, и при сбое закрывается только amount."""
         raise NotImplementedError
 
     # ---------- несколько позиций по одному тикеру ----------
@@ -364,11 +364,11 @@ class HyperliquidAdapter(ExchangeAdapter):
             raise ExchangeError(f"Вход выполнен, но стоп/тейки не поставлены ({e}); {closed}.") from e
         return placed
 
-    def protect(self, symbol, side, amount, stop=None, takes=None):
+    def protect(self, symbol, side, amount, stop=None, takes=None, own=False):
         ex = self._x()
         sym = self.hl_symbol(symbol)
         self._log("order_request", kind="protect", symbol=sym, side=side, amount=amount, stop=stop, takes=takes)
-        placed = self._protect(ex, sym, symbol, side, amount, stop, takes)
+        placed = self._protect(ex, sym, symbol, side, amount, stop, takes, own=own)
         self._log("order_ok", kind="protect", symbol=sym, orders=placed)
         return {"status": "sent", "symbol": sym, "orders": placed}
 

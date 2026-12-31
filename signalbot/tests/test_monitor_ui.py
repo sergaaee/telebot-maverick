@@ -662,8 +662,8 @@ class LimitBook:
         monkeypatch.setattr(H, "place_limit_entry", lambda s, sym, side, notional, price, lev=1.0: self.placed.append((sym, side, notional, price, lev)) or {"status": "sent", "order_id": f"L{len(self.placed)}", "price": price})
         monkeypatch.setattr(H, "order_state", lambda s, oid, sym: dict(self.state))
         monkeypatch.setattr(H, "cancel_order_id", lambda s, oid, sym: self.cancelled.append(oid) or {"status": "sent"})
-        monkeypatch.setattr(H, "protect", lambda s, sym, side, amount, stop=None, takes=None: self.protected.append((sym, side, amount, stop, takes)) or {"status": "sent", "orders": []})
-        monkeypatch.setattr(H, "open_market", lambda s, sym, side, notional, lev=1.0, stop=None, takes=None: self.opened.append((sym, side, notional, lev, stop, takes)) or {"status": "sent"})
+        monkeypatch.setattr(H, "protect", lambda s, sym, side, amount, stop=None, takes=None, own=False: self.protected.append((sym, side, amount, stop, takes)) or {"status": "sent", "orders": []})
+        monkeypatch.setattr(H, "open_market", lambda s, sym, side, notional, lev=1.0, stop=None, takes=None, own=False: self.opened.append((sym, side, notional, lev, stop, takes)) or {"status": "sent"})
 
 
 def _limit_env(env, fake_verify, monkeypatch, name, ttl=2.0, **extra):
@@ -808,7 +808,7 @@ def _positions_follow_orders(monkeypatch):
     book = {"pos": [], "opened": []}
     monkeypatch.setattr(H, "positions", lambda s: book["pos"])
 
-    def open_market(s, sym, side, notional, lev=1.0, stop=None, takes=None):
+    def open_market(s, sym, side, notional, lev=1.0, stop=None, takes=None, own=False):
         book["opened"].append((side, round(notional, 2), lev))
         book["pos"] = [{"symbol": "BTC/USDC:USDC", "side": side, "size": 1.0, "entry": 100.0}]
         return {"status": "sent"}

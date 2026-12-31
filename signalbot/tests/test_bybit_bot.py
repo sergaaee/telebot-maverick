@@ -34,7 +34,7 @@ class Book:
 def _patch(monkeypatch, cls, book):
     from app import trading
 
-    def open_market(self, sym, side, notional, lev=1.0, stop=None, takes=None):
+    def open_market(self, sym, side, notional, lev=1.0, stop=None, takes=None, own=False):
         if book.fail_open:
             raise trading.ExchangeError("биржа отклонила ордер")
         book.opened.append((sym, side, notional, lev, stop, takes))
@@ -46,7 +46,7 @@ def _patch(monkeypatch, cls, book):
     monkeypatch.setattr(cls, "place_limit_entry", lambda s, sym, side, notional, price, lev=1.0: book.placed.append((sym, side, notional, price, lev)) or {"status": "sent", "order_id": f"L{len(book.placed)}", "price": price})
     monkeypatch.setattr(cls, "order_state", lambda s, oid, sym: dict(book.state))
     monkeypatch.setattr(cls, "cancel_order_id", lambda s, oid, sym: book.cancelled.append(oid) or {"status": "sent"})
-    monkeypatch.setattr(cls, "protect", lambda s, sym, side, amount, stop=None, takes=None: book.protected.append((sym, side, amount, stop, takes)) or {"status": "sent", "orders": []})
+    monkeypatch.setattr(cls, "protect", lambda s, sym, side, amount, stop=None, takes=None, own=False: book.protected.append((sym, side, amount, stop, takes)) or {"status": "sent", "orders": []})
     monkeypatch.setattr(cls, "set_stop", lambda s, sym, side, price: book.stops.append((sym, side, price)) or {"status": "sent"})
     monkeypatch.setattr(cls, "close_market", lambda s, sym, side, share=1.0: book.closed.append((sym, side, share)) or {"status": "sent"})
     monkeypatch.setattr(cls, "close_all", lambda s: (setattr(book, "closed_all", book.closed_all + 1), {"closed": [{"symbol": "BTC"}], "cancelled": 1, "errors": []})[1])

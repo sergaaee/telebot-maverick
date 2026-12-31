@@ -882,3 +882,11 @@ def test_the_exchange_message_about_the_take_profit_limit_is_explained():
 def test_the_non_risex_adapters_have_no_take_limit():
     from app.trading import DryRunAdapter
     assert DryRunAdapter().takes_cap("XAU/USDT:USDT", 50) is None
+
+
+def test_protect_of_one_of_several_entries_sizes_its_stop_to_that_entry_not_the_whole_position():
+    a = adapter()
+    a.open_own(XAU_SYM, "long", 1000, 5)
+    r = a.protect(XAU_SYM, "long", 0.1, stop=3550.0, own=True)
+    placed = [o for o in a.fake.tpsl if o["order_id"] == r["orders"][0]["id"]][0]
+    assert placed["size"] == "0.1" and placed["size_percent_bps"] == 0

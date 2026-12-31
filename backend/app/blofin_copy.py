@@ -468,7 +468,7 @@ class BlofinCopyAdapter(BlofinAdapter):
         return placed
 
     # ---------- защита уже открытой позиции ----------
-    def protect(self, symbol, side, amount, stop=None, takes=None, entry=None):
+    def protect(self, symbol, side, amount, stop=None, takes=None, entry=None, own=False):
         """Стоп и тейк уже открытой позиции (лимитка исполнилась, позиция без защиты): позиция одна, а запись TP/SL на ордер одна — ставятся стоп и ПОСЛЕДНИЙ тейк на всю позицию,
         остальные тейки не ставятся (о чём предупреждение в ответе). Делить уже открытую позицию на ноги нельзя; ноги получаются только при входе рыночным ордером."""
         m = self._market(symbol, closing=True)

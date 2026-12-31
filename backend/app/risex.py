@@ -705,14 +705,14 @@ class RisexAdapter(ExchangeAdapter):
             raise ExchangeError(f"Вход выполнен, но стоп/тейки не поставлены ({e}); {closed}.") from e
         return placed, warns
 
-    def protect(self, symbol, side, amount, stop=None, takes=None):
+    def protect(self, symbol, side, amount, stop=None, takes=None, own=False):
         m = self._market(symbol, closing=True)
         pos = self._position(m, side)
         if pos is None:
             return {"status": "skipped", "note": "позиции на RISEx нет — стоп и тейки не ставились", "symbol": symbol}
         self._log("order_request", kind="protect", symbol=symbol, side=side, amount=amount, stop=stop, takes=takes)
         size = min(Decimal(str(amount)), pos["size"]) if amount else pos["size"]
-        placed, warns = self._protect(m, symbol, side, size, stop, takes)
+        placed, warns = self._protect(m, symbol, side, size, stop, takes, own=own)
         self._log("order_ok", kind="protect", symbol=symbol, orders=placed)
         return {"status": "sent", "symbol": symbol, "orders": placed, **({"warn": "; ".join(warns)} if warns else {})}
 
