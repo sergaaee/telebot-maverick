@@ -39,6 +39,7 @@ RECENT_CLOSE = 120          # сек: столько после закрытия
 FOREIGN_TOL = 1.02          # размер позиции на бирже больше объёма этой сделки более чем на 2 % — рядом есть чужой размер (ручная сделка, другой конфиг)
 OPEN_TRIES = 6              # попыток войти, пока не получилось сверить позиции / узнать капитал (до ордера)
 PROTECT_TRIES = 4           # попыток поставить стоп и тейки после исполнения лимитки (раз в проход), потом тревога: позиция на бирже без защиты
+GONE_WAIT = 180             # секунд: лимитки нет среди активных, а позиции ещё не видно — столько ждём, прежде чем делать выводы
 FINAL = ("closed", "skipped", "failed", "unknown")
 
 
@@ -729,11 +730,10 @@ class AutoTrader:
                 log.warning("автоторговля TradFi: состояние ордера %s (%s): %s", rec["order_id"], ex, e)
                 return
             status = state.get("status")
-            if status == "filled":
-                return self.limit_filled(sub, t, ex, rec, ad, coin, say)
             if status == "open":
+                rec.pop("gone_since", None)
                 return
-            try:                                                         # ордера на бирже нет: исполнился (статус не отдан) или снят снаружи — решает позиция
+            try:                                                         # ордера на бирже нет: исполнился или снят снаружи — решает позиция
                 base = rec["symbol"].split("/")[0]
                 held = any((p.get("symbol") or "").split("/")[0] == base and p["side"] == t["side"] for p in ad.positions())
             except Exception as e:
@@ -741,6 +741,16 @@ class AutoTrader:
                 return
             if held:
                 return self.limit_filled(sub, t, ex, rec, ad, coin, say)
+            if status != "canceled" or float(state.get("filled") or 0) > 0:   # пропажа из списка ещё не значит «не исполнилась»: позиция может появиться позже
+                if self.clock() - rec.setdefault("gone_since", self.clock()) < GONE_WAIT:
+                    return
+                if status == "filled":
+                    rec["status"], rec["reason"] = "unknown", "лимитка исполнена, но открытой позиции на бирже не видно"
+                    return say(messages.auto_alert(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), "биржа показывает лимитку исполненной, а позиции не видно (уже закрыта?). Стоп и тейки НЕ поставлены — проверьте счёт!"))
+                if not rec.get("gone_warned"):                           # ещё может исполниться: следим до конца срока ордера
+                    rec["gone_warned"] = True
+                    say(messages.auto_alert(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), "лимитного ордера не видно среди ордеров биржи, и позиции нет. Продолжаю следить: появится позиция — поставлю стоп и тейки. Проверьте счёт."))
+                return
             rec["status"], rec["reason"] = "skipped", "ордера на бирже больше нет, позиции нет — вход не состоялся"
             self.db.add_auto_log(sub["user_id"], None, "cancel_entry", rec["symbol"], t["side"], "info", {"note": rec["reason"], "order_id": rec["order_id"], "target": ex, "config": f"TradFi · {sub['name']}"})
             say(messages.auto_limit_dropped(coin, sub["name"], EXCHANGE_LABELS.get(ex, ex), rec["reason"], rec.get("level")))
@@ -844,13 +854,25 @@ class AutoTrader:
         ad = self.adapter_for(sub["user_id"], ex)
         label = EXCHANGE_LABELS.get(ex, ex)
         if rec.get("order_id") and not rec.get("dry"):
-            filled = 0.0
+            filled, missed = 0.0, False
             try:
                 state = ad.order_state(rec["order_id"], rec["symbol"]) or {}
                 if state.get("status") == "open":                         # уже исполненный (или снятый снаружи) ордер не отменяем: биржа ответила бы ошибкой
                     ad.cancel_order_id(rec["order_id"], rec["symbol"])
                     state = ad.order_state(rec["order_id"], rec["symbol"]) or {}
+                elif state.get("status") == "unknown":                    # что с ордером, неизвестно: на всякий случай пробуем снять
+                    try:
+                        ad.cancel_order_id(rec["order_id"], rec["symbol"])
+                    except Exception as e:                                # noqa: BLE001 — ордера, скорее всего, уже нет
+                        missed = True
+                        log.info("автоторговля TradFi: ордер %s (%s) не снят: %s", rec["order_id"], ex, e)
+                    state = ad.order_state(rec["order_id"], rec["symbol"]) or {}
                 filled = float(state.get("filled") or 0)
+                full = state.get("status") == "filled"
+                if missed and not full and not filled and state.get("status") == "unknown":   # снимать было нечего: возможно, уже исполнился — смотрим позицию
+                    base = rec["symbol"].split("/")[0]
+                    if any((p.get("symbol") or "").split("/")[0] == base and p["side"] == t["side"] for p in ad.positions()):
+                        full = True
             except Exception as e:
                 rec["cancel_tries"] = rec.get("cancel_tries", 0) + 1
                 log.warning("автоторговля TradFi: отмена ордера %s (%s): %s", rec["order_id"], ex, e)
@@ -862,8 +884,8 @@ class AutoTrader:
                     rec["status"] = "unknown"
                     say(messages.auto_alert(coin, sub["name"], label, "лимитный ордер так и не удалось снять — снимите его на бирже вручную."))
                 return
-            if filled > 0:
-                return self.limit_filled(sub, t, ex, rec, ad, coin, say, partial=True)
+            if full or filled > 0:
+                return self.limit_filled(sub, t, ex, rec, ad, coin, say, partial=not full)
         rec["status"], rec["reason"] = "skipped", reason
         self.db.add_auto_log(sub["user_id"], None, "cancel_entry", rec.get("symbol") or t["instrument"], t["side"], "sent", {"reason": reason, "order_id": rec.get("order_id"), "level": rec.get("level"), "target": ex, "config": f"TradFi · {sub['name']}"})
         trade_log("auto_skipped", "warn", user=sub["user_id"], tradfi=sub["id"], name=sub["name"], symbol=rec.get("symbol"), side=t["side"], reason=reason, target=ex)

@@ -503,10 +503,23 @@ class UpscaleAdapter(ExchangeAdapter):
         return res
 
     def order_state(self, order_id, symbol):
-        """Нет запроса «ордер по id»: стоит среди активных — open, иначе unknown (исполнился или снят — вызывающий смотрит позицию, как и у остальных бирж)."""
+        """Нет запроса «ордер по id»: стоит среди активных — open; нет — смотрим историю ордеров рынка (там исполненные и снятые): filled / canceled.
+        Нет ни там, ни там — unknown: это НЕ значит, что ордер не исполнился. Объём исполнения не отдаём (amount в истории — котируемая сумма): вызывающий смотрит позицию."""
+        state = {"status": "unknown", "filled": 0.0, "amount": 0.0, "avg": None}
         if any(str(o.get("id")) == str(order_id) and o.get("status") == "active" for o in self._raw_orders()):
-            return {"status": "open", "filled": 0.0, "amount": 0.0, "avg": None}
-        return {"status": "unknown", "filled": 0.0, "amount": 0.0, "avg": None}
+            return {**state, "status": "open"}
+        try:
+            asset = (self._market(symbol, closing=True).get("config") or {}).get("baseAsset")
+            history = as_list(self._call("GET", f"/orders/{self.account_id}/{asset}/history", params={"limit": 100}, what="история ордеров"))
+        except ExchangeError as e:                      # история недоступна — не повод перестать следить: вызывающий посмотрит позицию
+            self._log("order_state_fallback", "warn", order=order_id, error=str(e)[:200])
+            return state
+        status = next((o.get("status") for o in history if str(o.get("id")) == str(order_id)), None)
+        if status == "executed":
+            state["status"] = "filled"
+        elif status in ("canceled", "canceled_by_error", "canceled_by_position"):
+            state["status"] = "canceled"
+        return state
 
     def cancel_order_id(self, order_id, symbol):
         self._call("DELETE", f"/orders/{order_id}", what="отмена ордера")

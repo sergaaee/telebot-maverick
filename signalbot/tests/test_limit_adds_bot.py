@@ -78,7 +78,10 @@ def test_when_the_exchange_does_not_report_the_order_the_added_volume_is_the_pos
     book2, cid2 = book, cid
     add_signal(env, cid2, ts=T0 + 50 * H)
     book2.state = {"status": "unknown", "filled": 0.0, "amount": 0.0, "avg": None}
-    book2.positions = [{"symbol": SYM, "side": "long", "size": 2.3, "entry": 99.9}]                       # позиция не выросла: ордер просто снят снаружи
+    book2.positions = [{"symbol": SYM, "side": "long", "size": 2.3, "entry": 99.9}]                       # позиция не выросла, а что с ордером, неизвестно: пока не решаем
+    env._tick_pending()
+    assert env.db.get_pending(cid) is not None and not any("добор не состоялся" in t for t in env.tg.texts(CHAT))
+    book2.state = {"status": "canceled", "filled": 0.0, "amount": 0.0, "avg": None}                       # биржа сообщила, что ордер снят
     env._tick_pending()
     assert len(book.protected) == 1 and env.db.get_pending(cid) is None and any("добор не состоялся" in t for t in env.tg.texts(CHAT))
 

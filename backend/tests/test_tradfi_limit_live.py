@@ -282,9 +282,55 @@ def test_a_vanished_order_without_a_position_ends_the_entry(lw):
     lw.feed(121, 4)
     lw.notifier.run_once()
     ex = lw.fakes["bybit"]
-    ex.orders["o1"]["status"] = "unknown"                                                              # ордера на бирже нет, позиции тоже
+    ex.orders["o1"]["status"] = "canceled"                                                             # биржа сообщила об отмене, позиции нет
     lw.notifier.run_once()
     assert ex.kinds() == ["limit"] and lw.trades() == [] and any("ордера на бирже больше нет" in t for t in mine(lw))
+
+
+@pytest.mark.parametrize("status", ["filled", "unknown"])
+def test_a_filled_order_waits_for_the_position_to_show_up(lw, status):
+    start(lw, tradfi=LIMIT)
+    lw.feed(121, 4)
+    lw.notifier.run_once()
+    ex = lw.fakes["bybit"]
+    ex.fill("o1")
+    ex.orders["o1"]["status"] = status
+    late, ex.held = ex.held, []                                                                        # ордер уже ушёл из активных, а позиция в ответах ещё не появилась
+    lw.notifier.run_once()
+    assert rec(lw)["status"] == "working" and ex.kinds() == ["limit"] and not any("вход не состоялся" in t for t in mine(lw))
+    ex.held = late
+    lw.notifier.run_once()
+    assert ex.kinds() == ["limit", "protect"] and rec(lw)["status"] == "open"
+
+
+def test_a_filled_order_whose_position_never_shows_up_ends_with_an_alarm(lw):
+    start(lw, tradfi=LIMIT)
+    lw.feed(121, 4)
+    lw.notifier.run_once()
+    ex = lw.fakes["bybit"]
+    ex.orders["o1"]["status"] = "filled"
+    lw.notifier.run_once()
+    assert rec(lw)["status"] == "working"
+    lw.clock_value += autotrade.GONE_WAIT + 1
+    lw.notifier.run_once()
+    assert ex.kinds() == ["limit"] and any("Стоп и тейки НЕ поставлены" in t for t in mine(lw))
+
+
+def test_an_order_that_vanished_without_a_trace_is_watched_until_the_position_appears(lw):
+    start(lw, tradfi=LIMIT)
+    lw.feed(121, 4)
+    lw.notifier.run_once()
+    ex = lw.fakes["bybit"]
+    ex.orders["o1"]["status"] = "unknown"
+    lw.notifier.run_once()
+    lw.clock_value += autotrade.GONE_WAIT + 1
+    lw.notifier.run_once()
+    lw.notifier.run_once()
+    assert rec(lw)["status"] == "working" and sum("Продолжаю следить" in t for t in mine(lw)) == 1
+    ex.fill("o1")
+    ex.orders["o1"]["status"] = "unknown"
+    lw.notifier.run_once()
+    assert ex.kinds() == ["limit", "protect"] and rec(lw)["status"] == "open"
 
 
 def test_a_filled_order_whose_status_is_unknown_is_taken_by_the_position(lw):
