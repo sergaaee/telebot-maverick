@@ -62,6 +62,7 @@ class SignalService:
         self._rx = {}                       # user_id -> шаг подключения RISEx (ждём адрес аккаунта, затем ключ API-кошелька); только для TradFi
         self._bf = {}                       # user_id -> шаг подключения BloFin (ждём API-ключ, секрет, passphrase)
         self._sl_err = {}                   # (конфиг, биржа) -> (текст, время) последней ошибки синхронизации стопа: не повторять сообщение каждые 5 минут
+        self._gone = {}                     # (конфиг, биржа, ордер) -> [с какого времени лимитки нет среди активных, а позиции не видно; предупредили ли]
 
     # ---------------- отправка ----------------
     def send(self, chat, text, keyboard=None):
@@ -1642,28 +1643,42 @@ class SignalService:
         self.db.clear_pending(pend["config_id"], ex)
         chat = self.db.get_user(pend["user_id"])["telegram_id"]
         name = self._name(cfg, ex) if cfg else f"<b>#{pend['config_id']} ?</b>"
-        filled = 0.0
+        filled, full = False, False
         if pend["order_id"]:
-            try:
-                ad.cancel_order_id(pend["order_id"], pend["symbol"])
-                filled = ad.order_state(pend["order_id"], pend["symbol"]).get("filled") or 0.0
-            except Exception as e:
-                trade_error("auto_fail", e, user=pend["user_id"], config=pend["config_id"], kind="cancel_entry", symbol=pend["symbol"], side=pend["side"], target=ex)
-                self.send(chat, f"⚠️ {name}: не удалось отменить лимитку #{pend['order_id']}: {esc(str(e)[:200])}. Проверьте ордера на бирже вручную.")
+            st, err = self._state_or_unknown(ad, pend), None
+            if st["status"] not in ("filled", "canceled"):     # исполненный или снятый ордер не отменяем: биржа ответила бы ошибкой
+                try:
+                    ad.cancel_order_id(pend["order_id"], pend["symbol"])
+                except Exception as e:
+                    err = e
+                st = self._state_or_unknown(ad, pend)
+            full = st["status"] == "filled"
+            if err and st["status"] == "unknown":              # отменить не вышло и судьба ордера неизвестна: возможно, он уже исполнился — смотрим позицию
+                try:
+                    full = self._fill_shows(pend, self._position_of(ad, pend))
+                except Exception as e:
+                    log.warning("позиции после неудачной отмены лимитки %s: %s", pend["order_id"], e)
+            filled = full or (st.get("filled") or 0.0) > 0
+            if err and not filled and st["status"] != "canceled":
+                trade_error("auto_fail", err, user=pend["user_id"], config=pend["config_id"], kind="cancel_entry", symbol=pend["symbol"], side=pend["side"], target=ex)
+                self.send(chat, f"⚠️ {name}: не удалось отменить лимитку #{pend['order_id']}: {esc(str(err)[:200])}. Проверьте ордера на бирже вручную.")
                 return
-        self.db.add_auto_log(pend["user_id"], pend["config_id"], "cancel_entry", pend["symbol"], pend["side"], "sent", {"reason": reason, "order_id": pend["order_id"], "level": pend["level"], "target": ex})
-        self.send(chat, f"🚫 {name}: ожидающий {'добор' if pend.get('pyramid') else 'вход'} по {fm.price(pend['level'])} снят — {esc(reason)}.")
-        if filled:
-            self._protect_filled(pend, cfg, ad, chat, partial=True)
+        self.db.add_auto_log(pend["user_id"], pend["config_id"], "cancel_entry", pend["symbol"], pend["side"], "info" if full else "sent",
+                             {"reason": f"{reason}, но ордер уже исполнился" if full else reason, "order_id": pend["order_id"], "level": pend["level"], "target": ex})
+        what = "добор" if pend.get("pyramid") else "вход"
+        self.send(chat, f"ℹ️ {name}: снимать лимитку ({esc(reason)}) было уже поздно — она исполнилась." if full else f"🚫 {name}: ожидающий {what} по {fm.price(pend['level'])} снят — {esc(reason)}.")
+        if filled and cfg:
+            self._protect_or_warn(pend, cfg, ad, chat, partial=not full)
+        elif filled:
+            self.send(chat, f"🚨 {name}: лимитка {pend['order_id']} успела исполниться, а конфига уже нет — стоп и тейки не ставлю. Проверьте позицию на бирже!")
 
-    def _protect_added(self, pend, cfg, ad, chat, partial=False):
+    def _protect_added(self, pend, cfg, ad, chat, partial=False, pos=None):
         """Лимитка ДОБОРА исполнилась (полностью или частично): стоп и тейки ставятся только на добавленный объём, от цены исполнения добора (как у добора по рынку — своя пара стоп/тейки на ногу).
         Объём берём из состояния ордера; если биржа его не отдаёт (Upscale) — как прирост позиции от момента постановки ордера."""
         ex = pend.get("exchange", "hyperliquid")
         name = self._name(cfg, ex)
         side_ru = "лонг" if pend["side"] == "long" else "шорт"
-        coin = pend["symbol"].split("/")[0]
-        pos = next((x for x in ad.positions() if (x.get("symbol") or "").split("/")[0] == coin and x["side"] == pend["side"]), None)
+        pos = pos or self._position_of(ad, pend)
         if not pos:
             self.send(chat, f"ℹ️ {name}: лимитка добора исполнена, но открытой позиции на бирже нет (уже закрыта?) — стоп и тейки не ставлю.")
             return
@@ -1694,16 +1709,15 @@ class SignalService:
         self.send(chat, f"✅ {name}: {'лимитка добора исполнена частично' if partial else 'лимитка добора исполнена'} — к позиции ({side_ru}) добавлено {filled:g} по {fm.price(entry)}. "
                         + ("Стоп НЕ ставлю — метрики сильны (поставлю, когда остынут), " if held else "Стоп и тейки поставлены — ") + f"тейков: {len(plan['levels'])}, на добавленный объём.")
 
-    def _protect_filled(self, pend, cfg, ad, chat, partial=False):
+    def _protect_filled(self, pend, cfg, ad, chat, partial=False, pos=None):
         """Лимитка исполнилась (полностью или частично): берём реальную позицию, ставим стоп и тейки от цены исполнения."""
         if pend.get("pyramid"):
-            return self._protect_added(pend, cfg, ad, chat, partial)
+            return self._protect_added(pend, cfg, ad, chat, partial, pos=pos)
         ex = pend.get("exchange", "hyperliquid")
         name = self._name(cfg, ex)
-        base = pend["symbol"].split("/")[0]
-        pos = next((x for x in ad.positions() if (x.get("symbol") or "").split("/")[0] == base and x["side"] == pend["side"]), None)
+        pos = pos or self._position_of(ad, pend)
         if not pos:
-            self.send(chat, f"ℹ️ {name}: лимитка исполнена, но открытой позиции на бирже нет (уже закрыта?) — стоп и тейки не ставлю.")
+            self.send(chat, f"ℹ️ {name}: лимитка исполнена, но открытой позиции на бирже нет (уже закрыта?) — стоп и тейки не ставлю. Проверьте счёт.")
             return
         p = cfg["params"]
         entry = pos.get("entry") or pend["level"]
@@ -1714,11 +1728,92 @@ class SignalService:
         held = bool(p.get("sl_hold_strong") or p.get("sl_market")) and self._hold_stop(cfg, ex, self._eval_quiet(cfg), pend["side"])
         st, r = self._do(cfg, "protect", pend["symbol"], pend["side"], lambda: ad.protect(pend["symbol"], pend["side"], pos["size"], None if held else plan["sl"], [(l["price"], l["share"]) for l in plan["levels"]], **entry_kw(ad, pend.get("order_id"))),
                          {"signal_ts": pend["signal_ts"], "entry": entry, "size": pos["size"], "partial": partial, "stop": "не ставится: метрики сильны" if held else "поставлен"}, ad=ad, ex=ex)
-        if st == "error":
-            self.send(chat, f"🚨 {name}: лимитка исполнена по {fm.price(entry)}, но стоп/тейки НЕ встали: {esc(str(r.get('error'))[:300])}. Проверьте позицию на бирже!")
+        if st in ("error", "skipped"):
+            self.send(chat, f"🚨 {name}: лимитка исполнена по {fm.price(entry)}, но стоп/тейки НЕ встали: {esc(str(r.get('error') or r.get('note'))[:300])}. Проверьте позицию на бирже!")
             return
         self.send(chat, f"✅ {name}: {'лимитка исполнена частично' if partial else 'лимитка исполнена'} — {'лонг' if pend['side'] == 'long' else 'шорт'} {pos['size']:g} по {fm.price(entry)}. "
                         + ((f"Стоп-ордер НЕ ставлю — стоп-лосс по маркету, тейков: {len(plan['levels'])}." if p.get("sl_market") else f"Стоп НЕ ставлю — метрики сильны (поставлю, когда остынут), тейков: {len(plan['levels'])}.") if held else f"Стоп {fm.price(plan['sl'])}, тейков: {len(plan['levels'])}."))
+
+    GONE_WAIT_SEC = 180.0           # лимитки нет среди активных, а позиции ещё не видно: столько ждём, прежде чем делать выводы
+
+    @staticmethod
+    def _position_of(ad, pend):
+        coin = pend["symbol"].split("/")[0]
+        return next((x for x in ad.positions() if (x.get("symbol") or "").split("/")[0] == coin and x["side"] == pend["side"]), None)
+
+    @staticmethod
+    def _fill_shows(pend, pos):
+        """Видно ли по позиции, что лимитка исполнилась: для входа — позиция есть, для добора — она выросла с момента постановки ордера."""
+        if not pend.get("pyramid"):
+            return pos is not None
+        return pos is not None and pend.get("base_size") is not None and pos["size"] - pend["base_size"] > 1e-12
+
+    @staticmethod
+    def _state_or_unknown(ad, pend):
+        try:
+            return {"filled": 0.0, "status": "unknown", **(ad.order_state(pend["order_id"], pend["symbol"]) or {})}
+        except Exception as e:
+            log.warning("состояние ордера %s: %s", pend["order_id"], e)
+            return {"filled": 0.0, "status": "unknown"}
+
+    def _protect_or_warn(self, pend, cfg, ad, chat, partial=False, pos=None):
+        """Защита исполненной лимитки, когда ожидающий вход уже снят с учёта: сбой по дороге не должен пройти молча."""
+        try:
+            self._protect_filled(pend, cfg, ad, chat, partial, pos=pos)
+        except Exception as e:
+            log.exception("защита исполненной лимитки %s", pend["order_id"])
+            trade_error("auto_fail", e, user=pend["user_id"], config=pend["config_id"], kind="protect", symbol=pend["symbol"], side=pend["side"], target=pend.get("exchange", "hyperliquid"))
+            self.send(chat, f"🚨 {self._name(cfg, pend.get('exchange', 'hyperliquid'))}: лимитка исполнена, но стоп и тейки НЕ поставлены: {esc(str(e) or type(e).__name__)[:300]}. Проверьте позицию на бирже!")
+
+    def _limit_gone(self, row, cfg, ad, chat, st, cur):
+        """Лимитки нет среди активных: исполнилась или снята. Пропажа из списка ещё не значит «не исполнилась» (позиция может появиться в ответах биржи позже), поэтому
+        «вход не состоялся» говорим сразу, только если биржа сама сообщила об отмене; иначе ждём позицию. cur — позиция до добора, уже прочитанная на этом цикле."""
+        ex, add = row.get("exchange", "hyperliquid"), bool(row.get("pyramid"))
+        name, what = self._name(cfg, ex), "добор" if add else "вход"
+        key = (row["config_id"], ex, row["order_id"])
+        partly = (st.get("filled") or 0) > 0
+        try:
+            pos = cur if add else self._position_of(ad, row)
+        except Exception as e:                          # позиции не прочитались: ожидающий вход не трогаем, повторим на следующем цикле
+            log.warning("позиции после пропажи лимитки %s: %s", row["order_id"], e)
+            return
+        done = self._fill_shows(row, pos)
+        if add:                                          # биржа сама отдала исполненный объём (или сравнить позицию не с чем) — тоже исполнение
+            done = done or partly or (row.get("base_size") is None and st["status"] == "filled")
+
+        def finish():
+            self._gone.pop(key, None)
+            self.db.clear_pending(row["config_id"], ex)
+
+        def note(reason):
+            self.db.add_auto_log(row["user_id"], row["config_id"], "cancel_entry", row["symbol"], row["side"], "info", {"reason": reason, "order_id": row["order_id"], "target": ex})
+
+        if done:
+            finish()
+            self._protect_or_warn(row, cfg, ad, chat, pos=pos)
+            return
+        if st["status"] == "canceled" and not partly:
+            finish()
+            note("ордер добора снят на бирже" if add else "ордер снят на бирже")
+            self.send(chat, f"🚫 {name}: лимитки добора {row['order_id']} на бирже больше нет, позиция не выросла — добор не состоялся." if add
+                      else f"🚫 {name}: лимитки {row['order_id']} на бирже больше нет, позиции нет — вход не состоялся.")
+            return
+        now = self.clock()
+        since = self._gone.setdefault(key, [now, False])
+        if now - since[0] < self.GONE_WAIT_SEC:
+            return
+        seen = "позиция не выросла" if add else "позиции не видно"
+        if st["status"] == "filled":
+            finish()
+            note(f"ордер исполнен, но {seen}")
+            self.send(chat, f"🚨 {name}: биржа показывает лимитку {row['order_id']} исполненной, а {seen} (уже закрыта?). Стоп и тейки НЕ поставлены — проверьте счёт!")
+        elif now >= row["expires"]:                      # неизвестно, что с ордером: на всякий случай снимаем
+            self._gone.pop(key, None)
+            self._cancel_pending(row, cfg, ad, "не исполнилась за срок жизни ордера")
+            self.send(chat, f"⚠️ {name}: что стало с лимиткой {row['order_id']}, биржа не сообщила, {seen}. Проверьте счёт: если {what} всё же прошёл, стоп и тейки не стоят.")
+        elif not since[1]:                               # ещё может исполниться: продолжаем следить до конца срока
+            since[1] = True
+            self.send(chat, f"⚠️ {name}: лимитки {row['order_id']} не видно среди ордеров биржи, и {seen}. Продолжаю следить: появится позиция — поставлю стоп и тейки. Проверьте счёт.")
 
     def _tick_pending(self):
         """Раз в цикл: ожидающие входы — лимитка исполнилась / истекла / отменена снаружи; вход по ходу — цена дошла до уровня."""
@@ -1761,27 +1856,12 @@ class SignalService:
             except Exception as e:
                 log.warning("состояние ордера %s: %s", row["order_id"], e)
                 return
-            if st["status"] == "filled":
-                self.db.clear_pending(row["config_id"], ex)
-                self._protect_filled(row, cfg, ad, chat)
-            elif st["status"] == "open" and now >= row["expires"]:
-                self._cancel_pending(row, cfg, ad, "не исполнилась за срок жизни ордера")
-            elif st["status"] in ("canceled", "unknown") and add:        # ордера нет: отменён снаружи или исполнился, а статус не отдали — судим по росту позиции
-                self.db.clear_pending(row["config_id"], ex)
-                grew = (st.get("filled") or 0) > 0 or (row.get("base_size") is not None and cur["size"] - row["base_size"] > 1e-12)
-                if grew:
-                    self._protect_filled(row, cfg, ad, chat)
-                else:
-                    self.db.add_auto_log(row["user_id"], row["config_id"], "cancel_entry", row["symbol"], row["side"], "info", {"reason": "ордер добора снят на бирже", "order_id": row["order_id"], "target": ex})
-                    self.send(chat, f"🚫 {name}: лимитки добора {row['order_id']} на бирже больше нет, позиция не выросла — добор не состоялся.")
-            elif st["status"] in ("canceled", "unknown"):    # ордера нет: отменён снаружи или исполнился, а статус не отдали — смотрим позицию
-                self.db.clear_pending(row["config_id"], ex)
-                base = row["symbol"].split("/")[0]
-                if any((x.get("symbol") or "").split("/")[0] == base and x["side"] == row["side"] for x in ad.positions()):
-                    self._protect_filled(row, cfg, ad, chat)
-                else:
-                    self.db.add_auto_log(row["user_id"], row["config_id"], "cancel_entry", row["symbol"], row["side"], "info", {"reason": "ордер снят на бирже", "order_id": row["order_id"], "target": ex})
-                    self.send(chat, f"🚫 {name}: лимитки {row['order_id']} на бирже больше нет, позиции нет — вход не состоялся.")
+            if st["status"] != "open":
+                self._limit_gone(row, cfg, ad, chat, st, cur)
+            else:
+                self._gone.pop((row["config_id"], ex, row["order_id"]), None)
+                if now >= row["expires"]:
+                    self._cancel_pending(row, cfg, ad, "не исполнилась за срок жизни ордера")
             return
         # вход по ходу: ждём цену
         price = self.engine.price_fn(row["symbol"]) if self.b.live_price else None

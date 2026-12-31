@@ -65,6 +65,11 @@ class FakeUpscale:
             return 200, [p for p in self.positions if p["status"] == "opened"], {}
         if method == "GET" and path.startswith("/orders/") and path.endswith("/active"):
             return 200, [o for o in self.orders if o["status"] == "active"], {}
+        if method == "GET" and path.startswith("/orders/") and path.endswith("/history"):       # история ордеров рынка: дошедшие до конца, новые первыми
+            asset = path.split("/")[3]
+            mid = next((m["id"] for m in self.markets if m["config"]["baseAsset"] == asset), None)
+            done = [o for o in reversed(self.orders) if o["market"] == mid and o["status"] != "active"]
+            return 200, {"data": done, "totalCount": len(done)}, {}
         if method == "GET" and path.endswith("/portfolio/history"):
             return 200, {"items": list(self.positions), "total": len(self.positions)}, {}
         if method == "POST" and path == "/orders":
@@ -86,6 +91,17 @@ class FakeUpscale:
                     o["status"] = "canceled"
             return 204, None, {}
         return 404, {"statusCode": 404, "message": path, "error": "not_found"}, {}
+
+    def fill_limit(self, order_id, show=True):
+        """Движок исполнил лимитный ордер: из активных он уходит в историю. show=False — позиция в ответах появится позже (вернуть её в self.positions)."""
+        o = next(x for x in self.orders if x["id"] == order_id)
+        o["status"] = "executed"
+        price, margin, lev = from_fp9(o["triggerPrice"]), from_fp9(o["amount"]), from_fp9(o["leverage"])
+        size = margin * lev / price
+        pos = {"idx": self.nid(), "status": "opened", "market": o["market"], "trader": o["trader"], "direction": o["direction"], "size": fp(size), "notional": fp(size * price), "margin": fp(margin)}
+        if show:
+            self.positions.append(pos)
+        return pos
 
     def order(self, body, status, **extra):
         return {"id": self.nid(), "trader": body["accountId"], "market": body["marketId"], "status": status, "type": body["type"], "direction": body["direction"],
@@ -364,9 +380,21 @@ def test_limit_entry_state_and_cancel():
     assert r["status"] == "sent" and body["type"] == "limit" and body["triggerPrice"] == fp(99000.0) and body["amount"] == fp(200.0) and body["leverage"] == fp(5.0)
     assert a.order_state(r["order_id"], "BTC/USDT:USDT")["status"] == "open"
     assert a.cancel_order_id(r["order_id"], "BTC/USDT:USDT")["status"] == "sent"
-    assert a.order_state(r["order_id"], "BTC/USDT:USDT")["status"] == "unknown"                                                              # снят или исполнен — вызывающий смотрит позицию
+    assert a.order_state(r["order_id"], "BTC/USDT:USDT")["status"] == "canceled"                                                             # в активных нет — ответ из истории ордеров
     with pytest.raises(ExchangeError, match="уже не активен"):
         a.cancel_order_id(r["order_id"], "BTC/USDT:USDT")
+
+
+def test_a_filled_limit_order_is_reported_from_the_history_before_the_position_shows_up():
+    a = adapter()
+    oid = a.place_limit_entry("BTC/USDT:USDT", "long", 1000.0, 99000.0, 5.0)["order_id"]
+    a.fake.fill_limit(oid, show=False)
+    assert a.positions() == [] and a.order_state(oid, "BTC/USDT:USDT")["status"] == "filled"
+    call = a.fake.calls[-1]
+    assert call["path"] == f"/orders/{ACC}/BTC/history" and call["params"] == {"limit": 100}
+    assert a.order_state("99999999-9999-4999-8999-999999999999", "BTC/USDT:USDT")["status"] == "unknown"      # нет ни в активных, ни в истории
+    a.fake.fail[("GET", f"/orders/{ACC}/BTC/history")] = (403, {"statusCode": 403, "message": "x", "error": "account_access_denied"})
+    assert a.order_state(oid, "BTC/USDT:USDT")["status"] == "unknown"                                          # история недоступна — не ошибка: вызывающий смотрит позицию
 
 
 def test_positions_account_orders_fills_and_close_all():
