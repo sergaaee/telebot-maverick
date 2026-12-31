@@ -518,6 +518,11 @@ class Database:
             r = c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return r["value"] if r else default
 
+    def meta_items(self, prefix):
+        """[(ключ, значение)] с непустым значением, ключ начинается с prefix."""
+        with self.conn() as c:
+            return [(r["key"], r["value"]) for r in c.execute("SELECT key, value FROM meta WHERE substr(key, 1, ?) = ? AND value != '' ORDER BY key", (len(prefix), prefix))]
+
     # ---------------- автомод: действия (журнал) ----------------
     def set_auto(self, user_id, cfg_id, open_=None, manage=None, base=None, exchange="hyperliquid"):
         if base not in (None, "config", "account"):

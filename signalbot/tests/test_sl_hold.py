@@ -16,7 +16,7 @@ class StopBook:
         self.stops = []
         self.positions = []
 
-        def open_market(s, sym, side, notional, lev=1.0, stop=None, takes=None):
+        def open_market(s, sym, side, notional, lev=1.0, stop=None, takes=None, own=False):
             self.opened.append((sym, side, notional, lev, stop, takes))
             self.positions = [{"symbol": sym, "side": side, "size": 4.0, "entry": 100.0}]
             if stop:
@@ -323,7 +323,7 @@ def test_the_last_fill_of_a_leg_closes_the_whole_remaining_position_not_a_share_
     assert SignalService._close_share({"trades": trades}, ev) == 1.0
     assert SignalService._close_share({"trades": trades}, {**ev, "closed": False}) == 0.5                                # не последнее исполнение — как в расчёте
     other = {"side": "long", "entry_ts": 50, "leg": 2, "reason": "OPEN"}                                                   # открыта ещё одна нога пирамидинга
-    assert SignalService._close_share({"trades": trades + [other]}, ev) == 0.5
+    assert SignalService._close_share({"trades": trades + [other]}, ev) == pytest.approx(1 / 3)                           # на бирже остаток первой ноги (0.5) и вторая (1): закрывается только первая
     both_close = {"side": "long", "entry_ts": 50, "leg": 2, "reason": "REV", "exit_ts": 100}                               # вторая нога закрывается в ту же минуту — первое закрытие снимает всё
     assert SignalService._close_share({"trades": trades + [both_close]}, ev) == 1.0
     assert SignalService._close_share({"trades": trades}, {"side": "long", "ts": 2, "share": 1.0, "label": "WKND"}) == 1.0

@@ -752,14 +752,14 @@ class BlofinAdapter(ExchangeAdapter):
             raise ExchangeError(f"Вход выполнен, но стоп/тейки не поставлены ({e}); {closed}.") from e
         return placed, warns
 
-    def protect(self, symbol, side, amount, stop=None, takes=None):
+    def protect(self, symbol, side, amount, stop=None, takes=None, own=False):
         m = self._market(symbol, closing=True)
         pos = self._position(m, side)
         if pos is None:
             return {"status": "skipped", "note": "позиции на BloFin нет — стоп и тейки не ставились", "symbol": symbol}
         self._log("order_request", kind="protect", symbol=symbol, side=side, amount=amount, stop=stop, takes=takes)
         contracts = min(self._contracts(m, amount), pos["contracts"]) if amount else pos["contracts"]
-        placed, warns = self._protect(m, symbol, side, contracts, stop, takes)
+        placed, warns = self._protect(m, symbol, side, contracts, stop, takes, own=own)
         self._log("order_ok", kind="protect", symbol=symbol, orders=placed)
         return {"status": "sent", "symbol": symbol, "orders": placed, **({"warn": "; ".join(warns)} if warns else {})}
 

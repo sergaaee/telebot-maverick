@@ -481,12 +481,12 @@ class UpscaleAdapter(ExchangeAdapter):
     def _close_body(self, m, side, position_id, kind, size, price):
         return {"accountId": self.account_id, "marketId": m["id"], "type": kind, "direction": side, "positionId": position_id, "amount": to_fp9(size), "triggerPrice": to_fp9(price)}
 
-    def protect(self, symbol, side, amount, stop=None, takes=None):
+    def protect(self, symbol, side, amount, stop=None, takes=None, own=False):
         pos = self._find_position(symbol, side)
         if pos is None:
             return {"status": "skipped", "note": "позиции на Upscale нет — стоп и тейки не ставились", "symbol": symbol}
         self._log("order_request", kind="protect", symbol=symbol, side=side, amount=amount, stop=stop, takes=takes)
-        placed = self._protect(symbol, side, pos.get("idx"), min(float(amount), from_fp9(pos.get("size"))) if amount else from_fp9(pos.get("size")), stop, takes)
+        placed = self._protect(symbol, side, pos.get("idx"), min(float(amount), from_fp9(pos.get("size"))) if amount else from_fp9(pos.get("size")), stop, takes, own=own)
         self._log("order_ok", kind="protect", symbol=symbol, orders=placed)
         return {"status": "sent", "symbol": symbol, "orders": placed}
 
